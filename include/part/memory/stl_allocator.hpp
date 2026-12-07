@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <new>
 #include <memory>
+#include <utility>
 #include "memory_common.hpp"
 #include "oom_handler.hpp"
 #include "../force_inline.hpp"
@@ -24,6 +25,9 @@ public:
     using size_type = size_t;
     using difference_type = ptrdiff_t;
     using propagate_on_container_move_assignment = std::true_type;
+    // 跨池 swap/拷贝赋值时同步分配器, 避免记账与释放归属错位
+    using propagate_on_container_copy_assignment = std::true_type;
+    using propagate_on_container_swap = std::true_type;
     using is_always_equal = std::false_type;
 
     constexpr stl_allocator() noexcept : pool_(nullptr) {}

@@ -93,7 +93,7 @@ double c = 1_sec;    // 1000000000.0
 | \`pending_count()\` | 挂起定时器数量 |
 | \`clear()\` | 清空所有定时器 |
 
-\`task\` 参数类型为 \`t_fun<void()>\`，可传入函数指针、lambda 或成员函数指针（CTAD 自动推导）。
+\`task\` 参数类型为 \`t_fun<void()>\`，可传入函数指针、lambda 或成员函数指针（CTAD 自动推导）。\`schedule_after\` / \`schedule_every\` 传入空任务（\`t_fun.empty()\`）时返回 \`invalid_id\`，不入队。
 
 \`\`\`cpp
 timer::scheduler sched;
@@ -166,6 +166,8 @@ window.DOCS_DATA['timing_wheel'] = {
 | \`size()\` / \`capacity()\` | 当前 / 最大节点数 |
 
 回调类型：\`void (*)(void* owner, timer_node* node) noexcept\`。
+
+\`advance\` 支持大跨度推进：delta ≥ 2^24 tick（tick 为 1 ms，约 4.66 小时）时不丢任务，全部到期回调仍会触发；该路径下同批到期回调按桶序触发，不保证严格时间先后。
 
 ### 60.4 使用示例
 

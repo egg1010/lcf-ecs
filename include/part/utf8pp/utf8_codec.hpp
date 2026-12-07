@@ -148,6 +148,20 @@ char32_t utf8_decode_unchecked(const uint8_t* p) noexcept
     return 0xFFFD;
 }
 
+// 有界无校验解码: 与 utf8_decode_unchecked 相同的查表快速路径,
+// 但序列超出 end (截断尾序列) 或非法 lead 时返回 U+FFFD, 绝不越 end 读取。
+// 用于未确认 UTF-8 合法性的遍历路径 (utf8pp/utf8_view 构造不校验合法性)。
+[[nodiscard]] LCF_FORCE_INLINE
+char32_t utf8_decode_unchecked_bounded(const uint8_t* p, const uint8_t* end) noexcept
+{
+    if (p >= end) return 0xFFFD;
+    uint8_t lead = *p;
+    if (lead < 0x80) return static_cast<char32_t>(lead);
+    uint8_t seq_len = k_utf8_seq_len[lead];
+    if (seq_len == 0 || static_cast<size_t>(end - p) < seq_len) return 0xFFFD;
+    return utf8_decode_unchecked(p);
+}
+
 // 单码点编码
 [[nodiscard]] LCF_FORCE_INLINE
 bool utf8_encode_one(uint32_t cp, uint8_t* buf, size_t* out_len) noexcept
@@ -644,10 +658,7 @@ const uint8_t* advance_codepoints(const uint8_t* p, const uint8_t* end, size_t n
                 --n;
             }
             if (p == end || n == 0) return p;
-            if (*p >= 0x80)
-            {
-            }
-            else
+            if (*p < 0x80)
             {
                 continue;
             }

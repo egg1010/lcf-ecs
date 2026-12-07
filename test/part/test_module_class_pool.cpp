@@ -2,9 +2,46 @@
 #include "test_common.hpp"
 #include "include/part/class_pool.hpp"
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <type_traits>
 #include <utility>
+
+#if defined(_WIN32)
+namespace
+{
+// 派生子进程运行指定探针, 返回退出码; 超时强杀返回 -1 (避免 WER 挂起)
+int run_probe(const char* mode) noexcept
+{
+    char self[MAX_PATH] = {0};
+    (void)GetModuleFileNameA(nullptr, self, MAX_PATH);
+    char cmd[MAX_PATH + 64] = {0};
+    const int len = std::snprintf(cmd, sizeof(cmd), "\"%s\" %s", self, mode);
+    if (len < 0 || static_cast<size_t>(len) >= sizeof(cmd)) { return -1; }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    {
+        return -1;
+    }
+    (void)WaitForSingleObject(pi.hProcess, 8000);
+    DWORD code = 0;
+    (void)GetExitCodeProcess(pi.hProcess, &code);
+    if (code == STILL_ACTIVE)
+    {
+        (void)TerminateProcess(pi.hProcess, 1);
+        (void)WaitForSingleObject(pi.hProcess, 2000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+} // namespace
+#endif
 
 struct item
 {
@@ -32,8 +69,31 @@ static_assert(std::is_same_v<decltype(std::declval<class_pool<int>&>().window_sp
 // 区间构造限定 forward_iterator: 单遍迭代器编译期拒绝
 static_assert(!std::is_constructible_v<class_pool<int>, std::istream_iterator<int>, std::istream_iterator<int>>);
 
-int main()
+int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    // 子进程模式: 空 front/back 与 get(洞,洞) 应 LCF_TRAP, 预期非零退出
+    if (argc > 1)
+    {
+        if (std::strcmp(argv[1], "trap-get-holes") == 0)
+        {
+            class_pool<int> p{1, 2, 3};
+            p.soft_dense_delete(0, 1);
+            p.soft_dense_delete(2, 3);
+            std::printf("%d\n", p.get(2, 0));
+            return 0;
+        }
+        class_pool<int> d;
+        if (std::strcmp(argv[1], "trap-front") == 0) { std::printf("%d\n", d.front()); }
+        else if (std::strcmp(argv[1], "trap-back") == 0) { std::printf("%d\n", d.back()); }
+        else if (std::strcmp(argv[1], "trap-cfront") == 0) { const class_pool<int>& cd = d; std::printf("%d\n", cd.front()); }
+        else if (std::strcmp(argv[1], "trap-cback") == 0) { const class_pool<int>& cd = d; std::printf("%d\n", cd.back()); }
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     t_begin("test_module_class_pool — 模块功能测试: class_pool<T>");
 
     t_section(1, "构造与容量");
@@ -505,6 +565,184 @@ int main()
         class_pool<size_t> idx;
         fp.filter_indices_to(idx, [](int v) { return v > 3; });
         t_check("filter_indices_to 索引", idx.size() == 3 && idx[0] == 3 && idx[2] == 5);
+    }
+
+    t_section(13, "回归: trivially-copyable 稀疏有序 erase (D4)");
+    {
+        // 稀疏迭代器 ++ 跳洞, 用元素地址定位槽位
+        auto slot_it = [](class_pool<int>& p, size_t k)
+        {
+            auto it = p.begin();
+            while (it != p.end() && static_cast<size_t>(&*it - p.data()) != k)
+            {
+                ++it;
+            }
+            return it;
+        };
+
+        {
+            // 洞在删除位之后: memmove 保洞语义, 洞随数据左移
+            class_pool<int> p{10, 20, 30, 40, 50};
+            p.soft_dense_delete(3, 4);
+            p.erase(slot_it(p, 1));
+            t_check("erase(pos) size/count", p.size() == 4 && p.count() == 3);
+            t_check("erase(pos) 位图随数据左移", p.is_constructed_at(0) && p.is_constructed_at(1)
+                && !p.is_constructed_at(2) && p.is_constructed_at(3));
+            int seq[8] = {0};
+            int n = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { seq[n++] = *it; }
+            t_check("erase(pos) 迭代活元素", n == 3 && seq[0] == 10 && seq[1] == 30 && seq[2] == 50);
+        }
+
+        {
+            // 洞在删除位之前
+            class_pool<int> p{10, 20, 30, 40};
+            p.soft_dense_delete(0, 1);
+            p.erase(slot_it(p, 2));
+            t_check("erase(pos) 前置洞 size/count", p.size() == 3 && p.count() == 2);
+            int seq[8] = {0};
+            int n = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { seq[n++] = *it; }
+            t_check("erase(pos) 前置洞迭代", n == 2 && seq[0] == 20 && seq[1] == 40);
+        }
+
+        {
+            // 区间删除跨越洞
+            class_pool<int> p;
+            for (int i = 0; i < 10; ++i) { p.emplace_back(i * 10); }
+            p.soft_dense_delete(2, 3);
+            p.soft_dense_delete(6, 7);
+            p.erase(slot_it(p, 1), slot_it(p, 4));
+            t_check("erase(range) size/count", p.size() == 7 && p.count() == 6);
+            t_check("erase(range) 洞左移 gap 位", !p.is_constructed_at(3) && p.is_constructed_at(2)
+                && p.is_constructed_at(4));
+            int seq[8] = {0};
+            int n = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { seq[n++] = *it; }
+            t_check("erase(range) 迭代活元素", n == 6 && seq[0] == 0 && seq[1] == 40 && seq[2] == 50
+                && seq[3] == 70 && seq[4] == 80 && seq[5] == 90);
+        }
+
+        {
+            // 区间删到末尾 (real_end == index_)
+            class_pool<int> p;
+            for (int i = 0; i < 6; ++i) { p.emplace_back(i * 10); }
+            p.soft_dense_delete(2, 3);
+            p.erase(slot_it(p, 4), p.end());
+            t_check("erase(range) 到末尾", p.size() == 4 && p.count() == 3);
+            int seq[8] = {0};
+            int n = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { seq[n++] = *it; }
+            t_check("erase(range) 到末尾迭代", n == 3 && seq[0] == 0 && seq[1] == 10 && seq[2] == 30);
+        }
+
+        {
+            // 删除末位 (index == index_-1)
+            class_pool<int> p{0, 10, 20, 30};
+            p.soft_dense_delete(1, 2);
+            p.erase(slot_it(p, 3));
+            t_check("erase(pos) 末位", p.size() == 3 && p.count() == 2);
+            int seq[8] = {0};
+            int n = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { seq[n++] = *it; }
+            t_check("erase(pos) 末位迭代", n == 2 && seq[0] == 0 && seq[1] == 20);
+        }
+
+        {
+            // 跨 64 位字边界: 位图移位需跨字进位
+            class_pool<int> p;
+            for (int i = 0; i < 100; ++i) { p.emplace_back(i); }
+            p.soft_dense_delete(70, 71);
+            p.erase(slot_it(p, 10));
+            t_check("跨字 erase(pos) size/count", p.size() == 99 && p.count() == 98);
+            t_check("跨字 erase(pos) 洞移位", !p.is_constructed_at(69) && p.is_constructed_at(68)
+                && p.is_constructed_at(70));
+            t_check("跨字 erase(pos) 数据移位", p[68] == 69 && p[70] == 71);
+            int n = 0;
+            int sum = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { ++n; sum += *it; }
+            t_check("跨字 erase(pos) 迭代总和", n == 98 && sum == 4870);
+        }
+
+        {
+            // 跨字区间删除
+            class_pool<int> p;
+            for (int i = 0; i < 100; ++i) { p.emplace_back(i); }
+            p.soft_dense_delete(30, 31);
+            p.soft_dense_delete(80, 81);
+            p.erase(slot_it(p, 20), slot_it(p, 25));
+            t_check("跨字 erase(range) size/count", p.size() == 95 && p.count() == 93);
+            t_check("跨字 erase(range) 洞移位", !p.is_constructed_at(25) && !p.is_constructed_at(75)
+                && p.is_constructed_at(26));
+            t_check("跨字 erase(range) 数据移位", p[20] == 25);
+            int n = 0;
+            int sum = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { ++n; sum += *it; }
+            t_check("跨字 erase(range) 迭代总和", n == 93 && sum == 4730);
+        }
+
+        {
+            // 顶层字进位边界: index_=65, erase(pos) shift=1, new_end=64 末位跨字
+            class_pool<int> p;
+            for (int i = 0; i < 65; ++i) { p.emplace_back(i); }
+            p.soft_dense_delete(5, 6);
+            p.erase(slot_it(p, 0));
+            t_check("顶字进位 erase(pos) size/count", p.size() == 64 && p.count() == 63);
+            t_check("顶字进位 erase(pos) 末槽有效", p.is_constructed_at(63) && p[63] == 64);
+            t_check("顶字进位 erase(pos) 洞移位", !p.is_constructed_at(4) && p.is_constructed_at(3));
+            int n = 0;
+            int sum = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { ++n; sum += *it; }
+            t_check("顶字进位 erase(pos) 迭代总和", n == 63 && sum == 2075);
+        }
+
+        {
+            // 顶层字进位边界: index_=68, erase(range) gap=5, new_end=63 末位跨字
+            class_pool<int> p;
+            for (int i = 0; i < 68; ++i) { p.emplace_back(i); }
+            p.soft_dense_delete(60, 61);
+            p.erase(slot_it(p, 0), slot_it(p, 5));
+            t_check("顶字进位 erase(range) size/count", p.size() == 63 && p.count() == 62);
+            t_check("顶字进位 erase(range) 末槽有效", p.is_constructed_at(62) && p[62] == 67);
+            t_check("顶字进位 erase(range) 洞移位", !p.is_constructed_at(55) && p.is_constructed_at(54));
+            int n = 0;
+            int sum = 0;
+            for (auto it = p.begin(); it != p.end(); ++it) { ++n; sum += *it; }
+            t_check("顶字进位 erase(range) 迭代总和", n == 62 && sum == 2208);
+        }
+    }
+
+    t_section(14, "回归: get 稀疏洞回落 (D5)");
+    {
+        class_pool<int> p{1, 2, 3};
+        p.soft_dense_delete(2, 3);
+        t_check("get(洞, 有效err) 返回 err", p.get(2, 0) == 1);
+        t_check("get(洞, 有效err2) 返回 err2", p.get(2, 1) == 2);
+        t_check("get(有效, 洞) 返回 index", p.get(1, 2) == 2);
+        const class_pool<int>& cp = p;
+        t_check("const get(洞, err) 返回 err", cp.get(2, 0) == 1);
+#if defined(_WIN32)
+        t_check("get(洞, 洞) 子进程非零退出", run_probe("trap-get-holes") != 0);
+#else
+        t_check("非 Windows 跳过子进程复现", true);
+#endif
+    }
+
+    t_section(15, "回归: 空 front/back 终止 (子进程, D6)");
+    {
+#if defined(_WIN32)
+        t_check("空 front 子进程非零退出", run_probe("trap-front") != 0);
+        t_check("空 back 子进程非零退出", run_probe("trap-back") != 0);
+        t_check("空 const front 子进程非零退出", run_probe("trap-cfront") != 0);
+        t_check("空 const back 子进程非零退出", run_probe("trap-cback") != 0);
+#else
+        t_check("非 Windows 跳过子进程复现", true);
+#endif
+        class_pool<int> p{3, 4};
+        t_check("非空 front/back 正常", p.front() == 3 && p.back() == 4);
+        class_pool<int> e;
+        e.pop_back();
+        t_check("空 pop_back 既有守卫仍安全", e.size() == 0);
     }
 
     return t_end("class_pool ");

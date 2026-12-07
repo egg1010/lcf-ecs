@@ -108,12 +108,16 @@ private:
         size_t total_size;
         size_t used_offset;
         big_wilderness_header* next;
+        // 已硬删除大块空闲链: 供 carve 复用, 避免 used_offset 只增
+        big_block_header* free_head;
     };
 
     static constexpr size_t BIG_WILD_HEADER_ALIGNED =
         (sizeof(big_wilderness_header) + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
 
     static constexpr size_t BIG_CLASS_COUNT = 64;
+    // 记账表预分配容量: noexcept 路径禁止扩容分配
+    static constexpr size_t BOOKKEEP_CAPACITY = 4096;
 
     struct aligned_record
     {
@@ -515,7 +519,11 @@ private:
         void* raw = ::operator new(CHUNK_WILD_SIZE, std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
         if (!raw) [[unlikely]]
         {
-            handle_oom(CHUNK_WILD_SIZE, "list_memory_pool::allocate_chunk_wilderness");
+            if (!handle_oom_recoverable(CHUNK_WILD_SIZE, "list_memory_pool::allocate_chunk_wilderness"))
+            {
+                return nullptr;
+            }
+            return nullptr;   // 无钩子已 abort; 兜底确保失败返回空, 绝不带空指针继续
         }
         auto* w = static_cast<chunk_wilderness*>(raw);
         w->base = static_cast<char*>(raw);
@@ -537,6 +545,10 @@ private:
         if (!w) [[unlikely]]
         {
             w = allocate_chunk_wilderness();
+            if (!w) [[unlikely]]
+            {
+                return nullptr;
+            }
         }
         char* p = w->base + w->used_offset;
         w->used_offset += CHUNK_SIZE;
@@ -563,6 +575,10 @@ private:
             return c;
         }
         c = allocate_chunk();
+        if (!c) [[unlikely]]
+        {
+            return nullptr;
+        }
         init_chunk_for_class(c, cls);
         active_chunks_[cls] = c;
         return c;
@@ -661,8 +677,49 @@ private:
         }
     }
 
+    // 按地址范围定位大块所属 wilderness
+    [[nodiscard]] big_wilderness_header* find_big_wilderness(const big_block_header* bh) const noexcept
+    {
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(bh);
+        for (big_wilderness_header* w = big_wild_head_; w; w = w->next)
+        {
+            const uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
+            if (addr >= base + BIG_WILD_HEADER_ALIGNED && addr < base + w->total_size)
+            {
+                return w;
+            }
+        }
+        return nullptr;
+    }
+
+    // 已切分块全部位于空闲链 (无存活/软删块) 时 wilderness 可整体归还
+    [[nodiscard]] static bool big_wild_all_free(const big_wilderness_header* w) noexcept
+    {
+        size_t free_total = 0;
+        for (const big_block_header* bh = w->free_head; bh; bh = bh->next)
+        {
+            free_total += bh->total_size;
+        }
+        return free_total == w->used_offset - BIG_WILD_HEADER_ALIGNED;
+    }
+
     [[nodiscard]] big_block_header* carve_big_wilderness(size_t total) noexcept
     {
+        // 先复用空闲链上已硬删除的大块 (first-fit, 保留原 total_size)
+        for (big_wilderness_header* fw = big_wild_head_; fw; fw = fw->next)
+        {
+            big_block_header** pp = &fw->free_head;
+            while (*pp)
+            {
+                big_block_header* bh = *pp;
+                if (bh->total_size >= total)
+                {
+                    *pp = bh->next;
+                    return bh;
+                }
+                pp = &bh->next;
+            }
+        }
         big_wilderness_header* w = big_wild_head_;
         while (w)
         {
@@ -685,12 +742,15 @@ private:
             w->total_size = BIG_WILDERNESS_SIZE;
             w->used_offset = BIG_WILD_HEADER_ALIGNED;
             w->next = big_wild_head_;
+            w->free_head = nullptr;
             big_wild_head_ = w;
             reserved_bytes_ += BIG_WILDERNESS_SIZE;
         }
         char* p = w->base + w->used_offset;
         w->used_offset += total;
-        return reinterpret_cast<big_block_header*>(p);
+        auto* bh = reinterpret_cast<big_block_header*>(p);
+        bh->total_size = total;
+        return bh;
     }
 
     [[nodiscard]] big_block_header* allocate_new_big(size_t bytes) noexcept
@@ -710,7 +770,7 @@ private:
         {
             if (big_block_header* bh = carve_big_wilderness(total))
             {
-                link_big_block(bh, bytes, total, true);
+                link_big_block(bh, bytes, bh->total_size, true);
                 return bh;
             }
         }
@@ -718,7 +778,11 @@ private:
         void* raw = ::operator new(total, std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
         if (!raw) [[unlikely]]
         {
-            handle_oom(total, "list_memory_pool::allocate_new_big");
+            if (!handle_oom_recoverable(total, "list_memory_pool::allocate_new_big"))
+            {
+                return nullptr;
+            }
+            return nullptr;   // 无钩子已 abort; 兜底确保失败返回空, 绝不带空指针继续
         }
         reserved_bytes_ += total;
         auto* bh = static_cast<big_block_header*>(raw);
@@ -728,6 +792,10 @@ private:
 
     [[nodiscard]] big_block_header* acquire_big(size_t bytes, bool aligned_raw) noexcept
     {
+        if (big_blocks_.size() >= big_blocks_.capacity()) [[unlikely]]
+        {
+            return nullptr;
+        }
         big_block_header* bh = take_soft_big(big_class_for_size(bytes), bytes);
         if (!bh) [[unlikely]]
         {
@@ -744,7 +812,7 @@ private:
         return bh;
     }
 
-    // 硬删除独立大块直接归还系统; wilderness 内大块仅解除跟踪
+    // 硬删除独立大块直接归还系统; wilderness 内大块挂回空闲链供复用
     void release_big(big_block_header* bh, bool hard) noexcept
     {
         const size_t bytes = bh->user_size;
@@ -772,6 +840,14 @@ private:
             const size_t total = bh->total_size;
             reserved_bytes_ -= total;
             ::operator delete(bh, std::align_val_t{ CHUNK_ALIGN });
+            return;
+        }
+        big_wilderness_header* w = find_big_wilderness(bh);
+        if (w) [[likely]]
+        {
+            bh->prev = nullptr;
+            bh->next = w->free_head;
+            w->free_head = bh;
         }
     }
 
@@ -791,30 +867,31 @@ private:
         if (p) [[likely]]
         {
             auto* node = static_cast<void**>(p);
-            global_free_heads_[cls] = node[0];
             auto* c = static_cast<chunk_header*>(node[1]);
+            // 校验前移: 失败时不弹链不扣账, 避免槽泄漏
             const size_t idx = slot_index_of(c, p);
             if (idx == SIZE_MAX) [[unlikely]]
             {
                 return nullptr;
             }
+            global_free_heads_[cls] = node[0];
             slot_bit_set(c, idx);
             free_slot_bytes_ -= c->slot_size;
             return p;
         }
 
         chunk_header* c = ensure_active_chunk(cls);
-        if (c->bump_ptr >= c->bump_end) [[unlikely]]
+        if (!c || c->bump_ptr >= c->bump_end) [[unlikely]]
         {
             return nullptr;
         }
         void* ptr = c->bump_ptr;
-        c->bump_ptr += c->slot_size;
         const size_t idx = slot_index_of(c, ptr);
         if (idx == SIZE_MAX) [[unlikely]]
         {
             return nullptr;
         }
+        c->bump_ptr += c->slot_size;
         slot_bit_set(c, idx);
         return ptr;
     }
@@ -838,13 +915,21 @@ private:
         for (const big_wilderness_header* w = big_wild_head_; w; w = w->next)
         {
             total += w->total_size - w->used_offset;
+            // 空闲链上已硬删除大块的可用载荷
+            for (const big_block_header* bh = w->free_head; bh; bh = bh->next)
+            {
+                total += bh->total_size - BIG_HEADER_SIZE;
+            }
         }
         return total;
     }
 
 public:
     // === 构造/析构 ===
-    list_memory_pool() noexcept = default;
+    list_memory_pool() noexcept
+        : big_blocks_(BOOKKEEP_CAPACITY)
+        , aligned_allocations_(BOOKKEEP_CAPACITY)
+    {}
 
     ~list_memory_pool() noexcept
     {
@@ -855,6 +940,8 @@ public:
     list_memory_pool& operator=(const list_memory_pool&) = delete;
 
     list_memory_pool(list_memory_pool&& other) noexcept
+        : big_blocks_(BOOKKEEP_CAPACITY)
+        , aligned_allocations_(BOOKKEEP_CAPACITY)
     {
         swap(other);
     }
@@ -994,6 +1081,10 @@ public:
         }
         const size_t raw_sum = bytes + alignment + sizeof(void*);
         if (raw_sum > SIZE_MAX - (ALIGNMENT - 1)) [[unlikely]]
+        {
+            return nullptr;
+        }
+        if (aligned_allocations_.size() >= aligned_allocations_.capacity()) [[unlikely]]
         {
             return nullptr;
         }
@@ -1223,6 +1314,7 @@ public:
         for (big_wilderness_header* w = big_wild_head_; w; w = w->next)
         {
             w->used_offset = BIG_WILD_HEADER_ALIGNED;
+            w->free_head = nullptr;
         }
 
         aligned_allocations_.clear();
@@ -1282,7 +1374,10 @@ public:
         }
         while (reserved_bytes_ < bytes)
         {
-            (void)allocate_chunk_wilderness();
+            if (!allocate_chunk_wilderness()) [[unlikely]]
+            {
+                break;
+            }
         }
     }
 
@@ -1333,7 +1428,8 @@ public:
         while (*bp && reserved_bytes_ > target)
         {
             big_wilderness_header* w = *bp;
-            if (w->used_offset <= BIG_WILD_HEADER_ALIGNED)
+            // 未切分或已切分块全部在空闲链上才可整体归还, 占用中的跳过
+            if (w->used_offset <= BIG_WILD_HEADER_ALIGNED || big_wild_all_free(w))
             {
                 *bp = w->next;
                 reserved_bytes_ -= w->total_size;

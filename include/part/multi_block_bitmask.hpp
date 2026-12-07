@@ -10,6 +10,7 @@
 #include <utility>
 #include <concepts>
 #include "dense.hpp"
+#include "memory/oom_handler.hpp"
 
 // 多块位掩码存储: 每槽 1+ 个 64 位块
 // 块 0 内嵌于 inline_bits_, 块 1+ 通过 overflows_ 间接寻址按需分配
@@ -29,7 +30,8 @@ private:
 		const size_t bytes = static_cast<size_t>(block_count) * sizeof(uint64_t);
 		uint64_t* p = static_cast<uint64_t*>(
 			::operator new(bytes, std::align_val_t{overflow_align}, std::nothrow));
-		if (p == nullptr) [[unlikely]] std::abort();
+		// 统一 OOM 漏斗: 全部调用方立即解引用、无 nullptr 处理, 保持致命
+		if (p == nullptr) [[unlikely]] memory::handle_oom(bytes, "multi_block_bitmask::alloc_overflow");
 		std::memset(p, 0, bytes);
 		return p;
 	}
@@ -109,9 +111,11 @@ public:
 	static constexpr uint32_t bits_per_block = 64;
 
 	// 给定位数算所需块数
+	// 不用 (bit_count + 63) / 64: bit_count > SIZE_MAX - 63 时加法回绕
 	[[nodiscard]] static constexpr uint32_t block_count_for_bits(size_t bit_count) noexcept
 	{
-		return static_cast<uint32_t>((bit_count + bits_per_block - 1) / bits_per_block);
+		return static_cast<uint32_t>(bit_count / bits_per_block
+		                            + (bit_count % bits_per_block != 0 ? 1u : 0u));
 	}
 
 	multi_block_bitmask() noexcept = default;
@@ -269,6 +273,7 @@ public:
 
 	void set_bit(uint32_t slot, uint32_t block_idx, uint32_t bit_offset) noexcept
 	{
+		if (bit_offset >= bits_per_block) [[unlikely]] return;
 		if (slot >= inline_bits_.size()) [[unlikely]]
 			ensure_entity(slot);
 		if (block_idx == 0) [[likely]]
@@ -288,6 +293,7 @@ public:
 
 	void clear_bit(uint32_t slot, uint32_t block_idx, uint32_t bit_offset) noexcept
 	{
+		if (bit_offset >= bits_per_block) [[unlikely]] return;
 		if (slot >= inline_bits_.size()) [[unlikely]] return;
 		if (block_idx == 0) [[likely]]
 		{
@@ -300,7 +306,8 @@ public:
 		ovf[block_idx - 1] &= ~(1ULL << bit_offset);
 	}
 
-	// === 单位写入 (无边界检查, 调用方保证 slot 已分配且 block_idx < num_blocks()) ===
+	// === 单位写入 (无边界检查) ===
+	// 调用方保证: slot 已分配、block_idx < num_blocks() 且 bit_offset < 64
 
 	void set_bit_no_check(uint32_t slot, uint32_t block_idx, uint32_t bit_offset) noexcept
 	{
@@ -419,7 +426,11 @@ public:
 			else return;
 		}
 		uint64_t mask = 0;
-		for (uint32_t off : offsets) mask |= (1ULL << off);
+		for (uint32_t off : offsets)
+		{
+			if (off >= bits_per_block) [[unlikely]] continue;
+			mask |= (1ULL << off);
+		}
 		if (block_idx == 0) [[likely]]
 		{
 			inline_bits_[slot] |= mask;
@@ -439,7 +450,11 @@ public:
 	{
 		if (slot >= inline_bits_.size()) [[unlikely]] return;
 		uint64_t mask = 0;
-		for (uint32_t off : offsets) mask |= (1ULL << off);
+		for (uint32_t off : offsets)
+		{
+			if (off >= bits_per_block) [[unlikely]] continue;
+			mask |= (1ULL << off);
+		}
 		if (block_idx == 0) [[likely]]
 		{
 			inline_bits_[slot] &= ~mask;
@@ -455,7 +470,11 @@ public:
 	{
 		if (slot >= inline_bits_.size()) [[unlikely]] return;
 		uint64_t mask = 0;
-		for (uint32_t off : offsets) mask |= (1ULL << off);
+		for (uint32_t off : offsets)
+		{
+			if (off >= bits_per_block) [[unlikely]] continue;
+			mask |= (1ULL << off);
+		}
 		if (block_idx == 0) [[likely]]
 		{
 			inline_bits_[slot] ^= mask;
@@ -548,6 +567,7 @@ public:
 
 	[[nodiscard]] bool test_bit(uint32_t slot, uint32_t block_idx, uint32_t bit_offset) const noexcept
 	{
+		if (bit_offset >= bits_per_block) [[unlikely]] return false;
 		return (get_block(slot, block_idx) & (1ULL << bit_offset)) != 0;
 	}
 
@@ -683,7 +703,11 @@ public:
 		if (after_block == 0)
 		{
 			uint64_t b0 = inline_bits_[slot];
-			uint64_t mask = (after_offset >= 63) ? ~0ULL : ((~0ULL) << (after_offset + 1));
+			// after_offset == 63 表示 block 0 已无后续位 (与 overflow 分支的 0ULL 一致)
+			uint64_t mask;
+			if (after_offset >= 64) mask = ~0ULL;
+			else if (after_offset == 63) mask = 0ULL;
+			else mask = (~0ULL) << (after_offset + 1);
 			uint64_t masked = b0 & mask;
 			if (masked != 0)
 			{
@@ -889,16 +913,17 @@ public:
 		// 超出 o 的 slot 清零 (集合与运算下, this 中 o 不存在的 slot 应清零)
 		for (size_t i = common; i < inline_bits_.size(); ++i)
 			inline_bits_[i] = 0;
-		// overflow 块
+		// overflow 块: 遍历 this 全部 overflow 槽, o 无对应槽/块一律清零
+		//   旧实现上界用 common, slot >= common 的 overflow 块未清零, 交集语义破坏
 		uint32_t common_ovf = (overflow_block_count_ < o.overflow_block_count_)
 		                    ? overflow_block_count_ : o.overflow_block_count_;
-		for (size_t i = 0; i < common && i < overflows_.size(); ++i)
+		for (size_t i = 0; i < overflows_.size(); ++i)
 		{
 			uint64_t* ovf = overflows_[i];
 			if (ovf == nullptr) continue;
-			if (i >= o.overflows_.size() || o.overflows_[i] == nullptr)
+			if (i >= common || i >= o.overflows_.size() || o.overflows_[i] == nullptr)
 			{
-				// o 无 overflow, this 的 overflow 应清零
+				// o 无该 slot 或无 overflow, this 的 overflow 应清零
 				std::memset(ovf, 0,
 				            static_cast<size_t>(overflow_block_count_) * sizeof(uint64_t));
 				continue;

@@ -109,18 +109,24 @@
 #define LCF_NO_UNIQUE_ADDRESS [[no_unique_address]]
 #endif
 
-// 内存栅栏: MSVC 用 intrin, GCC/Clang 用内联汇编
+// 内存栅栏: MSVC 用 intrin, GCC/Clang 用内联汇编 (仅 x86)
+// 非 x86 的 GCC/Clang: mfence/lfence/sfence 是 x86 指令, 退化为编译器栅栏
 #if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>
 #define LCF_COMPILER_FENCE() _ReadWriteBarrier()
 #define LCF_MEMORY_FENCE() _mm_mfence()
 #define LCF_LOAD_FENCE() _mm_lfence()
 #define LCF_STORE_FENCE() _mm_sfence()
-#elif defined(__GNUC__) || defined(__clang__)
+#elif (defined(__GNUC__) || defined(__clang__)) && LCF_HAS_X86_SIMD
 #define LCF_COMPILER_FENCE() __asm__ __volatile__("" ::: "memory")
 #define LCF_MEMORY_FENCE() __asm__ __volatile__("mfence" ::: "memory")
 #define LCF_LOAD_FENCE() __asm__ __volatile__("lfence" ::: "memory")
 #define LCF_STORE_FENCE() __asm__ __volatile__("sfence" ::: "memory")
+#elif defined(__GNUC__) || defined(__clang__)
+#define LCF_COMPILER_FENCE() __asm__ __volatile__("" ::: "memory")
+#define LCF_MEMORY_FENCE() LCF_COMPILER_FENCE()
+#define LCF_LOAD_FENCE() LCF_COMPILER_FENCE()
+#define LCF_STORE_FENCE() LCF_COMPILER_FENCE()
 #else
 #define LCF_COMPILER_FENCE() ((void)0)
 #define LCF_MEMORY_FENCE() ((void)0)
@@ -136,4 +142,28 @@
 #define LCF_CPU_HAS_AVX2() (__builtin_cpu_supports("avx2") != 0)
 #else
 #define LCF_CPU_HAS_AVX2() false
+#endif
+
+// 函数级 SSE4.2 定向 (CRC32C 硬件指令)
+// MSVC 的 crc32 intrinsic 不受 /arch 限制, 留空; 非 x86 留空
+#if (defined(__GNUC__) || defined(__clang__)) && LCF_HAS_X86_SIMD
+#define LCF_TARGET_SSE42 [[gnu::target("sse4.2")]]
+#else
+#define LCF_TARGET_SSE42
+#endif
+
+// 运行时 SSE4.2 检测 (CRC32C 派发用, 进入硬件路径前必须先检测)
+#if (defined(__GNUC__) || defined(__clang__)) && LCF_HAS_X86_SIMD
+#define LCF_CPU_HAS_SSE42() (__builtin_cpu_init(), __builtin_cpu_supports("sse4.2") != 0)
+#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+#include <intrin.h>
+[[nodiscard]] inline bool lcf_cpu_has_sse42() noexcept
+{
+    int info[4];
+    __cpuid(info, 1);
+    return (info[2] & (1 << 20)) != 0;
+}
+#define LCF_CPU_HAS_SSE42() lcf_cpu_has_sse42()
+#else
+#define LCF_CPU_HAS_SSE42() false
 #endif

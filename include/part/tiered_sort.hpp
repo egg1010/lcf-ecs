@@ -2,6 +2,7 @@
 #include "radix_sort_helper.hpp"
 #include "force_inline.hpp"
 #include <cstddef>
+#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -609,12 +610,15 @@ void tiered_sort(T* data, size_t n, Compare&& cmp) noexcept
     }
     else
     {
-        if constexpr (is_radix_sortable_v<T>)
+        // 基数排序只能产生升序: 比较器与默认升序不等价时一律走 pdqsort
+        if constexpr (is_radix_sortable_v<T>
+                      && std::is_same_v<std::decay_t<Compare>, std::less<T>>)
         {
             struct sort_entry { T key; size_t index; };
+            constexpr size_t entry_align = radix_entry_align<sort_entry>;
             auto* entries = static_cast<sort_entry*>(
                 ::operator new(n * sizeof(sort_entry),
-                               std::align_val_t{alignof(sort_entry)},
+                               std::align_val_t{entry_align},
                                std::nothrow));
             if (!entries) [[unlikely]]
             {
@@ -635,7 +639,7 @@ void tiered_sort(T* data, size_t n, Compare&& cmp) noexcept
                 data[i] = entries[i].key;
             }
 
-            ::operator delete(entries, std::align_val_t{alignof(sort_entry)});
+            ::operator delete(entries, std::align_val_t{entry_align});
         }
         else
         {

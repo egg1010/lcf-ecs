@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <source_location>
 #include <utility>
 #include "../dense.hpp"
 #include "../force_inline.hpp"
@@ -31,6 +32,8 @@ private:
     size_t acquire_count_{ 0 };
 
     static constexpr size_t BASE_ALIGN = 64;
+    // 记账表预分配容量: noexcept 路径禁止扩容分配
+    static constexpr size_t RECORD_CAPACITY = 1024;
 
     [[nodiscard]] const alloc_record* find_record(size_t offset) const noexcept
     {
@@ -64,6 +67,7 @@ public:
         , end_(cursor_ ? cursor_ + capacity : nullptr)
         , base_(cursor_)
         , owns_memory_(true)
+        , allocations_(RECORD_CAPACITY)
     {}
 
     arena_allocator(void* buffer, size_t size) noexcept
@@ -71,6 +75,7 @@ public:
         , end_(buffer ? static_cast<uint8_t*>(buffer) + size : nullptr)
         , base_(cursor_)
         , owns_memory_(false)
+        , allocations_(RECORD_CAPACITY)
     {}
 
     ~arena_allocator() noexcept
@@ -177,6 +182,10 @@ public:
             return nullptr;
         }
         if (bytes > SIZE_MAX - offset) [[unlikely]]
+        {
+            return nullptr;
+        }
+        if (allocations_.size() >= allocations_.capacity()) [[unlikely]]
         {
             return nullptr;
         }

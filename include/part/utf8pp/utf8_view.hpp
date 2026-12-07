@@ -48,7 +48,10 @@ public:
 
         [[nodiscard]] char32_t operator*() const noexcept
         {
-            return detail_utf8::utf8_decode_unchecked(reinterpret_cast<const uint8_t*>(p_));
+            // 有界解码: 视图内容未校验合法性, 截断尾序列不得越 end_ 读取
+            return detail_utf8::utf8_decode_unchecked_bounded(
+                reinterpret_cast<const uint8_t*>(p_),
+                reinterpret_cast<const uint8_t*>(end_));
         }
 
         [[nodiscard]] bool operator==(const const_iterator& o) const noexcept { return p_ == o.p_; }
@@ -119,7 +122,9 @@ public:
             const uint8_t* b = reinterpret_cast<const uint8_t*>(begin_);
             --q;
             while (q > b && (*q & 0xC0) == 0x80) --q;
-            return detail_utf8::utf8_decode_unchecked(q);
+            // 有界解码: 当前码点区间为 [q, p_), 截断序列不得越 p_ 读取
+            return detail_utf8::utf8_decode_unchecked_bounded(q,
+                reinterpret_cast<const uint8_t*>(p_));
         }
 
         [[nodiscard]] bool operator==(const const_reverse_iterator& o) const noexcept { return p_ == o.p_; }
@@ -627,9 +632,12 @@ public:
         const uint8_t* end = p + byte_size_;
         while (p < end)
         {
-            char32_t cp = detail_utf8::utf8_decode_unchecked(p);
+            // 有界解码: 截断尾序列返回 U+FFFD, 不越 end 读取
+            char32_t cp = detail_utf8::utf8_decode_unchecked_bounded(p, end);
             w += static_cast<size_t>(unicode_data::cp_display_width(static_cast<uint32_t>(cp)));
-            p += detail_utf8::k_utf8_seq_len[*p];
+            // 非法 lead 表值为 0, 必须至少前进 1 字节, 否则死循环
+            size_t step = detail_utf8::k_utf8_seq_len[*p];
+            p += step ? step : 1;
         }
         return w;
     }

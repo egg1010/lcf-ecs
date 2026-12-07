@@ -2,10 +2,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <climits>
 #include <type_traits>
 #include <utility>
 
 #include "dense.hpp"
+#include "force_inline.hpp"
 
 // id_table - 以整型 id 为键的稠密条目表（单线程）
 // 条目连续存储, 额外维护 id → 下标 与 下标 → id 两张索引
@@ -20,13 +22,17 @@ public:
     id_table& operator=(const id_table&) = delete;
 
     // 按 id 插入或更新；返回是否新建
+    // id 超出 set_max_id 设定的上界时返回 false, 索引不增长 (避免稀疏大 id 内存膨胀)
     template <typename U> bool ensure(int id, U&& value) noexcept
     {
         if (id < 0)
         {
             return false;
         }
-        grow_index(id);
+        if (!grow_index(id)) [[unlikely]]
+        {
+            return false;
+        }
         const int32_t existing = index_[static_cast<size_t>(id)];
         if (existing >= 0)
         {
@@ -34,6 +40,11 @@ public:
             return false;
         }
         const size_t next = values_.size();
+        // 下标用 int32 存储, 超界直接拒绝 (放在写入前, 避免产生无索引的孤儿条目)
+        if (next > static_cast<size_t>(INT32_MAX)) [[unlikely]]
+        {
+            return false;
+        }
         values_.emplace_back(T(std::forward<U>(value)));
         ids_.emplace_back(id);
         index_[static_cast<size_t>(id)] = static_cast<int32_t>(next);
@@ -66,9 +77,22 @@ public:
         return index < ids_.size() ? ids_[index] : -1;
     }
 
+    // 越界即终止 (LCF_TRAP), 与 dense 越界保护一致; 需调用方先用 size() 校验
     const T& at(size_t index) const noexcept
     {
+        if (index >= values_.size()) [[unlikely]] LCF_TRAP();
         return values_[index];
+    }
+
+    // id 上界 (默认 INT_MAX): ensure 的 id >= max_id 时拒绝, 索引数组不增长
+    void set_max_id(size_t v) noexcept
+    {
+        max_id_ = v;
+    }
+
+    [[nodiscard]] size_t max_id() const noexcept
+    {
+        return max_id_;
     }
 
     size_t size() const noexcept
@@ -97,16 +121,23 @@ public:
     }
 
 private:
-    void grow_index(int id) noexcept
+    // 索引数组按 id+1 线性分配, 超出上界拒绝 (稀疏大 id 会把内存撑爆)
+    [[nodiscard]] bool grow_index(int id) noexcept
     {
         const size_t need = static_cast<size_t>(id) + 1;
+        if (need > max_id_) [[unlikely]]
+        {
+            return false;
+        }
         if (index_.size() < need)
         {
             index_.resize_fill(need, -1);
         }
+        return true;
     }
 
     dense<T> values_{};
     dense<int32_t> ids_{};
     dense<int32_t> index_{};
+    size_t max_id_{static_cast<size_t>(INT_MAX)};
 };

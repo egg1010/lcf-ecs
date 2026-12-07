@@ -5,7 +5,9 @@
 
 #include "../operating_message.hpp"
 #include "../dense.hpp"
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -161,7 +163,7 @@ struct archive_codec
         const bool ok = (r != nullptr) && !r->has_error();
         if (!ok)
         {
-            error.write_failure(om_err_checksum_failed.code, msg_level::warn, msg::here());
+            error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
         }
         if (r)
         {

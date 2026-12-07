@@ -61,7 +61,7 @@
         }
         // 构建新缓冲区与 cp_offsets_
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) std::abort();
+        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::case_transform_inplace");
         ensure_cp_capacity(cp_count_);
         size_t write_pos = 0;
         size_t i = 0;
@@ -94,6 +94,10 @@
         byte_size_ = static_cast<uint32_t>(new_byte_size);
         byte_capacity_ = static_cast<uint32_t>(new_byte_size);
         cp_info_state_ = 2;
+        // 重建后宽度可能变化: 必须失效旧码点缓存并清除陈旧均匀宽度,
+        // 否则 get()/substr() 按旧 uniform 偏移越界读 (cp_offsets_ 已在上方重建)
+        invalidate_cp_cache();
+        uniform_byte_len_ = 0;
         return *this;
     }
 
@@ -108,6 +112,7 @@
             {
                 if (data_[i] >= 'A' && data_[i] <= 'Z') data_[i] += 32;
             }
+            invalidate_cp_cache();  // 原地改字节后旧码点缓存失效
             return *this;
         }
         return case_transform_inplace([]() {
@@ -127,6 +132,7 @@
             {
                 if (data_[i] >= 'a' && data_[i] <= 'z') data_[i] -= 32;
             }
+            invalidate_cp_cache();  // 原地改字节后旧码点缓存失效
             return *this;
         }
         return case_transform_inplace([]() {

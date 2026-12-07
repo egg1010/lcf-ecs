@@ -4,7 +4,7 @@ window.DOCS_DATA_EN['utf8pp'] = {
   title: "utf8pp — UTF-8 encoding and decoding",
   content: `## 35. utf8_codec / utf8pp — UTF-8 encoding and decoding
 
-Global namespace. Core interfaces are \`noexcept\`; mutating operations (which \`std::abort\` on allocation failure) are also \`noexcept\`.
+Global namespace. Core interfaces are \`noexcept\`; mutating operations are also \`noexcept\` (when a required growth allocation fails they go through the unified OOM handling: an OOM diagnostic with error code \`out_of_memory\` is printed, the registered OOM hook is notified, and then the program terminates).
 
 The module is split into three layers:
 

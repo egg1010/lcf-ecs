@@ -1136,6 +1136,10 @@ manager 配置项：\`admission_max_inflight\` / \`admission_tenant_slots\` / \`
 
 \`timer_node\` 由调用方持有，并在创建时间轮的线程内使用。
 
+\`advance\` 大跨度推进（delta ≥ 2^24 tick）的不丢任务与触发顺序契约见 time 模块 timing_wheel 章（60.3）。
+
+相关调度器 \`timer::scheduler\`（time 模块，见 28.5）：\`schedule_after\` / \`schedule_every\` 传入空任务（\`t_fun.empty()\`）返回 \`invalid_id\`，不入队。
+
 ### 56.22 热重载
 
 | 接口 | 说明 |

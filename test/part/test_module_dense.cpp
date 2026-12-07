@@ -4,6 +4,43 @@
 #include <string>
 #include <utility>
 #include <iterator>
+#include <cstring>
+
+#if defined(_WIN32)
+namespace
+{
+// 派生子进程运行指定探针, 返回退出码; 超时强杀返回 -1 (避免 WER 挂起)
+int run_probe(const char* mode) noexcept
+{
+    char self[MAX_PATH] = {0};
+    (void)GetModuleFileNameA(nullptr, self, MAX_PATH);
+    char cmd[MAX_PATH + 64] = {0};
+    const int len = std::snprintf(cmd, sizeof(cmd), "\"%s\" %s", self, mode);
+    if (len < 0 || static_cast<size_t>(len) >= sizeof(cmd)) { return -1; }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    {
+        return -1;
+    }
+    (void)WaitForSingleObject(pi.hProcess, 8000);
+    DWORD code = 0;
+    (void)GetExitCodeProcess(pi.hProcess, &code);
+    if (code == STILL_ACTIVE)
+    {
+        (void)TerminateProcess(pi.hProcess, 1);
+        (void)WaitForSingleObject(pi.hProcess, 2000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return -1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return static_cast<int>(code);
+}
+} // namespace
+#endif
 
 // container_strided_span::iterator 应满足 forward_iterator (默认构造)
 static_assert(std::forward_iterator<container_strided_span<dense<int>>::iterator>);
@@ -39,8 +76,23 @@ struct res_item
     ~res_item() { delete p; --alive; }
 };
 
-int main()
+int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    // 子进程模式: 空容器 front/back 应 LCF_TRAP, 预期非零退出
+    if (argc > 1)
+    {
+        dense<int> d;
+        if (std::strcmp(argv[1], "trap-front") == 0) { std::printf("%d\n", d.front()); }
+        else if (std::strcmp(argv[1], "trap-back") == 0) { std::printf("%d\n", d.back()); }
+        else if (std::strcmp(argv[1], "trap-cfront") == 0) { const dense<int>& cd = d; std::printf("%d\n", cd.front()); }
+        else if (std::strcmp(argv[1], "trap-cback") == 0) { const dense<int>& cd = d; std::printf("%d\n", cd.back()); }
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     t_begin("test_module_dense — 模块功能测试: dense<T>");
 
     t_section(1, "构造与容量");
@@ -324,6 +376,79 @@ int main()
         const size_t last_moved = d.erase_unordered(1);
         t_check("删除末位返回自身", last_moved == 1 && d.size() == 1 && d[0] == 3);
         t_check("越界删除不改动", d.erase_unordered(5) == d.size());
+    }
+
+    t_section(14, "回归: 空容器 pop_back 守卫 (D2)");
+    {
+        dense<int> d;
+        d.pop_back();
+        d.pop_back();
+        t_check("trivial 空 pop_back size 仍 0", d.size() == 0 && d.empty());
+        d.emplace_back(7);
+        d.pop_back();
+        d.pop_back();
+        t_check("pop 到空后再 pop 不下溢", d.size() == 0);
+
+        dense<nt_item> n;
+        n.pop_back();
+        t_check("非平凡空 pop_back 安全", n.size() == 0 && nt_item::alive == 0);
+        n.emplace_back("a", 1);
+        n.pop_back();
+        n.pop_back();
+        t_check("非平凡 pop 到空后再 pop", n.size() == 0 && nt_item::alive == 0);
+    }
+
+    t_section(15, "回归: fill_bulk 越过高水位间隙 (D3)");
+    {
+        {
+            dense<nt_item> d;
+            d.emplace_back("a", 1);
+            d.emplace_back("b", 2);
+            const int before = nt_item::alive;
+            d.fill_bulk(nt_item{"x", 9}, 5, 3);
+            // 间隙 [2,5) 值初始化 3 个 + 尾段 [5,8) 拷贝 3 个 = 6, 不得双重构造
+            t_check("ctor 计数 = 间隙数 + count", nt_item::alive - before == 6);
+            t_check("size 扩展到高水位", d.size() == 8);
+            bool gap_ok = true;
+            for (size_t i = 2; i < 5; ++i)
+            {
+                if (!d[i].name.empty() || d[i].value != 0) { gap_ok = false; }
+            }
+            t_check("间隙值初始化", gap_ok);
+            t_check("尾段填充正确", d[5].value == 9 && d[7].name == "x");
+            t_check("原有元素不变", d[0].value == 1 && d[1].value == 2);
+        }
+        t_check("fill_bulk 间隙无泄漏", nt_item::alive == 0);
+
+        {
+            // 部分重叠: start < old_size < end, 行为必须与修复前一致
+            dense<nt_item> e;
+            e.emplace_back("a", 1);
+            e.emplace_back("b", 2);
+            e.fill_bulk(nt_item{"y", 8}, 1, 4);
+            t_check("部分重叠 size", e.size() == 5);
+            t_check("部分重叠内容", e[0].value == 1 && e[1].value == 8 && e[4].value == 8);
+            t_check("部分重叠 ctor 计数", nt_item::alive == 5);
+        }
+        t_check("部分重叠无泄漏", nt_item::alive == 0);
+
+        dense<int> z;
+        z.fill_bulk(5, 3, 4);
+        t_check("trivial 间隙零初始化", z.size() == 7 && z[0] == 0 && z[2] == 0 && z[3] == 5 && z[6] == 5);
+    }
+
+    t_section(16, "回归: 空 front/back 终止 (子进程, D1)");
+    {
+#if defined(_WIN32)
+        t_check("空 front 子进程非零退出", run_probe("trap-front") != 0);
+        t_check("空 back 子进程非零退出", run_probe("trap-back") != 0);
+        t_check("空 const front 子进程非零退出", run_probe("trap-cfront") != 0);
+        t_check("空 const back 子进程非零退出", run_probe("trap-cback") != 0);
+#else
+        t_check("非 Windows 跳过子进程复现", true);
+#endif
+        dense<int> d{3, 4};
+        t_check("非空 front/back 正常", d.front() == 3 && d.back() == 4);
     }
 
     return t_end("dense ");

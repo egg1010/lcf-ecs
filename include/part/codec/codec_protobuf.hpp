@@ -11,8 +11,10 @@
 #include "../safety.hpp"
 #include "../operating_message.hpp"
 #include "../dense.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -591,7 +593,7 @@ struct protobuf_codec final : archive_codec
     [[nodiscard]] bool validate(std::string_view data, operating_message& error) const noexcept override {
         if (!matches(data))
         {
-            error.write_failure(om_err_checksum_failed.code, msg_level::warn, msg::here());
+            error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return false;
         }
         return true;

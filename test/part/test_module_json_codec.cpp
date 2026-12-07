@@ -94,5 +94,74 @@ int main()
         t_check("空输入 enter 失败", !r.enter_object());
     }
 
+    t_section(7, "非法数字拒绝 (C1)");
+    {
+        json_reader r1("[1e]");
+        (void)r1.enter_array();
+        (void)r1.next_element();
+        (void)r1.read_int32();
+        t_check("[1e] 置错", r1.has_error());
+
+        json_reader r2("[1.]", true);
+        (void)r2.enter_array();
+        (void)r2.next_element();
+        (void)r2.read_double();
+        t_check("[1.] 严格模式置错", r2.has_error());
+
+        json_reader r2b("[1.2.3]");
+        (void)r2b.enter_array();
+        (void)r2b.next_element();
+        (void)r2b.read_double();
+        t_check("[1.2.3] 部分解析置错", r2b.has_error());
+
+        json_reader r3("[1e+]");
+        (void)r3.enter_array();
+        (void)r3.next_element();
+        (void)r3.read_double();
+        t_check("[1e+] 置错", r3.has_error());
+
+        json_reader r4("[42]");
+        (void)r4.enter_array();
+        (void)r4.next_element();
+        t_check("合法整数仍可读", r4.read_int32() == 42 && !r4.has_error());
+    }
+
+    t_section(8, "缺逗号/尾随逗号拒绝 (C2)");
+    {
+        json_reader r1("[1 2]");
+        t_check("[1 2] skip 拒绝", !r1.skip_value());
+        json_reader r2(R"({"a":1 "b":2})");
+        t_check("对象缺逗号 skip 拒绝", !r2.skip_value());
+        json_reader r3("[1,]");
+        t_check("[1,] 尾随逗号拒绝", !r3.skip_value());
+        json_reader r4(R"({"a":1,})");
+        t_check("对象尾随逗号拒绝", !r4.skip_value());
+
+        json_reader r5(R"({"a":1 "b":2})");
+        (void)r5.enter_object();
+        (void)r5.next_key();
+        (void)r5.read_uint32();
+        (void)r5.next_key();
+        t_check("next_key 缺逗号置错", r5.has_error());
+
+        json_reader ok1("[1,2,3]");
+        t_check("合法数组通过", ok1.skip_value() && !ok1.has_error());
+        json_reader ok2(R"({"a":1,"b":{"c":[2,3]}})");
+        t_check("合法嵌套通过", ok2.skip_value() && !ok2.has_error());
+    }
+
+    t_section(9, "关键字边界拒绝 (C3)");
+    {
+        json_reader r1("[trueX]");
+        t_check("[trueX] 拒绝", !r1.skip_value());
+        json_reader r2("[nullary]");
+        t_check("[nullary] 拒绝", !r2.skip_value());
+        json_reader r3("trueX");
+        (void)r3.read_bool();
+        t_check("trueX read_bool 置错", r3.has_error());
+        json_reader r4("[true,false,null]");
+        t_check("合法关键字通过", r4.skip_value() && !r4.has_error());
+    }
+
     return t_end("json_codec ");
 }

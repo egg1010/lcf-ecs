@@ -343,35 +343,17 @@ private:
 #endif
     }
 
-    // 全量复制 SSO buffer (struct copy, GCC 内联为 mov 指令序列)
+    // 全量复制 SSO buffer
+    // 用 memcpy 规避严格别名 UB 与越界 (旧分档写法在 SsoSize==24 时会越写 8 字节)
     static LCF_FORCE_INLINE void sso_buffer_copy(void* dst, const void* src) noexcept
     {
-        struct sso_copy_t { uint64_t q[SsoSize / 8]; };
-        *static_cast<sso_copy_t*>(dst) = *static_cast<const sso_copy_t*>(src);
+        std::memcpy(dst, src, SsoSize);
     }
 
-    // 按 element_size 分级复制 SSO buffer, 减少小对象的内存访问次数
-    // SSO buffer 为 56 字节, 按对齐宽度向上取整复制是安全的
+    // 按 element_size 复制 SSO buffer (sz <= SsoSize 由 SSO 构造路径保证)
     static LCF_FORCE_INLINE void sso_buffer_copy_sized(void* dst, const void* src, uint8_t sz) noexcept
     {
-        if (sz <= 8) [[likely]]
-        {
-            *static_cast<uint64_t*>(dst) = *static_cast<const uint64_t*>(src);
-        }
-        else if (sz <= 16)
-        {
-            struct sso_copy_16 { uint64_t q[2]; };
-            *static_cast<sso_copy_16*>(dst) = *static_cast<const sso_copy_16*>(src);
-        }
-        else if (sz <= 32)
-        {
-            struct sso_copy_32 { uint64_t q[4]; };
-            *static_cast<sso_copy_32*>(dst) = *static_cast<const sso_copy_32*>(src);
-        }
-        else
-        {
-            sso_buffer_copy(dst, src);
-        }
+        std::memcpy(dst, src, sz);
     }
 
     template<typename T>
@@ -552,11 +534,17 @@ private:
             // 任一方为堆: 双方转堆后交换编码与指针
             if (!this_empty && is_sso())
             {
-                move_sso_to_heap();
+                if (!move_sso_to_heap()) [[unlikely]]
+                {
+                    reset();  // 分配失败: 销毁变空
+                }
             }
             if (!other_empty && other.is_sso())
             {
-                other.move_sso_to_heap();
+                if (!other.move_sso_to_heap()) [[unlikely]]
+                {
+                    other.reset();  // 分配失败: 销毁变空
+                }
             }
 
             uintptr_t tmp_enc = vtable_sso_type_;
@@ -650,11 +638,17 @@ private:
         // 容量或对齐互不满足: 双方转堆后交换指针
         if (!this_empty && is_sso())
         {
-            move_sso_to_heap();
+            if (!move_sso_to_heap()) [[unlikely]]
+            {
+                reset();  // 分配失败: 销毁变空
+            }
         }
         if (!other_empty && other.is_sso())
         {
-            other.move_sso_to_heap();
+            if (!other.move_sso_to_heap()) [[unlikely]]
+            {
+                other.reset();  // 分配失败: 销毁变空
+            }
         }
         uintptr_t tmp_enc = vtable_sso_type_;
         vtable_sso_type_ = other.vtable_sso_type_;
@@ -666,11 +660,17 @@ private:
         // 32 位平台: 退化为堆交换
         if (!this_empty && is_sso())
         {
-            move_sso_to_heap();
+            if (!move_sso_to_heap()) [[unlikely]]
+            {
+                reset();  // 分配失败: 销毁变空
+            }
         }
         if (!other_empty && other.is_sso())
         {
-            other.move_sso_to_heap();
+            if (!other.move_sso_to_heap()) [[unlikely]]
+            {
+                other.reset();  // 分配失败: 销毁变空
+            }
         }
         const vtable* tmp_vt = vtable_;
         vtable_ = other.vtable_;
@@ -687,10 +687,11 @@ private:
 
     // 将 SSO 数据迁移到堆分配, 编码切换为 heap vtable / heap 编码
     // 用于跨布局交换时容量或对齐互不满足的场景
+    // 返回 false 表示堆分配失败 (不再 abort): 调用点负责把编码清零并保持「空」状态
 #if defined(VOID_ANY_ENABLE_SSO)
-    LCF_FORCE_INLINE void move_sso_to_heap() noexcept
+    LCF_FORCE_INLINE bool move_sso_to_heap() noexcept
     {
-        if (!is_sso()) { return; }
+        if (!is_sso()) { return true; }
 #if INTPTR_MAX == INT64_MAX
         // inline 模式: trivially copyable + trivially destructible, 无 vtable
         // 拷贝 SSO 数据到堆, 清除 sso_bit (析构走 inline 堆分支释放)
@@ -700,19 +701,19 @@ private:
             void* new_ptr = void_any_allocate_aligned(sz, sso_alignment);
             if (!new_ptr) [[unlikely]]
             {
-                std::abort();
+                return false;  // 堆分配失败: part 层无 operating_message 通道, 由调用点静默变空
             }
             std::memcpy(new_ptr, storage_.sso_data_, sz);
             storage_.ptr_ = new_ptr;
             vtable_sso_type_ &= ~sso_bit;
-            return;
+            return true;
         }
 
         const vtable* vt = get_vtable();
         void* new_ptr = void_any_allocate_aligned(vt->element_size, vt->element_alignment);
         if (!new_ptr) [[unlikely]]
         {
-            std::abort();
+            return false;
         }
         if (vt->move_to)
         {
@@ -726,13 +727,14 @@ private:
         const vtable* heap_vt = static_cast<const vtable*>(vt->heap_counterpart);
         vtable_sso_type_ = reinterpret_cast<uintptr_t>(heap_vt)
                          | (vtable_sso_type_ & (trivial_dtor_bit | trivial_copy_bit));
+        return true;
 #else
         uint8_t sz = get_encoded_size();
         void* new_ptr = void_any_allocate_aligned(
             vtable_ ? vtable_->element_size : sz, vtable_ ? vtable_->element_alignment : sso_alignment);
         if (!new_ptr) [[unlikely]]
         {
-            std::abort();
+            return false;
         }
         if (vtable_ && vtable_->move_to)
         {
@@ -744,6 +746,7 @@ private:
         }
         storage_.ptr_ = new_ptr;
         is_sso_ = false;
+        return true;
 #endif
     }
 #endif

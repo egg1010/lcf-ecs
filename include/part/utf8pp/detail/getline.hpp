@@ -99,6 +99,9 @@ private:
                 if (target > cap2) target = cap2;
                 reserve_extra = target - old;
             }
+            // 读取量必须随预留封顶: reserve_extra 可能小于 want (封顶现有容量两倍),
+            // 否则 sgetn 会写出已分配缓冲之外 (堆溢出)。读不完由外层循环继续。
+            if (want > reserve_extra) want = reserve_extra;
             ensure_byte_capacity(old + reserve_extra);
             std::streamsize got = sb->sgetn(data_ + old, (std::streamsize)want);
             if (got <= 0) break;
@@ -126,6 +129,9 @@ private:
         {
             is.setstate(std::ios::eofbit);
         }
+        // 读取只更新了 byte_size_, 此处补齐码点计数,
+        // 维持 "码点计数在所有构造/修改后始终有效" 的不变量 (否则 size() 返回陈旧 0)
+        ensure_cp_count();
     }
 
     // 自由函数 getline (nonmember.hpp 定义) 的直读通道

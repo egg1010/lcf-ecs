@@ -44,5 +44,28 @@ int main()
         t_check("空串 string_size == 0", c.string_size() == 0);
     }
 
+    t_section(5, "encode_inline 边界 (越界保护)");
+    {
+        using cv = string_to_code::code_value;
+        t_check("n=12 拒绝返回 0", cv::encode_inline("abcdefghijkl", 12) == 0);
+        t_check("n=9 拒绝返回 0", cv::encode_inline("abcdefghi", 9) == 0);
+        t_check("n=0 拒绝返回 0 (不读 data)", cv::encode_inline(nullptr, 0) == 0);
+        t_check("n=8 正确编码", cv::encode_inline("12345678", 8) == cv::encode_inline_n<8>("12345678"));
+        const char nul8[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        t_check("8 个 NUL 编码为 0 (与拒绝值重合)", cv::encode_inline(nul8, 8) == 0);
+
+        const char* s = "abcdefgh";
+        bool all_n = true;
+        all_n = all_n && cv::encode_inline(s, 1) == cv::encode_inline_n<1>(s);
+        all_n = all_n && cv::encode_inline(s, 2) == cv::encode_inline_n<2>(s);
+        all_n = all_n && cv::encode_inline(s, 3) == cv::encode_inline_n<3>(s);
+        all_n = all_n && cv::encode_inline(s, 4) == cv::encode_inline_n<4>(s);
+        all_n = all_n && cv::encode_inline(s, 5) == cv::encode_inline_n<5>(s);
+        all_n = all_n && cv::encode_inline(s, 6) == cv::encode_inline_n<6>(s);
+        all_n = all_n && cv::encode_inline(s, 7) == cv::encode_inline_n<7>(s);
+        all_n = all_n && cv::encode_inline(s, 8) == cv::encode_inline_n<8>(s);
+        t_check("n=1..8 与模板版一致", all_n);
+    }
+
     return t_end("string_to_code ");
 }

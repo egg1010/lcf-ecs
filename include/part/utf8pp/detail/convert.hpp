@@ -7,12 +7,12 @@
         std::u32string result;
         if (cp_count_ == 0) return result;
         result.reserve(cp_count_);
-        // 无校验解码
+        // 有界无校验解码: 截断尾序列返回 U+FFFD, 不越 byte_size_ 读取
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         const uint8_t* end = p + byte_size_;
         while (p < end)
         {
-            result.push_back(detail_utf8::utf8_decode_unchecked(p));
+            result.push_back(detail_utf8::utf8_decode_unchecked_bounded(p, end));
             size_t step = detail_utf8::k_utf8_seq_len[*p];
             p += step ? step : 1;  // 非法 lead 表值为 0, 至少推进 1 字节
         }

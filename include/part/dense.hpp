@@ -1,5 +1,6 @@
 #pragma once
-// dense: 密集连续容器 (vector 替代品), 禁异常规范下分配失败即 terminate
+// dense: 密集连续容器 (vector 替代品), 禁异常规范下分配失败走统一 OOM 漏斗
+// (memory::handle_oom: 诊断+错误码 out_of_memory+钩子) 后终止, 致命结果不变
 #include <new>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@
 // 跨平台宏 (LCF_PREFETCH_R / LCF_FORCE_INLINE / LCF_FLATTEN / LCF_RESTRICT):
 // 集中定义于 force_inline.hpp, 此处通过别名宏直接可用
 #include "container_views.hpp"
+#include "memory/oom_handler.hpp"
 
 ;
 
@@ -87,21 +89,30 @@ private:
 		return capacity;
 	}
 
-	// 内存分配用 throwing new: 成功路径无 EH 开销, 比 malloc 快
+	// 内存分配用 nothrow new: 失败走统一 OOM 漏斗 (诊断+错误码+钩子后 abort),
+	// 致命结果与旧 throwing new 在 noexcept 内 terminate 一致, 但获得统一诊断。
+	// 调用方均假定分配必成功 (无 nullptr 处理), 故保持致命, 不改可恢复。
 	// 用 assume_aligned 使 GCC 生成对齐 SIMD 指令 (vmovdqa 而非 vmovdqu)
 	[[nodiscard]] LCF_FORCE_INLINE static T* allocate_data(size_t count) noexcept {
 		if (count == 0) { return nullptr; }
 		if (count > static_cast<size_t>(-1) / sizeof(T)) [[unlikely]] {
-			LCF_TRAP();   // 字节数溢出: 终止而非静默小分配
+			LCF_TRAP();   // 字节数溢出: 终止而非静默小分配 (不变量, 非 OOM)
 		}
+		const size_t bytes = count * sizeof(T);
 		if constexpr (alignof(T) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
-			T* ptr = static_cast<T*>(::operator new(count * sizeof(T)));
+			T* ptr = static_cast<T*>(::operator new(bytes, std::nothrow));
+			if (ptr == nullptr) [[unlikely]] {
+				memory::handle_oom(bytes, "dense::allocate_data");
+			}
 			return std::assume_aligned<alloc_align>(ptr);
 		}
 		else {
 			constexpr size_t align = alignof(T);
 			T* ptr = static_cast<T*>(
-				::operator new(count * sizeof(T), std::align_val_t{align}));
+				::operator new(bytes, std::align_val_t{align}, std::nothrow));
+			if (ptr == nullptr) [[unlikely]] {
+				memory::handle_oom(bytes, "dense::allocate_data");
+			}
 			return std::assume_aligned<alloc_align>(ptr);
 		}
 	}
@@ -912,10 +923,22 @@ public:
 		return data_ptr_[i];
 	}
 
-	[[nodiscard]] LCF_FORCE_INLINE constexpr T& front() noexcept { return std::assume_aligned<alloc_align>(data_ptr_)[0]; }
-	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& front() const noexcept { return std::assume_aligned<alloc_align>(data_ptr_)[0]; }
-	[[nodiscard]] LCF_FORCE_INLINE constexpr T& back() noexcept { return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1]; }
-	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& back() const noexcept { return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1]; }
+	[[nodiscard]] LCF_FORCE_INLINE constexpr T& front() noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 空容器无合法元素
+		return std::assume_aligned<alloc_align>(data_ptr_)[0];
+	}
+	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& front() const noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		return std::assume_aligned<alloc_align>(data_ptr_)[0];
+	}
+	[[nodiscard]] LCF_FORCE_INLINE constexpr T& back() noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 防 index_-1 下溢越界
+		return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1];
+	}
+	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& back() const noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1];
+	}
 
 	[[nodiscard]] LCF_FORCE_INLINE constexpr pointer data() noexcept { return std::assume_aligned<alloc_align>(data_ptr_); }
 	[[nodiscard]] LCF_FORCE_INLINE constexpr const_pointer data() const noexcept { return std::assume_aligned<alloc_align>(data_ptr_); }
@@ -1079,6 +1102,9 @@ public:
 	template <typename F>
 	void append_generated(size_t count, F&& generator) noexcept {
 		if (count == 0) { return; }
+		if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
+			LCF_TRAP();   // index_+count 溢出
+		}
 		if (index_ + count > maximum_quantity_) [[unlikely]] {
 			grow_data(calculate_growth_for_reserve(index_ + count));
 		}
@@ -1137,7 +1163,9 @@ public:
 				data_ptr_[i].~T();
 				new (&data_ptr_[i]) T(value);
 			}
-			for (size_t i = overlap_end; i < end; ++i) {
+			// start>old_index 时间隙已值初始化, 从 max(overlap_end,start) 起避免双重构造
+			const size_t tail = overlap_end > start ? overlap_end : start;
+			for (size_t i = tail; i < end; ++i) {
 				new (&data_ptr_[i]) T(value);
 			}
 		}
@@ -1149,6 +1177,7 @@ public:
 
 	// 强制 always_inline: 非 inline 时 GCC 不内联, POD32 比 vector 慢 7%
 	LCF_FORCE_INLINE void pop_back() noexcept {
+		if (index_ == 0) [[unlikely]] { return; }   // 空容器 no-op, 防 --index_ 下溢
 		if constexpr (!std::is_trivially_destructible_v<T>) {
 			data_ptr_[--index_].~T();
 		}

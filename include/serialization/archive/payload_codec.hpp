@@ -306,6 +306,13 @@ public:
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;
         }
+        // 加载前深度结构校验, 拒绝损坏/伪装数据
+        operating_message verr;
+        if (!codec->validate(content, verr))
+        {
+            error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
+            return error;
+        }
         archive_reader* r = codec->create_reader(content);
         if (r == nullptr || r->has_error())
         {

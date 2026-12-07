@@ -5,9 +5,66 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <cstring>
+#include <cstdlib>
+#include <source_location>
+#if defined(_WIN32)
+    #include <process.h>
+#else
+    #include <sys/mman.h>
+    #include <sys/wait.h>
+    #include <unistd.h>
+    #include <signal.h>
+#endif
 
-int main()
+// 子进程探针: 非 NUL 结尾消息置于可读页末尾, 紧邻下一页设为不可访问。
+// 修复后 fail_ 用 %.*s 按长度打印, 清洁 abort; 修复前 %s 越界读不可访问页 → 访问违例。
+static int om_nonnul_probe() noexcept
 {
+    const char text[16] = {'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P'};
+#if defined(_WIN32)
+    // 抑制 abort 的故障报告弹窗, 确保静默退出 (退出码 3)
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const size_t pg = si.dwPageSize;
+    char* base = static_cast<char*>(VirtualAlloc(nullptr, pg * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (base == nullptr)
+    {
+        return 90;
+    }
+    DWORD old_protect;
+    VirtualProtect(base + pg, pg, PAGE_NOACCESS, &old_protect);
+    char* message = base + pg - 16;
+    std::memcpy(message, text, 16);
+    std::string_view sv(message, 16);
+    msg::fail_(sv, std::source_location::current());
+    return 91;
+#else
+    const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    char* base = static_cast<char*>(mmap(nullptr, pg * 2, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    if (base == MAP_FAILED)
+    {
+        return 90;
+    }
+    mprotect(base + pg, pg, PROT_NONE);
+    char* message = base + pg - 16;
+    std::memcpy(message, text, 16);
+    std::string_view sv(message, 16);
+    msg::fail_(sv, std::source_location::current());
+    return 91;
+#endif
+}
+
+int main(int argc, char** argv)
+{
+    // 子进程分支: 由第 9 节派生, 仅运行探针
+    if (argc > 1 && std::strcmp(argv[1], "--om-nonnul-probe") == 0)
+    {
+        return om_nonnul_probe();
+    }
+
     t_begin("test_module_operating_message — 模块功能测试: operating_message");
 
     t_section(1, "对象形态");
@@ -146,6 +203,55 @@ int main()
         om.write(true, "second");
         t_check("失败粘性保持", !static_cast<bool>(om));
         t_check("首错码保持", om.is_code(om_err_timeout));
+    }
+
+    t_section(9, "非 NUL view 打印 (子进程)");
+    {
+#if defined(_WIN32)
+        char exe[MAX_PATH];
+        DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        t_check("取得自身路径", n > 0 && n < MAX_PATH);
+        intptr_t rc = _spawnl(_P_WAIT, exe, exe, "--om-nonnul-probe", nullptr);
+        // 修复后: %.*s 按长度打印 → 清洁 abort 退出码 3; 修复前: %s 越界读 → 0xC0000005
+        t_check("子进程清洁 abort (退出码 3)", rc == 3);
+#else
+        pid_t pid = fork();
+        if (pid == 0)
+        {
+            om_nonnul_probe();
+            _exit(91);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        // 修复后: SIGABRT; 修复前: 越界读 → SIGSEGV
+        t_check("子进程清洁 abort (SIGABRT 非 SIGSEGV)",
+                WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+#endif
+    }
+
+    t_section(10, "om_record 缩小与历史空文本");
+    {
+        t_check("om_record 小于 268 字节", sizeof(om_record) < 268);
+        t_check("om_record 缓冲为 64", sizeof(om_record{}.msg_buf) == 64);
+
+        om_history hist;
+        operating_message om;
+        om.write(false, "ignored text"); // text() 恒空
+        om_history_push(hist, om, msg_level::warn);
+
+        size_t visited = 0;
+        bool empty_text = true;
+        om_history_visit(hist, [&](msg_level lv, uint32_t code, std::string_view sv) {
+            ++visited;
+            if (!sv.empty())
+            {
+                empty_text = false;
+            }
+            (void)lv;
+            (void)code;
+        });
+        t_check("历史可访问 1 条", visited == 1);
+        t_check("历史文本恒空 (无 memcpy UB)", empty_text);
     }
 
     return t_end("operating_message ");

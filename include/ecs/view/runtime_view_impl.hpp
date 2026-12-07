@@ -50,11 +50,13 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const int> required_
     required_ids_.increase_capacity(required_ids.size());
     for (int tid : required_ids)
     {
+        if (tid <= 0) continue;  // 非法 type_id 过滤 (mask_block_of 对 <=0 算出超大块号)
         required_ids_.emplace_back(tid);
     }
 
     for (int tid : excluded_ids)
     {
+        if (tid <= 0) continue;
         uint32_t b = type_id::mask_block_of(tid);
         if (b > max_block_) max_block_ = b;
         exc_sets_.emplace_back(mgr->get_single_class_set_by_id(tid));
@@ -76,7 +78,7 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const int> required_
     {
         req_masks_[type_id::mask_block_of(tid)] |= 1ULL << type_id::mask_offset_of(tid);
     }
-    for (int tid : excluded_ids)
+    for (int tid : exc_ids_)
     {
         exc_masks_[type_id::mask_block_of(tid)] |= 1ULL << type_id::mask_offset_of(tid);
     }
@@ -91,6 +93,7 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const runtime_term> 
     // 第一遍: 收集所有类型, 计算 max_block
     for (const auto& term : terms)
     {
+        if (term.type_id <= 0) continue;  // 非法 type_id 过滤
         uint32_t b = type_id::mask_block_of(term.type_id);
         if (b > max_block_) max_block_ = b;
     }
@@ -144,6 +147,7 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const runtime_term> 
 
     for (const auto& term : terms)
     {
+        if (term.type_id <= 0) continue;  // 非法 type_id 过滤
         terms_.emplace_back(term);
         auto* set = mgr->get_single_class_set_by_id(term.type_id);
 

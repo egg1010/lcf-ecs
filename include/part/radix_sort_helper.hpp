@@ -44,11 +44,44 @@ void fallback_heap_sort(Entry* data, size_t n) noexcept
         sift_down(data, 0, i);
     }
 }
+
+// indices + keys 版原地堆排序兜底 (分配失败时保持结果有序)
+template <typename KeyType>
+void fallback_heap_sort_indices(size_t* indices, const KeyType* keys, size_t n) noexcept
+{
+    if (n < 2) return;
+    auto sift_down = [keys](size_t* d, size_t i, size_t count) noexcept
+    {
+        while (true)
+        {
+            size_t left = 2 * i + 1;
+            size_t right = left + 1;
+            size_t largest = i;
+            if (left < count && keys[d[left]] > keys[d[largest]]) largest = left;
+            if (right < count && keys[d[right]] > keys[d[largest]]) largest = right;
+            if (largest == i) break;
+            size_t tmp = d[i]; d[i] = d[largest]; d[largest] = tmp;
+            i = largest;
+        }
+    };
+    for (size_t i = n / 2; i-- > 0;) sift_down(indices, i, n);
+    for (size_t i = n - 1; i > 0; --i)
+    {
+        size_t tmp = indices[0]; indices[0] = indices[i]; indices[i] = tmp;
+        sift_down(indices, 0, i);
+    }
+}
 }
 
+// 仅整型 / float / double 具备 radix_key 实现; long double 无对应分支, 显式排除
 template <typename T>
 constexpr bool is_radix_sortable_v =
-    std::is_integral_v<T> || std::is_floating_point_v<T>;
+    std::is_integral_v<T> || std::is_same_v<T, float> || std::is_same_v<T, double>;
+
+// NT store (_mm_stream_si128) 要求 16 字节对齐; entry 恰为 16 字节时提升分配对齐
+template <typename Entry>
+inline constexpr size_t radix_entry_align =
+    (LCF_HAS_SSE2 && sizeof(Entry) == 16) ? size_t{16} : alignof(Entry);
 
 template <typename T>
 [[nodiscard]] inline auto radix_key(T val) noexcept
@@ -80,6 +113,11 @@ template <typename T>
         uint64_t u = std::bit_cast<uint64_t>(val);
         u ^= (u >> 63) ? 0xFFFFFFFFFFFFFFFF : 0x8000000000000000;
         return u;
+    }
+    else
+    {
+        // 缺省分支: 编译期拒绝, 避免 U 推导为 void 触发难懂的 sizeof 报错
+        static_assert(sizeof(T) == 0, "unsupported radix key");
     }
 }
 
@@ -327,6 +365,10 @@ inline void scatter_large(Entry* dst, const Entry* src, size_t n,
                           size_t shift, size_t mask) noexcept
 {
     constexpr size_t prefetch_dist = 8;
+#if LCF_HAS_SSE2
+    // 运行期对齐判定: NT store 必须 16 字节对齐, 否则退回普通 placement-new
+    const bool nt_ok = (reinterpret_cast<std::uintptr_t>(dst) & 15u) == 0;
+#endif
     for (size_t i = 0; i < n; ++i)
     {
         if (i + prefetch_dist < n) [[likely]]
@@ -343,8 +385,15 @@ inline void scatter_large(Entry* dst, const Entry* src, size_t n,
 #if LCF_HAS_SSE2
         if constexpr (sizeof(Entry) == 16)
         {
-            __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&src[i]));
-            _mm_stream_si128(reinterpret_cast<__m128i*>(&dst[pos]), v);
+            if (nt_ok)
+            {
+                __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&src[i]));
+                _mm_stream_si128(reinterpret_cast<__m128i*>(&dst[pos]), v);
+            }
+            else
+            {
+                new (&dst[pos]) Entry(std::move(src[i]));
+            }
         }
         else
 #endif
@@ -367,8 +416,9 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
     using entry_t = struct { KeyType key; size_t index; };
 
     auto* entries = static_cast<entry_t*>(entries_data);
+    constexpr size_t entry_align = radix_entry_align<entry_t>;
     auto* temp = static_cast<entry_t*>(
-        ::operator new(n * sizeof(entry_t), std::align_val_t{alignof(entry_t)}, std::nothrow));
+        ::operator new(n * sizeof(entry_t), std::align_val_t{entry_align}, std::nothrow));
     if (!temp) [[unlikely]]
     {
         detail::fallback_heap_sort(entries, n);
@@ -380,7 +430,7 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
         ::operator new(keys_alloc * sizeof(U), std::align_val_t{alignof(U)}, std::nothrow));
     if (!keys_combined) [[unlikely]]
     {
-        ::operator delete(temp, std::align_val_t{alignof(entry_t)});
+        ::operator delete(temp, std::align_val_t{entry_align});
         detail::fallback_heap_sort(entries, n);
         return;
     }
@@ -397,7 +447,7 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
         if (!hist_buf) [[unlikely]]
         {
             ::operator delete(keys_combined, std::align_val_t{alignof(U)});
-            ::operator delete(temp, std::align_val_t{alignof(entry_t)});
+            ::operator delete(temp, std::align_val_t{entry_align});
             detail::fallback_heap_sort(entries, n);
             return;
         }
@@ -411,8 +461,23 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
     entry_t* src = entries;
     entry_t* dst = temp;
 
-    #if LCF_MINIMAL_STACK
-    size_t* count = large_pass ? hist_buf : static_cast<size_t*>(::operator new(max_buckets * sizeof(size_t), std::align_val_t{alignof(size_t)}));
+#if LCF_MINIMAL_STACK
+    size_t* count_heap = nullptr;
+    size_t* count = hist_buf;
+    if (!large_pass)
+    {
+        count_heap = static_cast<size_t*>(
+            ::operator new(max_buckets * sizeof(size_t), std::align_val_t{alignof(size_t)}, std::nothrow));
+        if (!count_heap) [[unlikely]]
+        {
+            if (hist_buf) { ::operator delete(hist_buf, std::align_val_t{alignof(size_t)}); }
+            ::operator delete(keys_combined, std::align_val_t{alignof(U)});
+            ::operator delete(temp, std::align_val_t{entry_align});
+            detail::fallback_heap_sort(entries, n);
+            return;
+        }
+        count = count_heap;
+    }
 #else
     size_t count_stack[max_buckets] = {};
     size_t* count = large_pass ? hist_buf : count_stack;
@@ -464,7 +529,7 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
 #if LCF_MINIMAL_STACK
     if (!large_pass)
     {
-        ::operator delete(count, std::align_val_t{alignof(size_t)});
+        ::operator delete(count_heap, std::align_val_t{alignof(size_t)});
     }
 #endif
 
@@ -481,7 +546,7 @@ void radix_sort_entries_with_cfg(void* entries_data, size_t n,
         ::operator delete(hist_buf, std::align_val_t{alignof(size_t)});
     }
     ::operator delete(keys_combined, std::align_val_t{alignof(U)});
-    ::operator delete(temp, std::align_val_t{alignof(entry_t)});
+    ::operator delete(temp, std::align_val_t{entry_align});
 }
 
 template <typename KeyType>
@@ -513,6 +578,8 @@ void radix_sort_indices_with_cfg(size_t* indices, const KeyType* keys, size_t n,
         ::operator new(keys_alloc * sizeof(U), std::align_val_t{alignof(U)}, std::nothrow));
     if (!keys_combined) [[unlikely]]
     {
+        // 分配失败: 原地堆排序兜底, 保证 indices 仍有序
+        detail::fallback_heap_sort_indices(indices, keys, n);
         return;
     }
 
@@ -528,6 +595,7 @@ void radix_sort_indices_with_cfg(size_t* indices, const KeyType* keys, size_t n,
         if (!hist_buf) [[unlikely]]
         {
             ::operator delete(keys_combined, std::align_val_t{alignof(U)});
+            detail::fallback_heap_sort_indices(indices, keys, n);
             return;
         }
     }
@@ -540,8 +608,22 @@ void radix_sort_indices_with_cfg(size_t* indices, const KeyType* keys, size_t n,
     size_t* src = indices;
     size_t* dst = temp_buf;
 
-    #if LCF_MINIMAL_STACK
-    size_t* count = large_pass ? hist_buf : static_cast<size_t*>(::operator new(max_buckets * sizeof(size_t), std::align_val_t{alignof(size_t)}));
+#if LCF_MINIMAL_STACK
+    size_t* count_heap = nullptr;
+    size_t* count = hist_buf;
+    if (!large_pass)
+    {
+        count_heap = static_cast<size_t*>(
+            ::operator new(max_buckets * sizeof(size_t), std::align_val_t{alignof(size_t)}, std::nothrow));
+        if (!count_heap) [[unlikely]]
+        {
+            if (hist_buf) { ::operator delete(hist_buf, std::align_val_t{alignof(size_t)}); }
+            ::operator delete(keys_combined, std::align_val_t{alignof(U)});
+            detail::fallback_heap_sort_indices(indices, keys, n);
+            return;
+        }
+        count = count_heap;
+    }
 #else
     size_t count_stack[max_buckets] = {};
     size_t* count = large_pass ? hist_buf : count_stack;
@@ -625,7 +707,7 @@ void radix_sort_indices_with_cfg(size_t* indices, const KeyType* keys, size_t n,
 #if LCF_MINIMAL_STACK
     if (!large_pass)
     {
-        ::operator delete(count, std::align_val_t{alignof(size_t)});
+        ::operator delete(count_heap, std::align_val_t{alignof(size_t)});
     }
 #endif
 

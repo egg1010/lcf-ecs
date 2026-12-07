@@ -14,24 +14,76 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # --- existing legs (ubuntu pinned to 24.04 for reproducibility) ---
+          - os: ubuntu-24.04
             toolchain: gcc
             cxx: g++
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             toolchain: clang
             cxx: clang++
-          - os: macos-latest
+          - os: macos-latest # Apple arm64
             toolchain: clang
             cxx: clang++
-          - os: windows-latest
+          - os: windows-2022 # VS >= 19.30, satisfies README minimum
             toolchain: msvc
             cxx: ""
-          - os: windows-latest
+          - os: windows-2022
             toolchain: mingw
+            cxx: ""
+          # --- README minimum-compiler coverage ---
+          # README minimum GCC 13.
+          - name: gcc-13-minimum
+            os: ubuntu-24.04
+            toolchain: gcc
+            cxx: g++-13
+            apt: g++-13
+          # README minimum Clang+libstdc++ 14: validate clang-16 against
+          # libstdc++-13 (Clang driving the GCC standard library).
+          - name: clang-libstdcxx
+            os: ubuntu-24.04
+            toolchain: clang
+            cxx: clang++-16
+            apt: clang-16 libstdc++-13-dev
+          # README claims Clang+libc++ 16, but std::format is only complete in
+          # libc++ >= 17 (14/16 ship it incomplete and disabled by default) and
+          # this library uses std::format -> the libc++ leg must use LLVM >= 17.
+          # CI validates with LLVM 18; README's 16 is optimistic.
+          - name: clang-libcxx
+            os: ubuntu-24.04
+            toolchain: clang
+            cxx: clang++-18
+            apt: clang-18 libc++-18-dev libc++abi-18-dev
+            cmake_flags: >-
+              -DCMAKE_CXX_FLAGS="-stdlib=libc++"
+              -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
+          # Native arm64 runner: covers non-x86 scalar fallbacks and memory
+          # fence paths. (Fallback if the label is unavailable: ubuntu-24.04 +
+          # g++-aarch64-linux-gnu cross build + qemu-user-static.)
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            toolchain: gcc
+            cxx: g++
+          # clang-cl frontend on the MSVC ABI/STL.
+          - name: clang-cl
+            os: windows-2022
+            toolchain: clang-cl
             cxx: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: install toolchain (apt)
+        if: matrix.apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: install LLVM (clang-cl)
+        if: matrix.toolchain == 'clang-cl'
+        shell: bash
+        run: |
+          choco install llvm --no-progress -y
+          echo "C:/Program Files/LLVM/bin" >> "$GITHUB_PATH"
 
       - uses: msys2/setup-msys2@v2
         if: matrix.toolchain == 'mingw'
@@ -44,16 +96,22 @@ jobs:
             mingw-w64-x86_64-make
 
       - name: configure (gcc / clang)
-        if: matrix.toolchain != 'msvc' && matrix.toolchain != 'mingw'
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+        if: matrix.toolchain == 'gcc' || matrix.toolchain == 'clang'
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.cmake_flags }}
 
       - name: configure (msvc)
         if: matrix.toolchain == 'msvc'
         run: cmake -B build -A x64
 
+      - name: configure (clang-cl)
+        if: matrix.toolchain == 'clang-cl'
+        run: cmake -B build -A x64 -T ClangCL
+
       - name: configure (mingw)
         if: matrix.toolchain == 'mingw'
         shell: msys2 {0}
+        # MinGW stays on SSE2/BMI2 only: -mavx2 triggers vmovdqa 32-byte
+        # stack-alignment #GP on MinGW. Do not add -mavx2 here.
         run: cmake -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 
       - name: build (native)
@@ -97,7 +155,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure --timeout 600
 
   config-matrix:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -127,7 +185,7 @@ jobs:
           exit "$rc"
 
   sanitize:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -158,8 +216,46 @@ jobs:
           fi
           exit "$rc"
 
+  # GCC ASan+UBSan runtime coverage, complementary to the clang sanitize job.
+  gcc-sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install g++-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13
+
+      - name: configure
+        run: >
+          cmake -B build-gcc-asan -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+
+      - name: build
+        run: cmake --build build-gcc-asan --parallel
+
+      - name: test
+        run: |
+          set +e
+          ctest --test-dir build-gcc-asan --output-on-failure --timeout 900
+          rc=$?
+          if [ "$rc" -ne 0 ] && [ -f build-gcc-asan/Testing/Temporary/LastTestsFailed.log ]; then
+            while IFS= read -r line; do
+              echo "::error title=GCC sanitizer failed test::$line"
+            done < build-gcc-asan/Testing/Temporary/LastTestsFailed.log
+          fi
+          if [ "$rc" -ne 0 ] && [ -f build-gcc-asan/Testing/Temporary/LastTest.log ]; then
+            grep -n -E "ERROR: AddressSanitizer|ERROR: LeakSanitizer|SUMMARY: (Address|Leak)Sanitizer|runtime error:" build-gcc-asan/Testing/Temporary/LastTest.log | head -40 | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              echo "::error title=GCC sanitizer detail::$line"
+            done
+          fi
+          exit "$rc"
+
   thread-sanitize:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -193,21 +289,125 @@ jobs:
           fi
           exit "$rc"
 
-  performance-gate:
-    runs-on: ubuntu-latest
+  # GCC TSan runtime coverage, complementary to the clang thread-sanitize job.
+  gcc-tsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install g++-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13
+
+      - name: configure
+        run: >
+          cmake -B build-gcc-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
+          -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+          -DBUILD_PERF_TESTS=OFF
+
+      - name: build
+        run: cmake --build build-gcc-tsan --parallel
+
+      - name: test
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          set +e
+          setarch "$(uname -m)" -R ctest --test-dir build-gcc-tsan -E "test_perf" --output-on-failure --timeout 900
+          rc=$?
+          if [ "$rc" -ne 0 ] && [ -f build-gcc-tsan/Testing/Temporary/LastTestsFailed.log ]; then
+            failed=$(tr '\n' ',' < build-gcc-tsan/Testing/Temporary/LastTestsFailed.log)
+            echo "::error title=GCC TSan failed tests::$failed"
+          fi
+          exit "$rc"
+
+  # Strict warning gate beyond the default -Wall -Wextra (/W4 on MSVC).
+  # -Wno-error=conversion tolerates the 11 KNOWN DEFERRED utf8pp
+  # size_t->uint32 narrowing warnings (capacity.hpp / modify.hpp /
+  # private.hpp); every other warning is a hard error via -Werror.
+  # Implemented purely through CMAKE_CXX_FLAGS - no CMakeLists changes.
+  # LTO is disabled so link-time codegen cannot inject extra -Werror noise.
+  strict-warning-gate:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cxx: g++-13
+            apt: g++-13
+          - cxx: clang++-18
+            apt: clang-18
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: configure
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DLCF_ENABLE_LTO=OFF
+          -DCMAKE_CXX_FLAGS="-Wpedantic -Wconversion -Wshadow -Werror -Wno-error=conversion"
+
+      - name: build
+        run: cmake --build build --parallel
+
+      - name: test
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+  # MSVC ASan (VS2022 >= 19.30 supports /fsanitize=address).
+  # Informational for now (continue-on-error): MSVC ASan can conflict with
+  # Release CRT / optimization settings; promote to a hard gate once proven
+  # stable on this codebase. LTO disabled (incompatible with ASan instrumentation).
+  msvc-asan:
+    runs-on: windows-2022
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
       - name: configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+        run: cmake -B build -A x64 -DCMAKE_CXX_FLAGS="/fsanitize=address" -DLCF_ENABLE_LTO=OFF
+
+      - name: build
+        run: cmake --build build --parallel --config Release
+
+      - name: test
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 900
+
+  performance-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install g++-13
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13
+
+      - name: configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13
 
       - name: build
         run: cmake --build build --parallel
 
       - name: gate
+        # tools/perf_gate.py (stdlib only): runs every test_perf_* executable,
+        # parses Mops/s / ns/op readings, always writes perf-baseline.json.
+        # First run has no committed baseline -> records and passes; later a
+        # --baseline <file> argument can be added to compare against a
+        # committed baseline (tolerance defaults to 40%).
+        # KNOWN ISSUE: test_perf_thread_app (pre-existing -O2/-O3 race crash,
+        # confirmed at HEAD baseline) is excluded from the hard gate by
+        # default but still run informationally by the script.
         run: python3 tools/perf_gate.py --build-dir build --save-baseline perf-baseline.json
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: perf-baseline
           path: perf-baseline.json

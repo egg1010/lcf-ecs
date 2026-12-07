@@ -2,18 +2,17 @@
 
 // tool.hpp - 通用工具函数
 // 跨平台 (GCC / MSVC / Clang) 工作区路径获取
+// 不包含 windows.h: 避免宏污染 (far/pascal 等标识符被替换) 与预处理膨胀
 
 #include <cstring>
 #include <cstdlib>
 
 #if defined(_WIN32)
-    #ifndef WIN32_LEAN_AND_MEAN
-        #define WIN32_LEAN_AND_MEAN
+    // 仅前置声明用到的单个 API; windows.h 已包含 (_WINDOWS_) 时复用其声明
+    #if !defined(_WINDOWS_)
+    extern "C" __declspec(dllimport) unsigned long __stdcall
+    GetCurrentDirectoryA(unsigned long buffer_length, char* buffer);
     #endif
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #include <windows.h>
 #elif defined(__linux__)
     #include <unistd.h>
     #include <limits.h>
@@ -39,12 +38,18 @@
     static char buffer[4096];
 
 #if defined(_WIN32)
-    DWORD len = ::GetCurrentDirectoryA(sizeof(buffer), buffer);
-    if (len == 0 || len >= sizeof(buffer)) return nullptr;
+    unsigned long len = ::GetCurrentDirectoryA(static_cast<unsigned long>(sizeof(buffer)), buffer);
+    if (len == 0 || len >= sizeof(buffer))
+    {
+        return nullptr;
+    }
     buffer[len] = '\0';
     return buffer;
 #else
-    if (::getcwd(buffer, sizeof(buffer)) == nullptr) return nullptr;
+    if (::getcwd(buffer, sizeof(buffer)) == nullptr)
+    {
+        return nullptr;
+    }
     return buffer;
 #endif
 }

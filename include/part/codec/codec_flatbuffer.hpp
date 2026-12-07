@@ -6,10 +6,12 @@
 #include "../safety.hpp"
 #include "../operating_message.hpp"
 #include "../dense.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -119,19 +121,45 @@ class flatbuffer_archive_writer final : public archive_writer
         {
             dense<uint32_t> elems;
             uint32_t elem_size = 4;
+            bool has_scalar = false;
+            bool has_offset = false;
             for (uint32_t c = n.first_child; c != fb_detail::NONE; c = nodes_[c].next_sibling)
             {
                 elems.emplace_back(c);
                 if (nodes_[c].kind == 0)
                 {
-                    elem_size = nodes_[c].data_len;
+                    // 取最大标量宽度, 避免窄元素越界读/宽元素截断
+                    if (!has_scalar || nodes_[c].data_len > elem_size)
+                    {
+                        elem_size = nodes_[c].data_len;
+                    }
+                    has_scalar = true;
                 }
+                else
+                {
+                    has_offset = true;
+                }
+            }
+            if (has_offset && elem_size < 4)
+            {
+                elem_size = 4;
             }
             uint32_t base_align = (elem_size >= 4) ? elem_size : 4;
             out_.resize(align_up(static_cast<uint32_t>(out_.size()), base_align), 0);
             uint32_t vec_pos = static_cast<uint32_t>(out_.size());
-            uint32_t elems_off = static_cast<uint32_t>(align_up(vec_pos + 4, elem_size));
-            uint32_t total = (elems_off - vec_pos) + static_cast<uint32_t>(elems.size()) * elem_size;
+            // 64 位中间量防溢出; 超限降级为空 vector (writer 无错误通道)
+            const uint64_t elems_off64 =
+                align_up(static_cast<uint64_t>(vec_pos) + 4ull, elem_size);
+            const uint64_t total64 = (elems_off64 - vec_pos)
+                                     + static_cast<uint64_t>(elems.size()) * elem_size;
+            if (total64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - vec_pos)
+            {
+                out_.resize(static_cast<size_t>(vec_pos) + 4, 0);
+                put_u32(vec_pos, 0);
+                return vec_pos;
+            }
+            uint32_t elems_off = static_cast<uint32_t>(elems_off64);
+            uint32_t total = static_cast<uint32_t>(total64);
             out_.resize(vec_pos + total, 0);
             put_u32(vec_pos, static_cast<uint32_t>(elems.size()));
             for (size_t i = 0; i < elems.size(); ++i)
@@ -140,7 +168,11 @@ class flatbuffer_archive_writer final : public archive_writer
                 uint32_t at = elems_off + static_cast<uint32_t>(i) * elem_size;
                 if (nodes_[child].kind == 0)
                 {
-                    std::memcpy(&out_[at], &pool_[nodes_[child].data_off], elem_size);
+                    // 按实际数据长度拷贝, 槽位已预零
+                    if (nodes_[child].data_len > 0)
+                    {
+                        std::memcpy(&out_[at], &pool_[nodes_[child].data_off], nodes_[child].data_len);
+                    }
                 }
                 else
                 {
@@ -496,7 +528,19 @@ class flatbuffer_archive_reader final : public archive_reader
         return !err_;
     }
 
+    // 嵌套深度上限, 防恶意数据撑爆栈
+    static constexpr size_t k_max_depth = 64;
+
     void push_table(uint32_t pos) noexcept {
+        if (err_)
+        {
+            return;
+        }
+        if (stack_.size() >= k_max_depth)
+        {
+            err_ = true;
+            return;
+        }
         table_info info{};
         if (!read_table_info(pos, info))
         {
@@ -515,6 +559,11 @@ class flatbuffer_archive_reader final : public archive_reader
     void push_vector(uint32_t pos) noexcept {
         if (err_)
         {
+            return;
+        }
+        if (stack_.size() >= k_max_depth)
+        {
+            err_ = true;
             return;
         }
         if ((pos & 3u) != 0 || !require_range(pos, 4))
@@ -1081,7 +1130,35 @@ public:
         return read_blob_view(len);
     }
 
-    void skip_value() noexcept override {}
+    void skip_value() noexcept override {
+        if (err_ || stack_.size() == 0)
+        {
+            return;
+        }
+        frame& cur = stack_.back();
+        if (cur.is_vec)
+        {
+            if (!validate_vector_region(cur))
+            {
+                return;
+            }
+            if (cur.elem_size != 4)
+            {
+                return;   // 内联标量元素, 区域已校验
+            }
+        }
+        // 4 字节槽位: 先按偏移载荷 (table/blob) 探测校验, 失败回退内联值
+        const uint32_t target = follow_uoffset(cur_data_);
+        if (!err_ && validate_payload_at(target))
+        {
+            return;
+        }
+        err_ = false;
+        if (!require_range(cur_data_, cur.is_vec ? cur.elem_size : 1))
+        {
+            err_ = true;
+        }
+    }
     [[nodiscard]] bool has_object_end() const noexcept override { return true; }
 
     [[nodiscard]] bool has_error() const noexcept override { return err_; }

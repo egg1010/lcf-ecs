@@ -75,5 +75,32 @@ int main()
         t_check("并发窗口允许次数等于上限", allowed.load(std::memory_order_relaxed) == 10);
     }
 
+    t_section(7, "槽碰撞隔离 (key 1/9 同槽)");
+    {
+        // SlotCount=8: 1%8 == 9%8 == 1, 两键落同一槽
+        keyed_throttle<8> throttle;
+        const std::uint64_t window = 7;
+        int allowed1 = 0;
+        for (int i = 0; i < 10; ++i)
+        {
+            if (throttle.allow(1, window, 1))
+            {
+                ++allowed1;
+            }
+        }
+        t_check("键 1 独占配额恰 1 次", allowed1 == 1);
+
+        int allowed9 = 0;
+        for (int i = 0; i < 10; ++i)
+        {
+            if (throttle.allow(9, window, 1))
+            {
+                ++allowed9;
+            }
+        }
+        t_check("键 9 碰撞后仍获独立配额", allowed9 == 1);
+        t_check("两键合计 2 次 (不共享配额)", allowed1 + allowed9 == 2);
+    }
+
     return t_end("test_module_keyed_throttle");
 }

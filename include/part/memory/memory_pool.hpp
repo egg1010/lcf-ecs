@@ -104,7 +104,11 @@ private:
                 uint8_t* p = static_cast<uint8_t*>(::operator new(min_size, std::nothrow));
                 if (!p) [[unlikely]]
                 {
-                    handle_oom(min_size, "memory_pool::chunk_pool::take(oversize)");
+                    if (!handle_oom_recoverable(min_size, "memory_pool::chunk_pool::take(oversize)"))
+                    {
+                        return nullptr;
+                    }
+                    return nullptr;   // 无钩子已 abort; 兜底确保失败返回空
                 }
                 return p;
             }
@@ -121,7 +125,11 @@ private:
             uint8_t* p = static_cast<uint8_t*>(::operator new(TIER_SIZES[tier], std::nothrow));
             if (!p) [[unlikely]]
             {
-                handle_oom(TIER_SIZES[tier], "memory_pool::chunk_pool::take");
+                if (!handle_oom_recoverable(TIER_SIZES[tier], "memory_pool::chunk_pool::take"))
+                {
+                    return nullptr;
+                }
+                return nullptr;   // 无钩子已 abort; 兜底确保失败返回空
             }
             return p;
         }
@@ -358,6 +366,8 @@ private:
     static constexpr size_t SMALL_MAX_SIZE = 256;
     static constexpr size_t SMALL_CACHE_LIMIT = 512;
     static constexpr size_t SMALL_CACHE_HIGH = 4 * SMALL_CACHE_LIMIT;
+    // 记账表预分配容量: noexcept 路径禁止扩容分配
+    static constexpr size_t BOOKKEEP_CAPACITY = 4096;
 
     dense<memory_block> memory_chunks_;
     std::array<block_header*, FL_MAX * SL_COUNT> free_lists_{};
@@ -555,11 +565,12 @@ private:
         add_to_free_list(block, new_fl, new_sl);
     }
 
-    void add_new_chunk(size_t min_size) noexcept
+    // 失败返回 false: OOM 可恢复路径或记账表满
+    bool add_new_chunk(size_t min_size) noexcept
     {
         if (min_size > SIZE_MAX - 2 * HEADER_SIZE) [[unlikely]]
         {
-            return;
+            return false;
         }
         size_t need = min_size + 2 * HEADER_SIZE;
         if (chunk_size_ > need && chunk_size_ <= SIZE_MAX - (ALIGNMENT - 1))
@@ -568,11 +579,19 @@ private:
         }
         if (need > SIZE_MAX - (ALIGNMENT - 1)) [[unlikely]]
         {
-            return;
+            return false;
+        }
+        if (memory_chunks_.size() >= memory_chunks_.capacity()) [[unlikely]]
+        {
+            return false;
         }
         need = align_up(need);
         size_t new_chunk_size = 0;
         uint8_t* chunk_ptr = chunk_pool_.take(need, new_chunk_size);
+        if (!chunk_ptr) [[unlikely]]
+        {
+            return false;
+        }
 
         block_header* sentinel = reinterpret_cast<block_header*>(chunk_ptr + new_chunk_size - HEADER_SIZE);
         sentinel->size_ = IN_USE_FLAG;
@@ -609,6 +628,7 @@ private:
         }
         memory_chunks_.emplace(memory_chunks_.begin() + lo, chunk_ptr, new_chunk_size);
         active_reserved_ += new_chunk_size;
+        return true;
     }
 
     LCF_FORCE_INLINE
@@ -723,7 +743,10 @@ private:
                 {
                     flush_cache();
                 }
-                add_new_chunk(size);
+                if (!add_new_chunk(size)) [[unlikely]]
+                {
+                    return nullptr;
+                }
                 goto retry;
             }
         }
@@ -1073,7 +1096,9 @@ private:
 
 public:
     explicit memory_pool(size_t chunk_size = DEFAULT_CHUNK_SIZE) noexcept
-        : chunk_size_(chunk_size)
+        : memory_chunks_(BOOKKEEP_CAPACITY)
+        , chunk_size_(chunk_size)
+        , aligned_allocations_(BOOKKEEP_CAPACITY)
     {}
 
     ~memory_pool() noexcept
@@ -1085,6 +1110,8 @@ public:
     memory_pool& operator=(const memory_pool&) = delete;
 
     memory_pool(memory_pool&& other) noexcept
+        : memory_chunks_(BOOKKEEP_CAPACITY)
+        , aligned_allocations_(BOOKKEEP_CAPACITY)
     {
         swap(other);
     }
@@ -1246,6 +1273,10 @@ public:
         }
         const size_t raw_size = align_up(raw_sum);
         if (raw_size > SIZE_MAX - 2 * HEADER_SIZE - (ALIGNMENT - 1)) [[unlikely]]
+        {
+            return nullptr;
+        }
+        if (aligned_allocations_.size() >= aligned_allocations_.capacity()) [[unlikely]]
         {
             return nullptr;
         }
@@ -1481,7 +1512,10 @@ public:
         while (reserved_bytes() < bytes)
         {
             const size_t remaining = bytes - reserved_bytes();
-            add_new_chunk(remaining);
+            if (!add_new_chunk(remaining)) [[unlikely]]
+            {
+                break;
+            }
         }
     }
 

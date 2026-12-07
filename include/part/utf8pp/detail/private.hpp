@@ -96,13 +96,14 @@ private:
         if (cp_count_ == 0 || !data_) return;
         size_t bytes = static_cast<size_t>(cp_count_) * sizeof(char32_t);
         char32_t* buf = static_cast<char32_t*>(utf8pp_alloc(bytes));
-        if (!buf) std::abort();
+        if (!buf) memory::handle_oom(bytes, "utf8pp::build_cp_cache");
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         if (uniform_byte_len_ == 1)
         {
-            // 纯 ASCII
+            // 纯 ASCII 快路径; 构造不校验 UTF-8, 非法 lead/continuation 字节
+            // (avg==1 但非 ASCII) 与有界解码语义对齐返回 U+FFFD, 不得透传原始字节
             for (size_t i = 0; i < cp_count_; ++i)
-                buf[i] = char32_t(p[i]);
+                buf[i] = p[i] < 0x80 ? char32_t(p[i]) : char32_t(0xFFFD);
         }
         else if (uniform_byte_len_ == 3)
         {
@@ -237,6 +238,9 @@ private:
     // 调用前需已 ensure_cp_info 且非纯 ASCII 非均匀
     [[nodiscard]] LCF_FORCE_INLINE size_t offsets_lower_bound(size_t byte_idx) const noexcept
     {
+        // 非法 UTF-8 (全 continuation 字节等) 时 cp_count_ 可能为 0,
+        // 下面的 byte_size_ / cp_count_ 会除零崩溃; 无码点时统一返回 0。
+        if (cp_count_ == 0) return 0;
         const uint32_t* offs = cp_offsets_;
         size_t lo = 0;
         size_t hi = cp_count_;  // 搜索区间 [lo, hi)
@@ -374,6 +378,8 @@ private:
         if (n > cp_count_ - pos) n = cp_count_ - pos;
         str.ensure_cp_info();
         if (n == 0 && str.cp_count_ == 0) return;
+        // 替换可能增加码点数: 先保证偏移数组容量, 否则下方写 cp_offsets_ 越界 (堆损坏)
+        ensure_cp_capacity(cp_count_ + str.cp_count_ - n);
         invalidate_cp_cache();
         if (cp_info_state_ == 1) promote_ascii_to_offsets();
 
@@ -540,7 +546,8 @@ private:
         return unicode_data::is_unicode_space(cp);
     }
 
-    // 3 级增长策略 (与 dense<T> 一致): 小 4x / 中 4x / 大 1.5x
+    // 增长策略: 需求 <=64 直接给 64; 需求 >=65536 给需求的 1.5 倍;
+    // 其余从 64 起按 4x 翻倍到覆盖需求 (下方三个分支当前同为 4x, 保留分级以便调整)
     [[nodiscard]] static constexpr size_t calc_byte_growth(size_t required) noexcept
     {
         if (required <= 64) return 64;
@@ -573,7 +580,7 @@ private:
     {
         size_t cap = calc_byte_growth(new_cap);
         char* new_data = static_cast<char*>(utf8pp_alloc(cap + 1));
-        if (!new_data) std::abort();
+        if (!new_data) memory::handle_oom(cap + 1, "utf8pp::grow_byte_capacity");
 
         bool was_sso = is_sso();
         if (data_ && byte_size_ > 0)
@@ -590,7 +597,7 @@ private:
     {
         size_t cap = calc_cp_growth(new_cap);
         uint32_t* new_p = static_cast<uint32_t*>(utf8pp_alloc(cap * sizeof(uint32_t)));
-        if (!new_p) std::abort();
+        if (!new_p) memory::handle_oom(cap * sizeof(uint32_t), "utf8pp::grow_cp_capacity");
         if (cp_offsets_ && cp_count_ > 0)
         {
             std::memcpy(new_p, cp_offsets_, cp_count_ * sizeof(uint32_t));
@@ -632,7 +639,7 @@ private:
         {
             if (!is_sso() && data_) utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
             char* new_data = static_cast<char*>(utf8pp_alloc(byte_len + 1));
-            if (!new_data) std::abort();
+            if (!new_data) memory::handle_oom(byte_len + 1, "utf8pp::init_from_utf8");
             data_ = new_data;
             byte_capacity_ = static_cast<uint32_t>(byte_len);
         }
@@ -849,11 +856,13 @@ private:
         return cp;
     }
 
-    // 无校验解码: utf8pp 内部数据保证合法
+    // 无校验快速解码 (有界): 构造不校验 UTF-8 合法性, 截断尾序列返回 U+FFFD,
+    // 绝不越 byte_size_ 读取 (精确容量分配时越界即堆越界读)
     [[nodiscard]] LCF_FORCE_INLINE uint32_t cp_at_byte_unchecked(size_t byte_idx) const noexcept
     {
-        return static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked(
-            reinterpret_cast<const uint8_t*>(data_) + byte_idx));
+        return static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked_bounded(
+            reinterpret_cast<const uint8_t*>(data_) + byte_idx,
+            reinterpret_cast<const uint8_t*>(data_) + byte_size_));
     }
 
     // 字节偏移 → 码点索引 (非码点起点返回 npos)

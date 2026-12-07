@@ -115,7 +115,7 @@
             + match_count * new_str.byte_size_
             - match_count * old_str.byte_size_;
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) std::abort();
+        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
         size_t write_pos = 0;
         size_t cur_cp = 0;
         for (size_t m = 0; m < match_count; ++m)
@@ -171,6 +171,9 @@
         size_t new_len = 0;
         (void)detail_utf8::utf8_encode_one(static_cast<uint32_t>(old_cp), old_enc, &old_len);
         (void)detail_utf8::utf8_encode_one(static_cast<uint32_t>(new_cp), new_enc, &new_len);
+        // 非法码点 (surrogate / >10FFFF) 编码失败且不写缓冲: 长度为 0 时
+        // 继续会读未初始化 old_enc 并以 memcmp(...,0) 恒真匹配造成损坏, 直接早退
+        if (old_len == 0 || new_len == 0) return *this;
         if (old_len == 0 || old_len == new_len)
         {
             // 等宽: 原地补丁
@@ -213,7 +216,7 @@
 
         size_t new_byte_size = byte_size_ + matches * (new_len - old_len);
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) std::abort();
+        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
         uint8_t* w = reinterpret_cast<uint8_t*>(new_data);
         const uint8_t* p = base;
         const uint8_t* end = base + byte_size_;
@@ -255,14 +258,14 @@
             if (i > 0) erase(0, i);
             return *this;
         }
-        // 非纯 ASCII: 字节指针遍历 (无校验解码)
+        // 非纯 ASCII: 字节指针遍历 (有界无校验解码, 截断尾序列不越界读)
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         const uint8_t* end = p + byte_size_;
         size_t cp_idx = 0;
         while (p < end)
         {
             size_t step = detail_utf8::k_utf8_seq_len[*p];
-            uint32_t cp = static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked(p));
+            uint32_t cp = static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked_bounded(p, end));
             if (!is_space_cp(cp)) break;
             p += step ? step : 1;
             ++cp_idx;
@@ -372,12 +375,12 @@
         ensure_cp_info();
         if (cp_count_ == 0) return 0;
         size_t w = 0;
-        // 无校验解码
+        // 有界无校验解码: 截断尾序列返回 U+FFFD, 不越 byte_size_ 读取
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         const uint8_t* end = p + byte_size_;
         while (p < end)
         {
-            char32_t cp = detail_utf8::utf8_decode_unchecked(p);
+            char32_t cp = detail_utf8::utf8_decode_unchecked_bounded(p, end);
             w += static_cast<size_t>(unicode_data::cp_display_width(static_cast<uint32_t>(cp)));
             size_t step = detail_utf8::k_utf8_seq_len[*p];
             p += step ? step : 1;  // 非法 lead 表值为 0, 至少推进 1 字节
@@ -443,6 +446,7 @@
                 ++p;
                 --q;
             }
+            invalidate_cp_cache();  // 原地反转后旧码点缓存失效
             return *this;
         }
         // 非纯 ASCII: 整体字节反转 + 逐码点块内反转
@@ -499,7 +503,7 @@
         ensure_cp_info();
         dense<utf8pp> result;
         if (cp_count_ == 0) return result;
-        // 字节指针遍历 (无校验解码)
+        // 字节指针遍历 (有界无校验解码, 截断尾序列不越界读)
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         const uint8_t* end = p + byte_size_;
         size_t start_cp = 0;
@@ -507,7 +511,7 @@
         while (p < end)
         {
             size_t step = detail_utf8::k_utf8_seq_len[*p];
-            uint32_t cp = static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked(p));
+            uint32_t cp = static_cast<uint32_t>(detail_utf8::utf8_decode_unchecked_bounded(p, end));
             if (char32_t(cp) == delim)
             {
                 result.emplace_back(substr(start_cp, cp_idx - start_cp));

@@ -369,6 +369,8 @@ window.DOCS_DATA['string_to_code'] = {
 
 字符串到数字码的可逆无冲突编码。短串（≤8 字节）内联 \`uint64_t\`，长串（>8 字节）用 \`uint64_t\` 数组。统一以 \`utf8_view\` 为输入输出接口 (\`utf8_view\` 可从 \`const char*\`/\`string_view\`/\`string\` 隐式构造)。
 
+长串堆分配失败时经统一 OOM 处理：输出含错误码 \`out_of_memory\` 的诊断、通知已注册的 OOM 钩子后终止程序。
+
 ### code_value — 数字码
 
 | 接口 | 说明 |
@@ -385,7 +387,7 @@ window.DOCS_DATA['string_to_code'] = {
 | \`equals(const code_value&)\` | 无冲突等价比较 |
 | \`equals_strict(const code_value&)\` | 严格比较 (与 \`equals\` 语义相同，供语义明确场景使用) |
 | \`encode_equals(const char* data, size_t n)\` | 编码并比较: 避免构造中间 \`code_value\`，直接比较字符串与 this |
-| \`encode_inline(const char* data, size_t n)\` | 轻量编码 (短串专用): 返回 \`uint64_t\`，不构造对象 (\`n\` 必须 ≤8) |
+| \`encode_inline(const char* data, size_t n)\` | 轻量编码 (短串专用): 返回 \`uint64_t\`，不构造对象；\`n == 0\` 或 \`n > 8\` 返回 0（拒绝，不读 data） |
 | \`encode_inline_n<N>(const char* data)\` | 编译期定长编码: \`N\` 为编译期常量 (1~8)，返回 \`uint64_t\` |
 
 > 注：禁止拷贝；\`decode()\` 返回的 \`utf8_view\` 不持有内存，调用方需保证 \`code_value\` 生命周期。
@@ -447,7 +449,7 @@ code_value v5(cn);                      // 12 字节, 走堆分配
 | 拷贝 \`code_value\` | 禁止拷贝 | 使用移动语义 |
 | \`decode()\` 后销毁 \`code_value\` | \`utf8_view\` 悬空 | 保证 \`code_value\` 生命周期 |
 | 用 \`inline_value()\` 比较 \`is_inline()=false\` 的实例 | 返回值为前8字节缓存，非完整数据 | 用 \`equals()\` 统一比较 |
-| \`encode_inline\` 传 \`n > 8\` | 未定义行为 | \`n\` 必须 ≤8 |
+| \`encode_inline\` 传 \`n > 8\` 或 \`n == 0\` | 返回 0（拒绝，不读 data） | 短串编码确保 1 ≤ \`n\` ≤8 |
 | \`code_value v(utf8_view(s))\` (圆括号) | Most Vexing Parse，被解析为函数声明 | 用列表初始化 \`code_value v{utf8_view(s)}\` |
 
 ---
@@ -581,11 +583,14 @@ table.for_each([](int id, const field_info& value) { /* ... */ });
 
 | 接口 | 说明 |
 |------|------|
-| \`safety_limits\` | 限制配置：\`max_file_size\` / \`max_string_length\` / \`max_array_elements\` / \`max_object_fields\` / \`max_depth\` |
+| \`safety_limits\` | 限制配置：\`max_file_size\` / \`max_string_length\` / \`max_array_elements\` / \`max_object_fields\` / \`max_depth\` / \`max_decompressed_size\`（RLE 解压输出上限，默认 256MB） |
 | \`base64_encode(data, len)\` | Base64 编码，返回 \`std::string\` |
-| \`base64_decode(s)\` | Base64 解码；非法输入返回空串 |
-| \`base64_decode_strict(s, out)\` | 严格解码，成功返回 \`true\` |
-| \`rle_compress(s)\` / \`rle_decompress(s)\` | RLE 压缩 / 解压 |
+| \`base64_decode(s)\` | Base64 宽进解码；非法字符被跳过，可能返回不完整数据；存档请用 \`base64_decode_strict\` |
+| \`base64_decode_strict(s, out)\` | 严格解码，成功返回 \`true\`；失败返回 \`false\` 并清空 \`out\` |
+| \`rle_compress(s)\` | RLE 压缩 |
+| \`rle_decompress(s)\` | RLE 解压；展开超过默认上限（256MB）或奇数尾字节返回空串；魔术字不匹配时原样返回（未压缩 passthrough） |
+| \`rle_decompress(s, max_out)\` | 带输出上限的解压；展开超过 \`max_out\` 返回空串 |
+| \`rle_is_compressed(s)\` | 判别是否为 RLE 压缩流（魔术字匹配），区分压缩流与 passthrough |
 
 \`\`\`cpp
 safety_limits limits;

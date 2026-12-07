@@ -85,5 +85,29 @@ int main()
                                      index_pool::none);
     }
 
+    t_section(6, "pack(none) generation 不进位 (B8)");
+    {
+        const std::uint64_t h = index_pool::pack(index_pool::none, 5);
+        t_check("none 哨兵往返", index_pool::next_of(h) == index_pool::none);
+        t_check("generation 不被进位污染", index_pool::generation_of(h) == 5);
+        t_check("none 低 32 位为 0", (h & 0xFFFFFFFFull) == 0);
+        t_check("pack(none,0) == 0", index_pool::pack(index_pool::none, 0) == 0);
+        const std::uint64_t n = index_pool::pack(7, 3);
+        t_check("正常值往返不受影响", index_pool::next_of(n) == 7 && index_pool::generation_of(n) == 3);
+        const std::uint64_t m = index_pool::pack(0xFFFFFFFEu, 9);
+        t_check("最大正常索引往返", index_pool::next_of(m) == 0xFFFFFFFEu && index_pool::generation_of(m) == 9);
+        index_pool pool;
+        t_check("create 后分配正常", pool.create(2));
+        std::uint32_t i0 = index_pool::none;
+        std::uint32_t i1 = index_pool::none;
+        t_check("全部分配", pool.allocate(i0) && pool.allocate(i1));
+        pool.release(i0);
+        pool.release(i1);
+        std::uint32_t r0 = index_pool::none;
+        std::uint32_t r1 = index_pool::none;
+        t_check("全回收后可复用", pool.allocate(r0) && pool.allocate(r1));
+        t_check("可用计数一致", pool.available() == 0);
+    }
+
     return t_end("test_module_index_pool");
 }

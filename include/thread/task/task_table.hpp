@@ -102,7 +102,7 @@ struct task_table
     }
 
     // 预留编号并初始化节点；返回 nullptr 表示容量耗尽
-    task_node* append(task_id& out, const char* name, task_body body, route_word route,
+    task_node* append(task_id& out, const char* name, const task_body& body, route_word route,
                       parent_word parent, std::uint64_t key, std::uint32_t flags) noexcept
     {
         const std::uint32_t index = count_.fetch_add(1, std::memory_order_acq_rel);

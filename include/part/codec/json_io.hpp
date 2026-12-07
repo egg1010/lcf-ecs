@@ -2,6 +2,7 @@
 // 独立模块, 不依赖 ECS / 反射
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <charconv>
@@ -290,6 +291,16 @@ private:
         {
             if (p_[i] != kw[i]) return false;
         }
+        // 关键字后必须是分隔符或串尾, 拒绝 trueX/nullary 等前缀伪装
+        if (p_ + kw.size() < end_)
+        {
+            const char c = p_[kw.size()];
+            if (c != ',' && c != ']' && c != '}' && c != ' '
+                && c != '\t' && c != '\r' && c != '\n')
+            {
+                return false;
+            }
+        }
         p_ += kw.size();
         return true;
     }
@@ -524,6 +535,8 @@ public:
     [[nodiscard]] operating_message last_error() const noexcept { return err_; }
     // #D3 清除错误状态, 用于 best_effort 模式恢复继续解析
     void clear_error() noexcept { has_err_ = false; }
+    // 供适配层注入解码错误 (base64/长度校验等)
+    void report_error(std::string_view msg) noexcept { set_error(msg); }
     [[nodiscard]] bool at_end() noexcept { skip_ws(); return p_ >= end_; }
 
     // === 容器导航 ===
@@ -552,7 +565,18 @@ public:
             if (!expect(':')) return false;
             if (!skip_value()) return false;
             skip_ws();
-            if (p_ < end_ && *p_ == ',') ++p_;
+            if (p_ >= end_) break;
+            if (*p_ == ',')
+            {
+                ++p_;
+                skip_ws();
+                if (p_ < end_ && *p_ == '}') { set_error("对象尾随逗号"); return false; }
+            }
+            else if (*p_ != '}')
+            {
+                set_error("对象缺少逗号分隔");
+                return false;
+            }
         }
         set_error("object 未闭合");
         return false;
@@ -579,7 +603,18 @@ public:
             }
             if (!skip_value()) return false;
             skip_ws();
-            if (p_ < end_ && *p_ == ',') ++p_;
+            if (p_ >= end_) break;
+            if (*p_ == ',')
+            {
+                ++p_;
+                skip_ws();
+                if (p_ < end_ && *p_ == ']') { set_error("数组尾随逗号"); return false; }
+            }
+            else if (*p_ != ']')
+            {
+                set_error("数组缺少逗号分隔");
+                return false;
+            }
         }
         set_error("array 未闭合");
         return false;
@@ -682,7 +717,7 @@ public:
         if (!parse_number_raw(s)) return 0;
         int32_t v = 0;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("int32 解析失败"); return 0; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("int32 解析失败"); return 0; }
         return v;
     }
 
@@ -693,7 +728,7 @@ public:
         if (!parse_number_raw(s)) return 0;
         uint32_t v = 0;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("uint32 解析失败"); return 0; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("uint32 解析失败"); return 0; }
         return v;
     }
 
@@ -704,7 +739,7 @@ public:
         if (!parse_number_raw(s)) return 0;
         int64_t v = 0;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("int64 解析失败"); return 0; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("int64 解析失败"); return 0; }
         return v;
     }
 
@@ -715,7 +750,7 @@ public:
         if (!parse_number_raw(s)) return 0;
         uint64_t v = 0;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("uint64 解析失败"); return 0; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("uint64 解析失败"); return 0; }
         return v;
     }
 
@@ -726,7 +761,7 @@ public:
         if (!parse_number_raw(s)) return 0.0f;
         float v = 0.0f;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("float 解析失败"); return 0.0f; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("float 解析失败"); return 0.0f; }
         return v;
     }
 
@@ -737,7 +772,7 @@ public:
         if (!parse_number_raw(s)) return 0.0;
         double v = 0.0;
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-        if (r.ec != std::errc{}) { set_error("double 解析失败"); return 0.0; }
+        if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("double 解析失败"); return 0.0; }
         return v;
     }
 
@@ -785,7 +820,18 @@ public:
                     if (!expect(':')) return false;
                     if (!skip_value()) return false;
                     skip_ws();
-                    if (p_ < end_ && *p_ == ',') ++p_;
+                    if (p_ >= end_) { set_error("object 未闭合"); return false; }
+                    if (*p_ == ',')
+                    {
+                        ++p_;
+                        skip_ws();
+                        if (p_ < end_ && *p_ == '}') { set_error("对象尾随逗号"); return false; }
+                    }
+                    else if (*p_ != '}')
+                    {
+                        set_error("对象缺少逗号分隔");
+                        return false;
+                    }
                 }
             }
             case '[':
@@ -797,7 +843,18 @@ public:
                     if (p_ < end_ && *p_ == ']') { ++p_; --depth_; return true; }
                     if (!skip_value()) return false;
                     skip_ws();
-                    if (p_ < end_ && *p_ == ',') ++p_;
+                    if (p_ >= end_) { set_error("array 未闭合"); return false; }
+                    if (*p_ == ',')
+                    {
+                        ++p_;
+                        skip_ws();
+                        if (p_ < end_ && *p_ == ']') { set_error("数组尾随逗号"); return false; }
+                    }
+                    else if (*p_ != ']')
+                    {
+                        set_error("数组缺少逗号分隔");
+                        return false;
+                    }
                 }
             }
             case 't': return match_keyword("true");

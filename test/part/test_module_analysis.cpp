@@ -2,6 +2,13 @@
 #include "test_common.hpp"
 #include "include/part/analysis.hpp"
 
+#include <string>
+#if defined(_WIN32)
+    #include <io.h>
+#else
+    #include <unistd.h>
+#endif
+
 alignas(64) static char g_scan_buf[256 * 1024];
 
 int main()
@@ -79,6 +86,61 @@ int main()
     {
         analyzer::config det = analyzer::detect_config();
         t_check("检测层级数在 1..4", det.cache_levels >= 1 && det.cache_levels <= 4);
+    }
+
+    t_section(7, "跟踪输出默认关闭 (stderr 无 [mh])");
+    {
+        // 重定向 stderr 到临时文件, 验证 measure_hits 默认不产生 [mh] 跟踪
+        std::fflush(stderr);
+#if defined(_WIN32)
+        int saved = _dup(_fileno(stderr));
+#else
+        int saved = dup(fileno(stderr));
+#endif
+        FILE* tmp = std::tmpfile();
+        if (tmp != nullptr && saved != -1)
+        {
+#if defined(_WIN32)
+            _dup2(_fileno(tmp), _fileno(stderr));
+#else
+            dup2(fileno(tmp), fileno(stderr));
+#endif
+            // 探针标记: 证明重定向确实捕获了 stderr (排除空文件假通过)
+            std::fprintf(stderr, "STDERR_PROBE_MARKER\n");
+            analyzer an;
+            (void)an.measure_hits(g_scan_buf, 256, 64);
+            std::fflush(stderr);
+#if defined(_WIN32)
+            _dup2(saved, _fileno(stderr));
+            _close(saved);
+#else
+            dup2(saved, fileno(stderr));
+            close(saved);
+#endif
+            std::rewind(tmp);
+            std::string content;
+            char buf[512];
+            size_t got;
+            while ((got = std::fread(buf, 1, sizeof(buf), tmp)) > 0)
+            {
+                content.append(buf, got);
+            }
+            std::fclose(tmp);
+            t_check("重定向生效 (探针标记在)", content.find("STDERR_PROBE_MARKER") != std::string::npos);
+            t_check("默认无 [mh] 跟踪输出", content.find("[mh]") == std::string::npos);
+        }
+        else
+        {
+            if (saved != -1)
+            {
+#if defined(_WIN32)
+                _close(saved);
+#else
+                close(saved);
+#endif
+            }
+            t_check("stderr 重定向可用", false);
+        }
     }
 
     return t_end("analysis ");

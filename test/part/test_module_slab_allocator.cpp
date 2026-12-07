@@ -226,6 +226,33 @@ void test_stats()
     t_check_eq("reset_stats 峰值回到 live", s.peak_live_bytes, s.live_bytes);
 }
 
+void test_alignment_getter()
+{
+    t_section(8, "对齐 getter (F6)");
+    slab_allocator a(64, 64);
+    t_check_eq("显式对齐 64", a.alignment(), static_cast<size_t>(64));
+    slab_allocator b(64);
+    t_check_eq("默认对齐 16", b.alignment(), static_cast<size_t>(16));
+    slab_allocator c(64, 3);
+    t_check_eq("非 2 的幂回退 16", c.alignment(), static_cast<size_t>(16));
+    slab_allocator d(64, 8);
+    t_check_eq("过小对齐提升 16", d.alignment(), static_cast<size_t>(16));
+}
+
+void test_chunk_table_guard()
+{
+    t_section(9, "块表容量守卫 (F3)");
+    // 每 chunk 仅 1 块: 存活分配数即 chunk 数, 块表上限 CHUNK_TABLE_CAPACITY=1024
+    slab_allocator pool(16, 16, 1);
+    size_t count = 0;
+    while (pool.acquire() != nullptr)
+    {
+        ++count;
+    }
+    t_check_eq("块表上限处停止", count, static_cast<size_t>(1024));
+    t_check("超限后再分配仍返回空", pool.acquire() == nullptr);
+}
+
 } // namespace
 
 int main()
@@ -239,6 +266,8 @@ int main()
     test_ownership();
     test_growth_and_reset();
     test_stats();
+    test_alignment_getter();
+    test_chunk_table_guard();
 
     return t_end("slab_allocator ");
 }

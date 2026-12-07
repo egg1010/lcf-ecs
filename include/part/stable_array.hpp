@@ -23,11 +23,16 @@ public:
 	stable_array(stable_array&&) = delete;
 	stable_array& operator=(stable_array&&) = delete;
 
-	// 保证前 count 项已构造; 分配失败返回 false, 已保证范围不变
+	// 保证前 count 项已构造; 已保证范围不变
+	//   count 超出可表示的分块上界时返回 false (不做任何分配)
+	//   单个分块内存不足返回 false; chunks_ 自身扩容失败按 dense 约定 terminate (禁异常)
 	[[nodiscard]] bool ensure(size_t count) noexcept
 	{
 		if (count <= size_) { return true; }
+		if (count > static_cast<size_t>(-1) - (chunk_size - 1)) [[unlikely]] { return false; }
 		const size_t need_chunks = (count + chunk_size - 1) / chunk_size;
+		// 分块总字节数溢出时同样拒绝, 否则会一路分配到 OOM
+		if (need_chunks > static_cast<size_t>(-1) / (chunk_size * sizeof(T))) [[unlikely]] { return false; }
 		while (chunks_.size() < need_chunks)
 		{
 			T* chunk = allocate_chunk();

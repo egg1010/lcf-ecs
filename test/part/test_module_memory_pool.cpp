@@ -450,9 +450,9 @@ void test_error_object()
 
     void* bad = pool.acquire(0, error);
     t_check("零字节分配返回空", bad == nullptr);
-    t_check("分配失败写 out_of_memory", error.is_code(om_err_out_of_memory));
-    t_check("分配失败级别为 error", error.level() == msg_level::error);
-    t_check("分配失败码非零", error.code() != 0);
+    t_check("零字节拒绝写 out_of_memory", error.is_code(om_err_out_of_memory));
+    t_check("零字节拒绝级别为 error", error.level() == msg_level::error);
+    t_check("零字节拒绝码非零", error.code() != 0);
 
     t_check("合法删除返回真", pool.soft_delete(p));
     t_check("重复删除返回假", !pool.soft_delete(p));
@@ -469,6 +469,38 @@ void test_error_object()
     error.reset();
     t_check("硬删除返回真", pool.hard_delete(q, error));
     t_check("硬删除成功不写错误", static_cast<bool>(error));
+}
+
+// F1 回归: OOM 钩子计数
+namespace {
+int g_oom_calls = 0;
+size_t g_oom_bytes = 0;
+void counting_oom_hook(size_t requested_bytes, const char*) noexcept
+{
+    ++g_oom_calls;
+    g_oom_bytes = requested_bytes;
+}
+} // namespace
+
+// F1 回归: 注册钩子后真实 OOM 不 abort, 返回 nullptr 并写错误码
+void test_oom_recoverable()
+{
+    t_section(15, "真实 OOM 可恢复 (F1)");
+    memory_pool pool;
+    g_oom_calls = 0;
+    g_oom_bytes = 0;
+    memory::set_oom_hook(&counting_oom_hook);
+
+    operating_message error;
+    void* p = pool.acquire(static_cast<size_t>(1) << 62, error);
+    t_check("巨量分配返回空不 abort", p == nullptr);
+    t_check("真实 OOM 写 out_of_memory", error.is_code(om_err_out_of_memory));
+    t_check("真实 OOM 级别为 error", error.level() == msg_level::error);
+    t_check("OOM 钩子被调用", g_oom_calls >= 1);
+    t_check("钩子收到请求字节", g_oom_bytes >= (static_cast<size_t>(1) << 62));
+
+    memory::set_oom_hook(nullptr);
+    t_check("注销钩子后正常分配仍可用", pool.acquire(64) != nullptr);
 }
 
 int main()
@@ -489,6 +521,7 @@ int main()
     test_batch_cache();
     test_free_iteration();
     test_error_object();
+    test_oom_recoverable();
 
     return t_end("memory_pool ");
 }

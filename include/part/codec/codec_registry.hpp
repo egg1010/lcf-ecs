@@ -8,6 +8,7 @@
 #include "codec_protobuf.hpp"
 #include "codec_flatbuffer.hpp"
 #include "../dense.hpp"
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <cstring>
@@ -39,12 +40,20 @@ public:
         return reg;
     }
 
-    // 注册自定义格式
+    // 注册自定义格式 (重复注册同一指针幂等)
     void register_codec(const archive_codec* c) noexcept {
-        if (c != nullptr)
+        if (c == nullptr)
         {
-            codecs_.emplace_back(c);
+            return;
         }
+        for (size_t i = 0; i < codecs_.size(); ++i)
+        {
+            if (codecs_[i] == c)
+            {
+                return;
+            }
+        }
+        codecs_.emplace_back(c);
     }
 
     // 按 magic 头检测格式, 无匹配时显式返回空

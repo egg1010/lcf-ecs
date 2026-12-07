@@ -62,6 +62,8 @@ item back{};
 | trivially copyable 且未反射 | 原始字节（JSON 格式下为 base64 字符串） | 无 |
 | 其他 | 空载荷（加载时跳过） | — |
 
+字节载荷加载（JSON 格式下为 base64 字符串）：base64 严格解码，含非法字符即置错，不再静默跳过；解码字节数与期望尺寸不符时返回空视图，由加载策略（\`strict\` / \`best_effort\`，见 12.24）处置，不置解析错误；期望尺寸大于 0 而值不是字符串时拒绝读取。
+
 ### 12.2 manager 接口
 
 命名空间 \`serialize\`。序列化统一入口，可失败接口返回 \`operating_message\`（空对象表示成功）。构造时可选注入 \`ecs::manager\` 以启用整存档。
@@ -85,7 +87,7 @@ item back{};
 | \`last_stats()\` | 上一次存档统计，未绑定 world 返回 nullptr |
 | \`world()\` / \`objects()\` | 底层 \`full_archive\` / \`object_archive\` 访问器 |
 
-\`fmt\` 为 \`archive_format::json\`（默认）/ \`binary\` / \`protobuf\` / \`flatbuffer\`；加载自动检测格式。
+\`fmt\` 为 \`archive_format::json\`（默认）/ \`binary\` / \`protobuf\` / \`flatbuffer\`；加载自动检测格式。对象与数组加载在检测格式后、解码前先做结构校验（\`codec->validate\`），结构损坏的载荷整体拒绝，错误码 \`om_err_decode_failed\`。
 
 ### 12.3 使用示例
 
@@ -192,7 +194,7 @@ JSON 格式的根结构：
 | \`magic[4]\` | 格式标识（可覆写 \`matches\` 自定义检测） |
 | \`create_writer()\` / \`create_reader(data)\` | 创建读写器 |
 | \`destroy_writer(w)\` / \`destroy_reader(r)\` | 销毁 |
-| \`matches(data)\` / \`validate(data)\` | 格式检测 / 结构校验 |
+| \`matches(data)\` / \`validate(data)\` | 格式检测 / 结构校验；默认校验失败码为 \`om_err_decode_failed\` |
 
 ### 12.6 编码器注册表
 
@@ -200,7 +202,7 @@ JSON 格式的根结构：
 | 接口 | 说明 |
 |------|------|
 | \`codec_registry::instance()\` | 单例 |
-| \`register_codec(c)\` | 注册自定义编码器 |
+| \`register_codec(c)\` | 注册自定义编码器；拒绝 nullptr，同一指针重复注册幂等（\`count()\` 不变） |
 | \`detect(data)\` | 按各编码器 \`matches\` 检测格式 |
 | \`get(idx)\` / \`count()\` | 按索引取编码器 / 数量 |
 | \`get_codec(fmt_idx)\` | 按 \`codec_index\` 取编码器 |
@@ -218,6 +220,8 @@ JSON 格式的根结构：
 | \`flatbuffer_codec\` | file_identifier \`LCFB\` | 字段编号 = 写入顺序 |
 
 JSON / 二进制按字段名读写；Protobuf / FlatBuffers 不依赖键名，按写入顺序分配字段编号，读取按同样顺序推进，因此任意键名（含非 ECS 数据）均可正确往返。用于长期存档时不要重排或删除既有字段，新增字段应追加在末尾。
+
+FlatBuffers 嵌套深度上限 64，超限置错；\`skip_value\` 跳过当前值（含嵌套对象 / 数组）；向量元素编码宽度取元素中最大标量宽度，混合宽度标量向量不会截断。
 
 ### 12.8 json_writer 接口
 
@@ -253,16 +257,23 @@ JSON / 二进制按字段名读写；Protobuf / FlatBuffers 不依赖键名，�
 
 ### 12.10 用户手写 JSON 偏差容忍
 
-\`json_reader\` 兼容常见非标准写法：
+\`json_reader\` 兼容常见非标准写法，但结构性错误一律拒绝：
 
 | 偏差 | 示例 | 支持 |
 |------|------|------|
 | 多余空白 | \`{ "a" : 1 }\` | ✓ |
-| 尾随逗号 | \`{"a":1,}\` / \`[1,2,]\` | ✓ |
 | 单引号字符串 | \`{'a':'x'}\` | ✓ |
 | 块注释 | \`{"a":1/* c */}\` | ✓ |
 | 行注释 | \`{"a":1}\` 后跟 \`// c\` | ✓ |
 | 数字前导 \`+\` | \`{"a":+1}\` | ✓ |
+| 数字尾部小数点 | \`{"a":1.}\` | ✓ |
+| 尾随逗号 | \`{"a":1,}\` / \`[1,2,]\` | ✗ |
+| 值之间缺少逗号 | \`{"a":1 "b":2}\` / \`[1 2]\` | ✗ |
+| 未闭合对象 / 数组 | \`{"a":1\` / \`[1,2\` | ✗ |
+| 部分解析数字 | \`1e\` / \`1e+\` / \`1.2.3\` | ✗ |
+| 关键字后接其他字符 | \`trueX\` / \`nullary\` | ✗ |
+
+数字必须被完整消费，部分解析置错；对象 / 数组的值之间必须有逗号分隔；\`true\` / \`false\` / \`null\` 之后必须是分隔符（\`,\` \`]\` \`}\` 空格 \`\\t\` \`\\r\` \`\\n\`）或字符串结尾。注释、单引号、前导 \`+\`、\`1.\` 等既有宽容保持不变。
 
 ### 12.11 反射字段层（field_codec）
 
@@ -352,6 +363,8 @@ codec_registry::instance().register_codec(&my_codec_instance);
 | \`set_world_metadata(key, value)\` | 写入元数据 |
 | \`world_schema_proto()\` / \`world_schema_fbs()\` | 按注册表生成 \`.proto\` / \`.fbs\` |
 | \`world()\` | 高级配置：\`set_archive_version\` / \`set_engine_version\` / \`set_filter\` / \`set_load_mode\` / \`set_load_policy\` / \`set_progress_callback\` / \`component_schema()\` / \`limits()\` / \`last_stats()\` |
+
+整存档加载同样在检测格式后、解码前先做结构校验（\`codec->validate\`），结构损坏的载荷在解码前整体拒绝，错误码 \`om_err_decode_failed\`。
 
 ### 12.16 使用示例
 

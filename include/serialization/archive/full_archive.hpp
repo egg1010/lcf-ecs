@@ -833,6 +833,12 @@ public:
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;
         }
+        operating_message verr;
+        if (!codec->validate(content, verr))
+        {
+            error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
+            return error;
+        }
         archive_reader* r = codec->create_reader(content);
         if (r == nullptr || r->has_error())
         {

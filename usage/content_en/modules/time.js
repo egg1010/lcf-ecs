@@ -89,7 +89,7 @@ double c = 1_sec;    // 1000000000.0
 | \`pending_count()\` | Number of pending timers |
 | \`clear()\` | Clear all timers |
 
-The \`task\` parameter is of type \`t_fun<void()>\`; a function pointer, lambda, or member function pointer may be passed (deduced automatically by CTAD).
+The \`task\` parameter is of type \`t_fun<void()>\`; a function pointer, lambda, or member function pointer may be passed (deduced automatically by CTAD). Passing an empty task (\`t_fun.empty()\`) to \`schedule_after\` / \`schedule_every\` returns \`invalid_id\`, and nothing is enqueued.
 
 \`\`\`cpp
 timer::scheduler sched;
@@ -158,6 +158,8 @@ The node fields are managed by the timing wheel; the caller only needs to embed 
 | \`size()\` / \`capacity()\` | Current / maximum node count |
 
 Callback type: \`void (*)(void* owner, timer_node* node) noexcept\`.
+
+\`advance\` supports large jumps: with a delta of at least 2^24 ticks (one tick is 1 ms, about 4.66 hours) no tasks are lost — all expired callbacks still fire; on this path, callbacks expiring in the same batch fire in bucket order, and strict chronological order is not guaranteed.
 
 ### 60.4 Usage example
 

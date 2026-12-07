@@ -1,6 +1,7 @@
 #pragma once
 #include <tuple>
 #include <cstddef>
+#include <cstring>
 #include <type_traits>
 #include <utility>
 #include <ostream>
@@ -23,6 +24,10 @@ class t_fun<R(Args...)>
     pointer f_;
     std::tuple<std::decay_t<Args>...> bound_args_;
     R result_;
+    // noexcept 移动/赋值/归零依赖 R nothrow (编译期拒绝可抛结果类型)
+    static_assert(std::is_nothrow_move_constructible_v<R> && std::is_nothrow_move_assignable_v<R>
+                      && std::is_nothrow_default_constructible_v<R>,
+                  "t_fun result type must be nothrow movable");
 public:
     static constexpr size_t arity = sizeof...(Args);
     using return_type = R;
@@ -35,8 +40,15 @@ public:
         , bound_args_(std::forward<BoundArgs>(args)...)
         , result_{}
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -44,6 +56,13 @@ public:
 
     R operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_) [[unlikely]]
+        {
+            return R{};
+        }
         result_ = std::apply(f_, bound_args_);
         return result_;
     }
@@ -52,6 +71,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     R operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_) [[unlikely]]
+        {
+            return R{};
+        }
         result_ = f_(std::forward<CallArgs>(args)...);
         return result_;
     }
@@ -88,6 +113,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -150,6 +177,9 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>
+                          && std::is_nothrow_swappable_v<R>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(bound_args_, other.bound_args_);
         std::swap(result_, other.result_);
@@ -178,6 +208,8 @@ public:
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         bound_args_ = {};
         result_ = {};
@@ -188,6 +220,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -215,6 +249,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };
@@ -239,8 +275,15 @@ public:
         : f_(f)
         , bound_args_(std::forward<BoundArgs>(args)...)
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -248,6 +291,13 @@ public:
 
     void operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_) [[unlikely]]
+        {
+            return;
+        }
         std::apply(f_, bound_args_);
     }
 
@@ -255,6 +305,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     void operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_) [[unlikely]]
+        {
+            return;
+        }
         f_(std::forward<CallArgs>(args)...);
     }
 
@@ -290,6 +346,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -350,6 +408,8 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(bound_args_, other.bound_args_);
     }
@@ -377,6 +437,8 @@ public:
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         bound_args_ = {};
     }
@@ -386,6 +448,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -400,6 +464,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };
@@ -415,6 +481,10 @@ class t_fun<R(C::*)(Args...)>
     C* obj_;
     std::tuple<std::decay_t<Args>...> bound_args_;
     R result_;
+    // noexcept 移动/赋值/归零依赖 R nothrow (编译期拒绝可抛结果类型)
+    static_assert(std::is_nothrow_move_constructible_v<R> && std::is_nothrow_move_assignable_v<R>
+                      && std::is_nothrow_default_constructible_v<R>,
+                  "t_fun result type must be nothrow movable");
 public:
     static constexpr size_t arity = sizeof...(Args);
     using return_type = R;
@@ -428,8 +498,15 @@ public:
         , bound_args_(std::forward<BoundArgs>(args)...)
         , result_{}
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -437,6 +514,13 @@ public:
 
     R operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return R{};
+        }
         auto fn = [this](Args... a) { return (obj_->*f_)(a...); };
         result_ = std::apply(fn, bound_args_);
         return result_;
@@ -446,6 +530,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     R operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return R{};
+        }
         result_ = (obj_->*f_)(std::forward<CallArgs>(args)...);
         return result_;
     }
@@ -487,6 +577,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -549,6 +641,9 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>
+                          && std::is_nothrow_swappable_v<R>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(obj_, other.obj_);
         std::swap(bound_args_, other.bound_args_);
@@ -569,11 +664,14 @@ public:
     size_t hash() const noexcept
     {
         // 成员函数指针字节哈希
+        // 成员指针含填充字节: 先清零局部副本再拷贝, 保证哈希稳定
+        alignas(pointer) unsigned char buf[sizeof(pointer)];
+        std::memset(buf, 0, sizeof(pointer));
+        std::memcpy(buf, &f_, sizeof(pointer));
         size_t h = 0;
-        const auto* bytes = reinterpret_cast<const unsigned char*>(&f_);
-        for (size_t i = 0; i < sizeof(f_); ++i)
+        for (size_t i = 0; i < sizeof(pointer); ++i)
         {
-            h = h * 131u + bytes[i];
+            h = h * 131u + buf[i];
         }
         h ^= std::hash<C*>{}(obj_) + 0x9e3779b9 + (h << 6) + (h >> 2);
         return h;
@@ -582,10 +680,12 @@ public:
     // empty / release
     bool empty() const noexcept
     {
-        return f_ == nullptr;
+        return f_ == nullptr || obj_ == nullptr;
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         obj_ = nullptr;
         bound_args_ = {};
@@ -597,6 +697,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -624,6 +726,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };
@@ -650,8 +754,15 @@ public:
         , obj_(obj)
         , bound_args_(std::forward<BoundArgs>(args)...)
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -659,6 +770,13 @@ public:
 
     void operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return;
+        }
         auto fn = [this](Args... a) { (obj_->*f_)(a...); };
         std::apply(fn, bound_args_);
     }
@@ -667,6 +785,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     void operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return;
+        }
         (obj_->*f_)(std::forward<CallArgs>(args)...);
     }
 
@@ -707,6 +831,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -767,6 +893,8 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(obj_, other.obj_);
         std::swap(bound_args_, other.bound_args_);
@@ -785,11 +913,14 @@ public:
     // hash
     size_t hash() const noexcept
     {
+        // 成员指针含填充字节: 先清零局部副本再拷贝, 保证哈希稳定
+        alignas(pointer) unsigned char buf[sizeof(pointer)];
+        std::memset(buf, 0, sizeof(pointer));
+        std::memcpy(buf, &f_, sizeof(pointer));
         size_t h = 0;
-        const auto* bytes = reinterpret_cast<const unsigned char*>(&f_);
-        for (size_t i = 0; i < sizeof(f_); ++i)
+        for (size_t i = 0; i < sizeof(pointer); ++i)
         {
-            h = h * 131u + bytes[i];
+            h = h * 131u + buf[i];
         }
         h ^= std::hash<C*>{}(obj_) + 0x9e3779b9 + (h << 6) + (h >> 2);
         return h;
@@ -798,10 +929,12 @@ public:
     // empty / release
     bool empty() const noexcept
     {
-        return f_ == nullptr;
+        return f_ == nullptr || obj_ == nullptr;
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         obj_ = nullptr;
         bound_args_ = {};
@@ -812,6 +945,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -826,6 +961,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };
@@ -841,6 +978,10 @@ class t_fun<R(C::*)(Args...) const>
     const C* obj_;
     std::tuple<std::decay_t<Args>...> bound_args_;
     R result_;
+    // noexcept 移动/赋值/归零依赖 R nothrow (编译期拒绝可抛结果类型)
+    static_assert(std::is_nothrow_move_constructible_v<R> && std::is_nothrow_move_assignable_v<R>
+                      && std::is_nothrow_default_constructible_v<R>,
+                  "t_fun result type must be nothrow movable");
 public:
     static constexpr size_t arity = sizeof...(Args);
     using return_type = R;
@@ -854,8 +995,15 @@ public:
         , bound_args_(std::forward<BoundArgs>(args)...)
         , result_{}
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -863,6 +1011,13 @@ public:
 
     R operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return R{};
+        }
         auto fn = [this](Args... a) { return (obj_->*f_)(a...); };
         result_ = std::apply(fn, bound_args_);
         return result_;
@@ -872,6 +1027,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     R operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return R{};
+        }
         result_ = (obj_->*f_)(std::forward<CallArgs>(args)...);
         return result_;
     }
@@ -913,6 +1074,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -975,6 +1138,9 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>
+                          && std::is_nothrow_swappable_v<R>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(obj_, other.obj_);
         std::swap(bound_args_, other.bound_args_);
@@ -994,11 +1160,14 @@ public:
     // hash
     size_t hash() const noexcept
     {
+        // 成员指针含填充字节: 先清零局部副本再拷贝, 保证哈希稳定
+        alignas(pointer) unsigned char buf[sizeof(pointer)];
+        std::memset(buf, 0, sizeof(pointer));
+        std::memcpy(buf, &f_, sizeof(pointer));
         size_t h = 0;
-        const auto* bytes = reinterpret_cast<const unsigned char*>(&f_);
-        for (size_t i = 0; i < sizeof(f_); ++i)
+        for (size_t i = 0; i < sizeof(pointer); ++i)
         {
-            h = h * 131u + bytes[i];
+            h = h * 131u + buf[i];
         }
         h ^= std::hash<const C*>{}(obj_) + 0x9e3779b9 + (h << 6) + (h >> 2);
         return h;
@@ -1007,10 +1176,12 @@ public:
     // empty / release
     bool empty() const noexcept
     {
-        return f_ == nullptr;
+        return f_ == nullptr || obj_ == nullptr;
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         obj_ = nullptr;
         bound_args_ = {};
@@ -1022,6 +1193,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -1049,6 +1222,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };
@@ -1075,8 +1250,15 @@ public:
         , obj_(obj)
         , bound_args_(std::forward<BoundArgs>(args)...)
     {
+        // 绑定参数构造必须 nothrow (noexcept 构造内可抛操作会 terminate)
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, BoundArgs&&> && ...),
+                      "t_fun bound args must be nothrow constructible");
     }
 
+    // noexcept 移动依赖绑定参数 nothrow 可移动 (编译期拒绝可抛类型)
+    static_assert(std::is_nothrow_move_constructible_v<std::tuple<std::decay_t<Args>...>>
+                      && std::is_nothrow_move_assignable_v<std::tuple<std::decay_t<Args>...>>,
+                  "t_fun bound args must be nothrow movable");
     t_fun(t_fun&&) noexcept = default;
     t_fun& operator=(t_fun&&) noexcept = default;
     t_fun(const t_fun&) = default;
@@ -1084,6 +1266,13 @@ public:
 
     void operator()() noexcept
     {
+        // apply 以左值传参: 按值形参的拷贝必须 nothrow
+        static_assert((std::is_nothrow_constructible_v<Args, std::decay_t<Args>&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return;
+        }
         auto fn = [this](Args... a) { (obj_->*f_)(a...); };
         std::apply(fn, bound_args_);
     }
@@ -1092,6 +1281,12 @@ public:
     requires (sizeof...(CallArgs) == sizeof...(Args) && sizeof...(Args) > 0)
     void operator()(CallArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<Args, CallArgs&&> && ...),
+                      "t_fun argument passing must be nothrow");
+        if (!f_ || !obj_) [[unlikely]]
+        {
+            return;
+        }
         (obj_->*f_)(std::forward<CallArgs>(args)...);
     }
 
@@ -1132,6 +1327,8 @@ public:
     template<size_t I, typename V>
     void set_arg(V&& v) noexcept
     {
+        static_assert(std::is_nothrow_assignable_v<decltype(std::get<I>(bound_args_)), V&&>,
+                      "t_fun set_arg must be nothrow");
         std::get<I>(bound_args_) = std::forward<V>(v);
     }
 
@@ -1192,6 +1389,8 @@ public:
     // swap O(1) 交换
     void swap(t_fun& other) noexcept
     {
+        static_assert(std::is_nothrow_swappable_v<std::tuple<std::decay_t<Args>...>>,
+                      "t_fun swap must be nothrow");
         std::swap(f_, other.f_);
         std::swap(obj_, other.obj_);
         std::swap(bound_args_, other.bound_args_);
@@ -1210,11 +1409,14 @@ public:
     // hash
     size_t hash() const noexcept
     {
+        // 成员指针含填充字节: 先清零局部副本再拷贝, 保证哈希稳定
+        alignas(pointer) unsigned char buf[sizeof(pointer)];
+        std::memset(buf, 0, sizeof(pointer));
+        std::memcpy(buf, &f_, sizeof(pointer));
         size_t h = 0;
-        const auto* bytes = reinterpret_cast<const unsigned char*>(&f_);
-        for (size_t i = 0; i < sizeof(f_); ++i)
+        for (size_t i = 0; i < sizeof(pointer); ++i)
         {
-            h = h * 131u + bytes[i];
+            h = h * 131u + buf[i];
         }
         h ^= std::hash<const C*>{}(obj_) + 0x9e3779b9 + (h << 6) + (h >> 2);
         return h;
@@ -1223,10 +1425,12 @@ public:
     // empty / release
     bool empty() const noexcept
     {
-        return f_ == nullptr;
+        return f_ == nullptr || obj_ == nullptr;
     }
     void release() noexcept
     {
+        static_assert((std::is_nothrow_default_constructible_v<std::decay_t<Args>> && ...),
+                      "t_fun release must be nothrow");
         f_ = nullptr;
         obj_ = nullptr;
         bound_args_ = {};
@@ -1237,6 +1441,8 @@ public:
     requires (sizeof...(ResetArgs) == sizeof...(Args))
     void reset(ResetArgs&&... args) noexcept
     {
+        static_assert((std::is_nothrow_constructible_v<std::decay_t<Args>, ResetArgs&&> && ...),
+                      "t_fun reset must be nothrow");
         bound_args_ = std::tuple<std::decay_t<Args>...>(std::forward<ResetArgs>(args)...);
     }
 
@@ -1251,6 +1457,8 @@ private:
     template<size_t... Is, typename... FA>
     void bind_front_impl(std::index_sequence<Is...>, FA&&... args) noexcept
     {
+        static_assert((std::is_nothrow_assignable_v<decltype(std::get<Is>(bound_args_)), FA&&> && ...),
+                      "t_fun bind_front must be nothrow");
         ((std::get<Is>(bound_args_) = std::forward<FA>(args)), ...);
     }
 };

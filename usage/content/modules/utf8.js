@@ -8,7 +8,7 @@ window.DOCS_DATA['utf8pp'] = {
   order: 36,
   content: `## 35. utf8_codec / utf8pp — UTF-8 编解码与拥有型字符串
 
-全局命名空间。核心接口 \`noexcept\`，修改操作（需扩容时失败 \`std::abort\`）亦为 \`noexcept\`。
+全局命名空间。核心接口 \`noexcept\`，修改操作亦为 \`noexcept\`（需扩容失败时经统一 OOM 处理：输出含错误码 \`out_of_memory\` 的诊断、通知已注册的 OOM 钩子后终止程序）。
 
 模块分三层：
 

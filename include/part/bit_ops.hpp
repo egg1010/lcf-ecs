@@ -55,9 +55,19 @@ struct fast_rand
 };
 
 // 对齐与 2 的幂取整：全库共用，避免各模块各写一份
+// 溢出返回 0 而非饱和: 调用方 (如 mpmc_queue) 以 capacity<2 拦截 0
 constexpr std::size_t align_up(std::size_t value, std::size_t alignment) noexcept
 {
-    return alignment == 0 ? value : value + ((alignment - (value % alignment)) % alignment);
+    if (alignment == 0)
+    {
+        return value;
+    }
+    const std::size_t pad = (alignment - (value % alignment)) % alignment;
+    if (pad > SIZE_MAX - value)
+    {
+        return 0;
+    }
+    return value + pad;
 }
 
 constexpr bool is_power_of_two(std::size_t value) noexcept
@@ -75,6 +85,11 @@ constexpr std::size_t round_up_power_of_two(std::size_t value) noexcept
     for (std::size_t shift = 1; shift < sizeof(std::size_t) * 8; shift <<= 1)
     {
         value |= value >> shift;
+    }
+    // 超过最大可表示 2 的幂: 返回 0 (不饱和, 调用方以 capacity<2 拦截)
+    if (value == SIZE_MAX)
+    {
+        return 0;
     }
     return value + 1;
 }

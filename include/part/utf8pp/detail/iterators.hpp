@@ -10,7 +10,9 @@
         using reference = char32_t;
         using pointer = const char32_t*;
         using difference_type = std::ptrdiff_t;
-        using iterator_category = std::contiguous_iterator_tag;
+        // 代理迭代器: operator* 返回 char32_t 值而非真引用, 不满足 contiguous
+        // 语义 (谎报会误导 std 算法), 按随机访问代理归类
+        using iterator_category = std::random_access_iterator_tag;
 
         friend class utf8pp;
 
@@ -163,7 +165,13 @@
             if (uniform_len_ != 0)
             {
                 const uint8_t* q = reinterpret_cast<const uint8_t*>(p_) - uniform_len_;
-                if (uniform_len_ == 1) return static_cast<char32_t>(q[0]);
+                // 防御: 截断/非法数据下 uniform 宽度可能越过 begin_, 不得越界读
+                if (q < reinterpret_cast<const uint8_t*>(begin_)) return 0xFFFD;
+                // 均匀 1 字节即纯 ASCII 假设; 非法字节与有界解码语义对齐返回 U+FFFD
+                if (uniform_len_ == 1)
+                {
+                    return q[0] < 0x80 ? static_cast<char32_t>(q[0]) : char32_t(0xFFFD);
+                }
                 if (uniform_len_ == 3) [[likely]]
                 {
                     return static_cast<char32_t>(
@@ -182,34 +190,13 @@
                     | (static_cast<uint32_t>(q[2] & 0x3F) << 6)
                     | (q[3] & 0x3F));
             }
-            // 反向回退到码点起始, 无校验解码
+            // 反向回退到码点起始, 有界无校验解码 (截断尾序列不越 p_ 读取)
             const uint8_t* q = reinterpret_cast<const uint8_t*>(p_);
             const uint8_t* b = reinterpret_cast<const uint8_t*>(begin_);
             --q;
             while (q > b && (*q & 0xC0) == 0x80) --q;
-            uint8_t lead = *q;
-            // 3 字节
-            if ((lead & 0xF0) == 0xE0) [[likely]]
-            {
-                return static_cast<char32_t>(
-                    (static_cast<uint32_t>(lead & 0x0F) << 12)
-                    | (static_cast<uint32_t>(q[1] & 0x3F) << 6)
-                    | (q[2] & 0x3F));
-            }
-            // 纯 ASCII
-            if (lead < 0x80) return static_cast<char32_t>(lead);
-            // 2 字节
-            if (lead < 0xE0)
-            {
-                return static_cast<char32_t>(
-                    (static_cast<uint32_t>(lead & 0x1F) << 6) | (q[1] & 0x3F));
-            }
-            // 4 字节
-            return static_cast<char32_t>(
-                (static_cast<uint32_t>(lead & 0x07) << 18)
-                | (static_cast<uint32_t>(q[1] & 0x3F) << 12)
-                | (static_cast<uint32_t>(q[2] & 0x3F) << 6)
-                | (q[3] & 0x3F));
+            return detail_utf8::utf8_decode_unchecked_bounded(q,
+                reinterpret_cast<const uint8_t*>(p_));
         }
 
         [[nodiscard]] char32_t operator[](difference_type n) const noexcept

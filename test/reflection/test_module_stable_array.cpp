@@ -56,5 +56,19 @@ int main()
         t_check("重新构造为零值", arr[11] == 0);
     }
 
+    t_section(5, "ensure 极大 count 溢出拒绝 (B7)");
+    {
+        stable_array<int, 16> arr;
+        t_check("ensure(SIZE_MAX) false", !arr.ensure(static_cast<size_t>(-1)));
+        t_check("拒绝后 size 0", arr.size() == 0);
+        t_check("字节数溢出也拒绝", !arr.ensure(static_cast<size_t>(-1) - 15));
+        t_check("拒绝后正常 ensure 可用", arr.ensure(32) && arr.size() == 32);
+        arr[31] = 5;
+        t_check("拒绝不影响后续写入", arr[31] == 5);
+        stable_array<int, 1> one;
+        t_check("chunk=1 ensure(SIZE_MAX) false", !one.ensure(static_cast<size_t>(-1)));
+        t_check("chunk=1 正常 ensure", one.ensure(3) && one.size() == 3);
+    }
+
     return t_end("stable_array ");
 }

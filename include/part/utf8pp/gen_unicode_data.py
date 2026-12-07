@@ -4,7 +4,12 @@
 生成 unicode_data.hpp 的脚本 - 从 Unicode UCD (Unicode Character Database) 生成 unicode_data.hpp
 
 用法:
-    python include/part/utf8pp/gen_unicode_data.py [--version 15.1.0] [--output include/part/utf8pp/unicode_data.hpp]
+    python include/part/utf8pp/gen_unicode_data.py [--version 16.0.0] [--output include/part/utf8pp/unicode_data.hpp]
+
+可复现性:
+    - 默认钉住 Unicode 16.0.0 (显式 --version latest 才追新)
+    - 生成时间戳取环境变量 SOURCE_DATE_EPOCH (Unix 秒, UTC), 缺省固定值 0
+    - UCD 下载缓存按版本分目录 (%TEMP%/ucd_cache/<version>/), 换版本不复用旧缓存
 
 数据源:
     - UnicodeData.txt: 字符属性、大小写映射、CCC、canonical/compatibility 分解
@@ -1310,7 +1315,7 @@ struct script_range
 """
 
 ALGO_SCRIPT_OF = """\
-// 查询: 给定码点, 返回其 Script (未匹配返回 common, 因多数未列出码点为 common/符号)
+// 查询: 给定码点, 返回其 Script (未匹配返回 unknown; ASCII 控制字符亦为 unknown)
 // 注意: 表项可能重叠 (inherited/common 与具体脚本范围), 故按"先具体后通用"顺序遍历匹配
 // 表已按"具体脚本在前, common/inherited 在后"排列, 故线性返回首个命中即可
 // 优化: ASCII fast-path (覆盖最常见的 Latin/数字/标点), 非 ASCII 才查表
@@ -1654,7 +1659,9 @@ def generate_hpp(version, date_str, timestamp, tables):
 
 def main():
     # 解析命令行参数
-    version = "latest"
+    # 默认钉住 Unicode 版本, 避免 "latest" 移动靶导致生成物不可复现;
+    # 需要追新时显式传 --version latest
+    version = "16.0.0"
     output = None
 
     args = sys.argv[1:]
@@ -1680,7 +1687,10 @@ def main():
         script_dir = os.path.dirname(os.path.abspath(__file__))
         output = os.path.join(script_dir, "unicode_data.hpp")
 
-    now = datetime.datetime.now()
+    # 可复现构建: 时间戳取 SOURCE_DATE_EPOCH (Unix 秒, UTC), 缺省固定值 0,
+    # 同一版本 + 同一 epoch 两次运行生成物字节一致
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+    now = datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc)
     date_str = now.strftime("%Y-%m-%d")
     timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1689,8 +1699,9 @@ def main():
     print(f"  输出: {output}")
     print()
 
-    # 下载 UCD 文件
-    cache_dir = os.path.join(tempfile.gettempdir(), "ucd_cache")
+    # 下载 UCD 文件 (缓存按版本键分目录, 换版本不复用旧版本缓存)
+    safe_version = "".join(c if (c.isalnum() or c in ".-_") else "_" for c in version)
+    cache_dir = os.path.join(tempfile.gettempdir(), "ucd_cache", safe_version)
     os.makedirs(cache_dir, exist_ok=True)
 
     print("下载 UCD 文件:")

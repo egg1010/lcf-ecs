@@ -216,7 +216,7 @@ struct task_graph
     // 注册
     // ------------------------------------------------------------------
 
-    task_id declare_impl(const char* name, task_body body, operating_message& error) noexcept
+    task_id declare_impl(const char* name, const task_body& body, operating_message& error) noexcept
     {
         route_word route = route_word::make(thread::role::general, order_mode::parallel,
                                             affinity_kind::none, priority::normal,
@@ -238,7 +238,7 @@ struct task_graph
         return declare_full_impl(name, body, route, parent, key, flags, error);
     }
 
-    task_id declare_impl(const char* name, task_body body, thread::role target,
+    task_id declare_impl(const char* name, const task_body& body, thread::role target,
                          operating_message& error) noexcept;
 
     task_id declare(const char* name, task_body body, thread::role target) noexcept
@@ -247,7 +247,7 @@ struct task_graph
         return declare_impl(name, body, target, error);
     }
 
-    task_id declare_full_impl(const char* name, task_body body, route_word route,
+    task_id declare_full_impl(const char* name, const task_body& body, route_word route,
                               parent_word parent, std::uint64_t key, std::uint32_t flags,
                               operating_message& error) noexcept
     {
@@ -300,7 +300,7 @@ struct task_graph
     // 身份变更
     // ------------------------------------------------------------------
 
-    bool set_body_impl(task_id id, task_body body, operating_message& error) noexcept;
+    bool set_body_impl(task_id id, const task_body& body, operating_message& error) noexcept;
 
     operating_message set_body(task_id id, task_body body) noexcept
     {
@@ -806,7 +806,7 @@ struct task_graph
     bool draining() const noexcept;
 
     // 热重载：替换下一次激活使用的任务体；旧版本保留到 manager 销毁
-    bool replace_body_impl(task_id id, task_body body, operating_message& error) noexcept;
+    bool replace_body_impl(task_id id, const task_body& body, operating_message& error) noexcept;
 
     operating_message replace_body(task_id id, task_body body) noexcept
     {

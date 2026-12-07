@@ -33,6 +33,10 @@ void test_lifecycle()
 
     t_check("acquire(0) 返回空", pool.acquire(0) == nullptr);
     t_check("acquire(SIZE_MAX) 返回空", pool.acquire(SIZE_MAX) == nullptr);
+    // SIZE_MAX-100 不触发溢出守卫, 走真实 OOM: 注册钩子后可恢复返回空 (F1/F8)
+    memory::set_oom_hook([](size_t, const char*) noexcept {});
+    t_check("acquire(SIZE_MAX - 100) 返回空", pool.acquire(SIZE_MAX - 100) == nullptr);
+    memory::set_oom_hook(nullptr);
 
     void* small = pool.acquire(64);
     t_check("小块分配非空", small != nullptr);
@@ -487,6 +491,95 @@ void test_free_iteration()
     t_check("iterate_free 字节数覆盖软删除大块", free_bytes >= 8192);
 }
 
+// F2/F5 回归: wilderness 大块硬删除后复用, reserved 不再单调增长
+void test_wilderness_reuse()
+{
+    t_section(15, "wilderness 大块复用 (F2/F5)");
+    list_memory_pool pool;
+    const size_t block = 256 * 1024;
+
+    void* first = pool.acquire(block);
+    t_check("首个 wilderness 大块非空", first != nullptr);
+    const size_t reserved_after_first = pool.stats().reserved_bytes;
+    pool.hard_delete(first);
+
+    bool stable = true;
+    bool reused = true;
+    for (int i = 0; i < 1000; ++i)
+    {
+        void* p = pool.acquire(block);
+        if (!p) { stable = false; break; }
+        if (p != first) { reused = false; }
+        if (pool.stats().reserved_bytes != reserved_after_first) { stable = false; }
+        pool.hard_delete(p);
+    }
+    t_check("1000 次循环 reserved 稳定", stable);
+    t_check("硬删除后地址复用", reused);
+    t_check_eq("循环结束 live 归零", pool.stats().live_bytes, static_cast<size_t>(0));
+
+    memory_stats s = pool.stats();
+    t_check("live + reusable <= reserved", s.live_bytes + s.reusable_bytes <= s.reserved_bytes);
+    t_check("空闲大块计入 reusable (F5)", s.reusable_bytes >= block);
+
+    void* big = pool.acquire(block);
+    pool.hard_delete(big);
+    void* smaller = pool.acquire(block / 2);
+    t_check("更小请求复用已删大块同址", smaller == big);
+    pool.hard_delete(smaller);
+
+    pool.reduce_capacity(0);
+    t_check_eq("全空闲 wilderness 整体归还", pool.stats().reserved_bytes, static_cast<size_t>(0));
+}
+
+// F7 回归: 自由链槽校验失败时不弹链不扣账, 避免槽泄漏
+void test_slot_validation_no_leak()
+{
+    t_section(16, "槽校验失败不泄漏 (F7)");
+    list_memory_pool pool;
+
+    void* p = pool.acquire(16);
+    t_check("16 字节槽非空", p != nullptr);
+    pool.soft_delete(p);
+    auto* node = static_cast<void**>(p);
+    void* real_chunk = node[1];
+    const size_t reusable_before = pool.stats().reusable_bytes;
+
+    // 毒化: node[1] 指向槽自身, slot_index_of 必失败
+    node[1] = p;
+    void* q = pool.acquire(16);
+    t_check("校验失败返回空", q == nullptr);
+    t_check_eq("校验失败不扣可复用账", pool.stats().reusable_bytes, reusable_before);
+    t_check("校验失败不弹自由链", node[1] == p);
+
+    node[1] = real_chunk;
+    void* r = pool.acquire(16);
+    t_check("还原后复用原槽地址", r == p);
+    pool.soft_delete(r);
+}
+
+// F1 回归: 钩子注册后大块分配失败返回空不崩, 且不影响正常 wilderness 分配
+void test_big_oom_recoverable()
+{
+    t_section(17, "大块 OOM 可恢复 (F1)");
+    list_memory_pool pool;
+    pool.release_all();   // 清空缓存, 确保走真实分配而非复用 (失败注入经验)
+
+    memory::set_oom_hook([](size_t, const char*) noexcept {});
+    operating_message& error = scratch_error();
+    error.reset();
+    void* p = pool.acquire(static_cast<size_t>(1) << 62, error);
+    t_check("巨量大块返回空不崩", p == nullptr);
+    t_check("大块 OOM 写 out_of_memory", error.is_code(om_err_out_of_memory));
+
+    // 钩子在册时 wilderness 大块路径仍正常 (256KB < 512KB 阈值)
+    void* w = pool.acquire(256 * 1024);
+    t_check("钩子在册 wilderness 大块仍可用", w != nullptr);
+    pool.hard_delete(w);
+
+    memory::set_oom_hook(nullptr);
+    t_check("注销钩子后正常分配", pool.acquire(64) != nullptr);
+}
+
 } // namespace
 
 int main()
@@ -507,6 +600,9 @@ int main()
     test_stats_and_reset();
     test_sized_validation();
     test_free_iteration();
+    test_wilderness_reuse();
+    test_slot_validation_no_leak();
+    test_big_oom_recoverable();
 
     return t_end("list_memory_pool ");
 }

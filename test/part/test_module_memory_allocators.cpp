@@ -106,6 +106,35 @@ void test_layered_peak()
     pool.soft_delete(p32);
 }
 
+// F4 回归: 跨池 swap 传播分配器, 析构释放归属正确, 双池 live 归零
+void test_stl_cross_pool_swap()
+{
+    t_section(5, "STL 跨池 swap 记账归属 (F4)");
+    using alloc = memory::stl_allocator<char, memory::memory_pool>;
+    using pool_string = std::basic_string<char, std::char_traits<char>, alloc>;
+
+    static_assert(alloc::propagate_on_container_swap::value, "swap 须传播分配器");
+    static_assert(alloc::propagate_on_container_copy_assignment::value, "拷贝赋值须传播分配器");
+
+    memory::memory_pool pool_a;
+    memory::memory_pool pool_b;
+    {
+        pool_string sa{alloc(pool_a)};
+        pool_string sb{alloc(pool_b)};
+        sa.assign(200, 'a');
+        sb.assign(300, 'b');
+        t_check("串 A 存活计入池 A", pool_a.stats().live_bytes > 0);
+        t_check("串 B 存活计入池 B", pool_b.stats().live_bytes > 0);
+
+        sa.swap(sb);
+        t_check("swap 后内容互换", sa.size() == 300 && sb.size() == 200);
+        t_check("swap 传播分配器 A→B", sa.get_allocator().pool() == &pool_b);
+        t_check("swap 传播分配器 B→A", sb.get_allocator().pool() == &pool_a);
+    }
+    t_check_eq("析构后池 A live 归零", pool_a.stats().live_bytes, static_cast<size_t>(0));
+    t_check_eq("析构后池 B live 归零", pool_b.stats().live_bytes, static_cast<size_t>(0));
+}
+
 } // namespace
 
 int main()
@@ -116,6 +145,7 @@ int main()
     test_aligned_resize();
     test_array_arguments();
     test_layered_peak();
+    test_stl_cross_pool_swap();
 
     return t_end("memory_allocators ");
 }

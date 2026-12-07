@@ -199,7 +199,7 @@ struct manager
         teardown();
     }
 
-    bool configure_impl(manager_config config, operating_message& error,
+    bool configure_impl(const manager_config& config, operating_message& error,
                    runtime_context* runtime = nullptr) noexcept
     {
         if (!workers_.empty())
@@ -488,7 +488,7 @@ struct manager
         return task_builder{&tasks_, tasks_.declare_impl(name, thread::task_body{}, error)};
     }
 
-    task_id declare_task_impl(const char* name, task_body body, operating_message& error) noexcept
+    task_id declare_task_impl(const char* name, const task_body& body, operating_message& error) noexcept
     {
         return tasks_.declare_impl(name, body, error);
     }

@@ -349,6 +349,8 @@ Namespace \`string_to_code\`. \`noexcept\`.
 
 Reversible, collision-free encoding from strings to numeric codes. Short strings (≤8 bytes) inline a \`uint64_t\`; long strings (>8 bytes) use a \`uint64_t\` array. \`utf8_view\` is the unified input/output interface (\`utf8_view\` can be implicitly constructed from \`const char*\`/\`string_view\`/\`string\`).
 
+When the heap allocation for a long string fails, it goes through the unified OOM handling: an OOM diagnostic with error code \`out_of_memory\` is printed, the registered OOM hook is notified, and then the program terminates.
+
 ### code_value — Numeric code
 
 | Interface | Description |
@@ -365,7 +367,7 @@ Reversible, collision-free encoding from strings to numeric codes. Short strings
 | \`equals(const code_value&)\` | Collision-free equivalence comparison |
 | \`equals_strict(const code_value&)\` | Strict comparison (same semantics as \`equals\`, for scenarios that need explicit intent) |
 | \`encode_equals(const char* data, size_t n)\` | Encode and compare: avoids constructing an intermediate \`code_value\`, compares the string with this directly |
-| \`encode_inline(const char* data, size_t n)\` | Lightweight encoding (short strings only): returns \`uint64_t\`, constructs no object (\`n\` must be ≤8) |
+| \`encode_inline(const char* data, size_t n)\` | Lightweight encoding (short strings only): returns \`uint64_t\`, constructs no object; returns 0 (rejected, does not read data) when \`n == 0\` or \`n > 8\` |
 | \`encode_inline_n<N>(const char* data)\` | Compile-time fixed-length encoding: \`N\` is a compile-time constant (1~8), returns \`uint64_t\` |
 
 > Note: copying is forbidden; the \`utf8_view\` returned by \`decode()\` does not own memory, so the caller must keep the \`code_value\` alive.
@@ -427,7 +429,7 @@ code_value v5(cn);                      // 12 bytes, heap allocation
 | Copying a \`code_value\` | Copying is forbidden | Use move semantics |
 | Destroying the \`code_value\` after \`decode()\` | The \`utf8_view\` dangles | Keep the \`code_value\` alive |
 | Using \`inline_value()\` to compare an instance with \`is_inline()=false\` | The returned value is a cache of the first 8 bytes, not the full data | Use \`equals()\` for uniform comparison |
-| Passing \`n > 8\` to \`encode_inline\` | Undefined behavior | \`n\` must be ≤8 |
+| Passing \`n > 8\` or \`n == 0\` to \`encode_inline\` | Returns 0 (rejected, does not read data) | Keep 1 ≤ \`n\` ≤8 for short-string encoding |
 | \`code_value v(utf8_view(s))\` (parentheses) | Most Vexing Parse, parsed as a function declaration | Use list initialization \`code_value v{utf8_view(s)}\` |
 
 ---
@@ -557,11 +559,14 @@ table.for_each([](int id, const field_info& value) { /* ... */ });
 
 | Interface | Description |
 |------|------|
-| \`safety_limits\` | Limit configuration: \`max_file_size\` / \`max_string_length\` / \`max_array_elements\` / \`max_object_fields\` / \`max_depth\` |
+| \`safety_limits\` | Limit configuration: \`max_file_size\` / \`max_string_length\` / \`max_array_elements\` / \`max_object_fields\` / \`max_depth\` / \`max_decompressed_size\` (RLE decompression output cap, default 256MB) |
 | \`base64_encode(data, len)\` | Base64 encoding, returns \`std::string\` |
-| \`base64_decode(s)\` | Base64 decoding; returns an empty string for invalid input |
-| \`base64_decode_strict(s, out)\` | Strict decoding, returns \`true\` on success |
-| \`rle_compress(s)\` / \`rle_decompress(s)\` | RLE compression / decompression |
+| \`base64_decode(s)\` | Base64 lenient decoding; invalid characters are skipped and may yield incomplete data; use \`base64_decode_strict\` for archives |
+| \`base64_decode_strict(s, out)\` | Strict decoding, returns \`true\` on success; returns \`false\` on failure and clears \`out\` |
+| \`rle_compress(s)\` | RLE compression |
+| \`rle_decompress(s)\` | RLE decompression; returns an empty string if the expansion exceeds the default cap (256MB) or the trailing byte count is odd; returns the input unchanged when the magic word does not match (uncompressed passthrough) |
+| \`rle_decompress(s, max_out)\` | Decompression with an output cap; returns an empty string if the expansion exceeds \`max_out\` |
+| \`rle_is_compressed(s)\` | Tells whether this is an RLE compressed stream (magic word matches), distinguishing compressed streams from passthrough |
 
 \`\`\`cpp
 safety_limits limits;

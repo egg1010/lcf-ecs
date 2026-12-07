@@ -279,6 +279,22 @@ void test_double_buffered()
     t_check("再次翻转后帧 1 可读", buffers.previous().owns(frame1));
 }
 
+void test_record_capacity_guard()
+{
+    t_section(10, "记账表容量守卫 (F3)");
+    // 1MB 字节容量远大于记账表上限 RECORD_CAPACITY=1024:
+    // 小分配应先在记账表满处被守卫拒绝, 而非 noexcept 内越界扩容
+    arena_allocator arena(1u << 20);
+    size_t count = 0;
+    while (arena.acquire(1) != nullptr)
+    {
+        ++count;
+    }
+    t_check_eq("记账表上限处停止", count, static_cast<size_t>(1024));
+    t_check("字节容量尚未耗尽", arena.used() < (1u << 20));
+    t_check("超限后再分配仍返回空", arena.acquire(1) == nullptr);
+}
+
 } // namespace
 
 int main()
@@ -294,6 +310,7 @@ int main()
     test_reset_stats();
     test_move_and_swap();
     test_double_buffered();
+    test_record_capacity_guard();
 
     return t_end("arena_allocator ");
 }

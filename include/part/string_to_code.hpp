@@ -7,9 +7,11 @@
 #include <cstring>
 #include <cstdlib>
 #include <string_view>
+#include <type_traits>
 #include "force_inline.hpp"
 #include "utf8pp/utf8_view.hpp"
 #include "memory/layered_allocator.hpp"
+#include "memory/oom_handler.hpp"
 
 namespace string_to_code {
 
@@ -56,7 +58,8 @@ public:
             heap_array_ = static_cast<uint64_t*>(allocator().acquire(byte_size));
             if (!heap_array_) [[unlikely]]
             {
-                std::abort();
+                // 统一 OOM 漏斗: 构造无失败通道, 保持致命（诊断+错误码+钩子后 abort）
+                memory::handle_oom(byte_size, "string_to_code::assign_heap");
             }
             std::memcpy(heap_array_, s.data(), n);
             // 清零尾块未填充部分, 确保 equals 可直接 memcmp
@@ -171,7 +174,7 @@ public:
     }
 
     // 轻量编码 (短串专用): 返回 inline 值, 不构造对象
-    // n 必须 <= 8
+    // n 必须 <= 8; n==0 或 n>8 一律返回 0 (拒绝, 不读 data)
     [[nodiscard]] LCF_FORCE_INLINE static uint64_t encode_inline(const char* data, size_t n) noexcept
     {
         switch (n)
@@ -185,6 +188,13 @@ public:
             case 7: return encode_inline_n<7>(data);
             case 8: return encode_inline_n<8>(data);
             default: break;
+        }
+        // 越界保护: default 分支原先直接 memcpy(&v, data, n), n>8 时越界读
+        // n>8 返回 0 表示拒绝, 且 0 与「8 个 NUL 字节」的合法编码重合
+        // (调用方靠 string_size()/encode_equals 区分, 不依赖本函数判空)
+        if (n == 0 || n > 8)
+        {
+            return 0;
         }
         uint64_t v = 0;
         std::memcpy(&v, data, n);

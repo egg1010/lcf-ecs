@@ -1096,6 +1096,10 @@ Across managers only messages are passed, tasks are not migrated; task numbers a
 
 \`timer_node\` is owned by the caller and must be used on the thread that created the timing wheel.
 
+For the no-task-loss and firing-order contract of large \`advance\` jumps (delta of at least 2^24 ticks), see the timing_wheel chapter in the time module (60.3).
+
+Related scheduler \`timer::scheduler\` (time module, see 28.5): \`schedule_after\` / \`schedule_every\` return \`invalid_id\` when given an empty task (\`t_fun.empty()\`), and nothing is enqueued.
+
 ### 56.22 Hot reload
 
 | Interface | Description |

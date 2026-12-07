@@ -136,6 +136,51 @@ struct timing_wheel
         now_ns_ = now_ns;
         const std::uint64_t target_tick = now_ns / timing_wheel_tick_ns;
         std::size_t fired = 0;
+        if (count_ == 0)
+        {
+            // 空轮直接对齐 tick, 避免大跳跃空转
+            current_tick_ = target_tick + 1ull;
+            return 0;
+        }
+        constexpr std::uint64_t wrap_ticks =
+            1ull << (timing_wheel_slot_bits * timing_wheel_levels);
+        if (target_tick >= current_tick_ && target_tick - current_tick_ >= wrap_ticks)
+        {
+            // 超大跳跃: 全桶迁移, 过期触发, 未过期按新基准重落桶 (触发顺序为桶序)
+            current_tick_ = target_tick + 1ull;
+            for (std::uint32_t level = 0; level < timing_wheel_levels; ++level)
+            {
+                for (std::uint32_t slot = 0; slot < timing_wheel_slots; ++slot)
+                {
+                    timer_node* node = buckets_[level][slot];
+                    buckets_[level][slot] = nullptr;
+                    while (node != nullptr)
+                    {
+                        timer_node* next = node->next_;
+                        node->next_ = nullptr;
+                        node->prev_ = nullptr;
+                        node->active_ = false;
+                        if (count_ > 0)
+                        {
+                            --count_;
+                        }
+                        if (node->expire_ns_ <= now_ns)
+                        {
+                            callback_(owner_, node);
+                            ++fired;
+                        }
+                        else
+                        {
+                            node->active_ = true;
+                            link(*node);
+                            ++count_;
+                        }
+                        node = next;
+                    }
+                }
+            }
+            return fired;
+        }
         while (current_tick_ <= target_tick)
         {
             const std::uint64_t tick = current_tick_;

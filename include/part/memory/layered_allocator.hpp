@@ -7,6 +7,7 @@
 #include <bit>
 #include "slab_allocator.hpp"
 #include "list_memory_pool.hpp"
+#include "oom_handler.hpp"
 #include "../dense.hpp"
 #include "../force_inline.hpp"
 #include "memory_common.hpp"
@@ -231,6 +232,15 @@ public:
         const size_t before = big_pool_.live_bytes_;
         void* p = big_pool_.acquire(bytes);
         account_live_delta(before, big_pool_.live_bytes_);
+        if (!p) [[unlikely]]
+        {
+            // 统一 OOM 通知: 与 om& 重载的失败行为一致（仅通知, 仍返回 nullptr 保持可恢复）。
+            // 内层池可能已就同一失败通知过一次, 钩子实现应幂等。
+            if (const oom_hook hook = oom_hook_slot())
+            {
+                hook(bytes, "layered_allocator::acquire");
+            }
+        }
         return p;
     }
 
@@ -266,6 +276,15 @@ public:
         const size_t before = big_pool_.live_bytes_;
         void* p = big_pool_.acquire_sized<Size>();
         account_live_delta(before, big_pool_.live_bytes_);
+        if (!p) [[unlikely]]
+        {
+            // 统一 OOM 通知: 与 om& 重载的失败行为一致（仅通知, 仍返回 nullptr 保持可恢复）。
+            // 内层池可能已就同一失败通知过一次, 钩子实现应幂等。
+            if (const oom_hook hook = oom_hook_slot())
+            {
+                hook(Size, "layered_allocator::acquire_sized");
+            }
+        }
         return p;
     }
 

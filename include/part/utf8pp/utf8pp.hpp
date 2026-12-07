@@ -25,6 +25,8 @@
 #include "utf8_view.hpp"
 #include "unicode_data.hpp"
 #include "../../config/utf8pp_config.hpp"
+// OOM 统一漏斗: 分配失败一律 memory::handle_oom (诊断 + om_err_out_of_memory + 钩子)
+#include "../memory/oom_handler.hpp"
 
 // 内存分配层: 启用时接入 layered_allocator, 否则回退 malloc/free
 #if defined(UTF8PP_USE_LAYERED_ALLOCATOR)

@@ -502,7 +502,7 @@ inline bool task_graph::create_roles(const task_graph_config& config) noexcept
     return true;
     }
 
-inline bool task_graph::set_body_impl(task_id id, task_body body, operating_message& error) noexcept
+inline bool task_graph::set_body_impl(task_id id, const task_body& body, operating_message& error) noexcept
     {
     task_node* node = node_of(id);
     if (node == nullptr)
@@ -989,7 +989,7 @@ inline void task_graph::set_draining(bool value) noexcept
     draining_.store(value, std::memory_order_release);
     }
 
-inline bool task_graph::replace_body_impl(task_id id, task_body body,
+inline bool task_graph::replace_body_impl(task_id id, const task_body& body,
                                      operating_message& error) noexcept
     {
     if (!id.valid() || hot_bodies_ == nullptr || id.index_ >= view_capacity_)
@@ -1125,7 +1125,7 @@ inline std::uint32_t task_graph::task_statistics_live() const noexcept
     return static_cast<std::uint32_t>(started > finished ? started - finished : 0);
     }
 
-inline task_id task_graph::declare_impl(const char* name, task_body body, thread::role target,
+inline task_id task_graph::declare_impl(const char* name, const task_body& body, thread::role target,
                                         operating_message& error) noexcept
     {
     route_word route = route_word::make(target, order_mode::parallel, affinity_kind::none,

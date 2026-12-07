@@ -3,6 +3,7 @@
 #include "include/serialization/archive/full_archive.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -352,6 +353,42 @@ int main()
         reader.register_components<archive_regression_component>();
         reader.on_load(&clear_transform);
         t_check("自定义加载变换产生空结果时失败", !reader.load_from_string(data));
+    }
+
+    t_section(9, "validate 门拒绝结构损坏载荷");
+    {
+        ecs::manager source;
+        const auto e = source.create_entity();
+        (void)source.add(e, archive_regression_component{5});
+        serialize::full_archive writer(source);
+        writer.register_components<archive_regression_component>();
+        writer.set_checksum_enabled(false);
+        std::string data;
+        t_check("flatbuffer 存档成功", writer.save_to_string(
+                data, serialize::archive_format::flatbuffer));
+
+        ecs::manager target;
+        serialize::full_archive reader(target);
+        reader.register_components<archive_regression_component>();
+        t_check("完好 flatbuffer 可加载", reader.load_from_string(data));
+
+        // 损坏根表 vtable 偏移: magic/root 完好(matches 仍命中), 结构损坏须被 validate 门拒绝
+        std::string corrupted = data;
+        uint32_t root_pos = 0;
+        std::memcpy(&root_pos, corrupted.data(), 4);
+        const bool root_ok = root_pos >= 8 && root_pos + 4 <= corrupted.size();
+        t_check("根偏移在范围内", root_ok);
+        if (root_ok)
+        {
+            const uint32_t bad = 0x7FFFFFFFu;
+            std::memcpy(&corrupted[root_pos], &bad, 4);
+        }
+        const operating_message result = reader.load_from_string(corrupted);
+        t_check("结构损坏被 validate 门拒绝", root_ok && !result
+                && result.is_code(om_err_decode_failed));
+        // 此前完好加载已有 1 实体; 损坏加载不得增删实体
+        t_check("损坏加载不修改已有 world", target.alive_count() == 1
+                && target.component_count<archive_regression_component>() == 1);
     }
 
     return t_end("archive regression ");

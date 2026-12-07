@@ -10,6 +10,8 @@ window.DOCS_DATA['dense'] = {
 
 无命名空间。所有接口 \`noexcept\`。针对密集场景替代 \`std::vector\` 的通用容器，是 \`class_pool\` 密集模式的独立容器形式。
 
+> 注：分配/扩容失败时输出 OOM 诊断（错误码 \`out_of_memory\`）、通知已注册的 OOM 钩子后终止程序。
+
 ### 构造与赋值
 
 | 接口 | 说明 |
@@ -319,6 +321,8 @@ window.DOCS_DATA['class_pool'] = {
   content: `## 15. class_pool\\<T> — 核心容器
 
 支持密集与稀疏两种存储模式的容器，针对稀疏场景（带空洞的元素管理）。密集场景请使用 \`dense<T>\`。
+
+> 注：分配/扩容失败时输出 OOM 诊断（错误码 \`out_of_memory\`）、通知已注册的 OOM 钩子后终止程序。
 
 **两种模式：**
 
@@ -826,12 +830,13 @@ window.DOCS_DATA['ring_buffer'] = {
 
 | 接口 | 说明 |
 |------|------|
-| \`ring_buffer()\` | 默认构造 |
+| \`ring_buffer()\` | 默认构造；分配失败输出 OOM 诊断（错误码 \`out_of_memory\`）后终止程序 |
+| \`explicit ring_buffer(operating_message& error, std::source_location site = std::source_location::current())\` | 可恢复构造：已注册 OOM 钩子时，分配失败写入 \`om_err_out_of_memory\`（error 级）并保持空缓冲；未注册钩子时分配失败与默认构造一样终止 |
 | \`ring_buffer(ring_buffer&&)\` / \`operator=(ring_buffer&&)\` | 移动构造/赋值，移动后源对象为空 |
 | \`try_push(const T&)\` / \`try_push(T&&)\` | 入队，满则拒绝（返回 false，队列不变） |
 | \`try_emplace(args...)\` | 原地构造入队，满则拒绝（返回 nullptr） |
 | \`push_overwrite(const T&)\` / \`push_overwrite(T&&)\` | 入队，满则覆盖最旧；返回本次覆盖条数（0 或 1） |
-| \`emplace_overwrite(args...)\` | 原地构造入队，满则覆盖最旧；返回新槽指针（永不为空） |
+| \`emplace_overwrite(args...)\` | 原地构造入队，满则覆盖最旧；返回新槽指针，空缓冲返回 nullptr |
 | \`front()\` | 查看队首，空返回 nullptr（\`const\` 重载返回 \`const T*\`） |
 | \`pop()\` | 弹出并析构队首，空返回 false |
 | \`try_pop(T& out)\` | 弹出队首并移出赋值给 \`out\`，空返回 false |
@@ -844,6 +849,8 @@ window.DOCS_DATA['ring_buffer'] = {
 | \`capacity()\` | 真实容量（static constexpr） |
 | \`dropped_count()\` | 累计被覆盖淘汰条数 |
 | \`clear()\` | 清空并析构全部元素（保留缓冲） |
+
+> 空缓冲契约：可恢复构造分配失败后（或移动后的源对象）为空缓冲，对象仍可安全使用——所有写入接口（\`try_push\`/\`try_emplace\`/\`push_overwrite\`/\`emplace_overwrite\`）返回失败哨兵（false/0/nullptr）不写入，读取接口返回空。
 
 ### 使用
 
@@ -884,6 +891,11 @@ while (buf.front_run(run, len) > 0)
 ring_buffer<event, 1024> buf2(std::move(buf));
 // buf 现在 empty
 
+// 可恢复构造（需已注册 OOM 钩子）：失败写 om 并保持空缓冲
+operating_message om;
+ring_buffer<event, 1024> safe_buf(om);
+if (!om) { /* 分配失败，safe_buf 为空缓冲 */ }
+
 // 容量与统计
 size_t cap = ring_buffer<event, 1024>::capacity();  // 1024
 uint64_t dropped = buf2.dropped_count();
@@ -898,6 +910,7 @@ uint64_t dropped = buf2.dropped_count();
 | \`visit\` 的 handler 内修改本队列 | 遍历状态被破坏 | 查看与修改分开，先 \`visit\` 再修改 |
 | 依赖 \`front()\` 指针在 \`pop\` 后有效 | \`pop\` 推进读位置，指针失效 | 先拷贝或用 \`try_pop\` 移出 |
 | 拷贝构造 \`ring_buffer\` | 不可拷贝 | 用移动或重新填充 |
+| 需要分配失败可恢复时用默认构造 | 默认构造分配失败会终止程序 | 用 \`ring_buffer(om)\` 构造并检查 om（需先注册 OOM 钩子） |
 
 ---
 `
@@ -975,6 +988,8 @@ window.DOCS_DATA['multi_block_bitmask'] = {
   content: `## 29. multi_block_bitmask — 多块位掩码存储
 
 无命名空间。多块位掩码容器，适用于布隆过滤、稀疏集合、组件标签、属性位图等场景。
+
+> 注：分配/扩容失败时输出 OOM 诊断（错误码 \`out_of_memory\`）、通知已注册的 OOM 钩子后终止程序。
 
 ### 接口
 

@@ -42,6 +42,7 @@ private:
     }
 
     // trivially_copyable 直接赋值避免 placement new 的副作用屏障 (否则热路径寄存器失效)
+    // 首次写入时槽位尚无对象: C++20 P0593 隐式对象创建使该赋值合法 (隐式生命周期类型)
     LCF_FORCE_INLINE void store_at(size_t i, const T& v) noexcept
     {
         if constexpr (std::is_trivially_copyable_v<T>)
@@ -81,6 +82,27 @@ public:
     ring_buffer() noexcept
         : slots_(allocate_slots())
     {}
+
+    // 可恢复构造（加法重载, 不改变默认构造的致命语义）:
+    // OOM 时经统一漏斗通知钩子并 write_failure(om_err_out_of_memory), 保持空缓冲
+    // （slots_==nullptr; 全部写入接口已守卫空槽, 读取接口靠 count_==0, 对象仍安全可用）。
+    // 无钩子时 handle_oom_recoverable 转入致命漏斗, 与项目统一政策一致。
+    explicit ring_buffer(operating_message& error,
+        std::source_location site = std::source_location::current()) noexcept
+        : slots_(nullptr)
+    {
+        constexpr size_t bytes = CAP * sizeof(T);
+        void* p = ::operator new(bytes, std::align_val_t{ALIGN}, std::nothrow);
+        if (!p) [[unlikely]]
+        {
+            if (!memory::handle_oom_recoverable(bytes, "ring_buffer::ring_buffer", site))
+            {
+                error.write_failure(om_err_out_of_memory.code, msg_level::error, site);
+                return;
+            }
+        }
+        slots_ = static_cast<T*>(p);
+    }
 
     // 手写移动: 默认复制裸指针会造成双释放
     ring_buffer(ring_buffer&& o) noexcept
@@ -131,6 +153,10 @@ public:
 
     [[nodiscard]] LCF_FORCE_INLINE bool try_push(const T& v) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return false;
+        }
         if (count_ == CAP) [[unlikely]]
         {
             return false;
@@ -143,6 +169,10 @@ public:
 
     [[nodiscard]] LCF_FORCE_INLINE bool try_push(T&& v) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return false;
+        }
         if (count_ == CAP) [[unlikely]]
         {
             return false;
@@ -156,6 +186,10 @@ public:
     template <typename... Args>
     [[nodiscard]] LCF_FORCE_INLINE T* try_emplace(Args&&... args) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
         if (count_ == CAP) [[unlikely]]
         {
             return nullptr;
@@ -167,9 +201,13 @@ public:
         return slot;
     }
 
-    // 满则覆盖最旧, 返回本次覆盖条数 (0 或 1)
+    // 满则覆盖最旧, 返回本次覆盖条数 (0 或 1); 移动后源对象安全拒绝 (返回 0, 不写入)
     [[nodiscard]] LCF_FORCE_INLINE size_t push_overwrite(const T& v) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return 0;
+        }
         size_t overwritten = overwrite_oldest_if_full();
         store_at(tail_, v);
         tail_ = next_index(tail_);
@@ -179,6 +217,10 @@ public:
 
     [[nodiscard]] LCF_FORCE_INLINE size_t push_overwrite(T&& v) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return 0;
+        }
         size_t overwritten = overwrite_oldest_if_full();
         store_at(tail_, std::move(v));
         tail_ = next_index(tail_);
@@ -189,6 +231,10 @@ public:
     template <typename... Args>
     [[nodiscard]] LCF_FORCE_INLINE T* emplace_overwrite(Args&&... args) noexcept
     {
+        if (slots_ == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
         overwrite_oldest_if_full();
         T* slot = &slots_[tail_];
         new (slot) T(std::forward<Args>(args)...);

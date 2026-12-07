@@ -195,5 +195,43 @@ int main()
         t_check("有空位不计覆盖", rb.dropped_count() == 2);
     }
 
+    t_section(13, "移动后源 try_push/try_emplace 安全拒绝 (B10)");
+    {
+        ring_buffer<int, 4> src;
+        (void)src.try_push(1);
+        ring_buffer<int, 4> dst(std::move(src));
+        t_check("移动源 try_push(const&) false", !src.try_push(2));
+        int v = 3;
+        t_check("移动源 try_push(T&&) false", !src.try_push(std::move(v)));
+        t_check("移动源 try_emplace nullptr", src.try_emplace(4) == nullptr);
+        t_check("移动源 size 0", src.size() == 0 && src.empty());
+        t_check("移动目标不受影响", dst.size() == 1 && *dst.front() == 1);
+        ring_buffer<int, 4> assigned;
+        assigned = std::move(dst);
+        t_check("移动赋值源 try_push false", !dst.try_push(5));
+        t_check("移动赋值源 try_emplace nullptr", dst.try_emplace(6) == nullptr);
+        t_check("移动赋值目标完整", assigned.size() == 1 && *assigned.front() == 1);
+    }
+
+    t_section(14, "移动后源覆盖式接口安全拒绝 (B10 收尾)");
+    {
+        ring_buffer<int, 4> src;
+        (void)src.try_push(1);
+        ring_buffer<int, 4> dst(std::move(src));
+        t_check("移动源 push_overwrite(const&) 返回 0", src.push_overwrite(2) == 0);
+        int v = 3;
+        t_check("移动源 push_overwrite(T&&) 返回 0", src.push_overwrite(std::move(v)) == 0);
+        t_check("移动源 emplace_overwrite nullptr", src.emplace_overwrite(4) == nullptr);
+        t_check("移动源未写入未计覆盖", src.size() == 0 && src.dropped_count() == 0);
+        t_check("移动目标完整", dst.size() == 1 && *dst.front() == 1);
+        ring_buffer<int, 4> assigned;
+        assigned = std::move(dst);
+        t_check("移动赋值源 push_overwrite 返回 0", dst.push_overwrite(5) == 0);
+        t_check("移动赋值源 emplace_overwrite nullptr", dst.emplace_overwrite(6) == nullptr);
+        t_check("移动赋值源状态干净", dst.size() == 0 && dst.dropped_count() == 0);
+        t_check("移动赋值目标完整", assigned.size() == 1 && *assigned.front() == 1);
+        t_check("正常对象覆盖语义不受影响", assigned.push_overwrite(7) == 0 && assigned.size() == 2);
+    }
+
     return t_end("ring_buffer ");
 }

@@ -4,9 +4,13 @@
 
 #include "archive_codec.hpp"
 #include "../safety.hpp"
+#include "../dense.hpp"
 #include "binary_io.hpp"
 #include "../operating_message.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <new>
 #include <string>
 #include <string_view>
 

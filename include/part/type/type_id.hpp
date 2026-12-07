@@ -204,7 +204,8 @@ public:
         return true;
     }
 
-    // 按名字注册自定义类型: 幂等 (同名返回既有 id, 语义须一致), 非法参数/表满返回 -1
+    // 按名字注册自定义类型: 幂等 (同名同语义返回既有 id),
+    // 非法参数/表满/同名异语义返回 -1
     // 冷路径; 与 get_type_id<T>() 共用 id 分配器, 两条轨道 id 天然互斥
     static int register_type_def(std::string_view name, const type_def& def) noexcept
     {
@@ -241,14 +242,16 @@ public:
         if (found)
         {
             result = existing;
-            // 语义一致性断言 (定位 def 条目; 绑定条目跳过)
+            // 语义一致性显式判定 (定位 def 条目; 绑定条目跳过): 不一致返回 -1
             for (uint32_t j = 0; j < reg_size; ++j)
             {
                 const def_entry& e = def_registry_[j];
                 if (!e.name_binding && e.key == key && e.length == n)
                 {
-                    assert(def_equal_(e.def, def)
-                        && "register_type_def: 同名重复注册语义不一致");
+                    if (!def_equal_(e.def, def)) [[unlikely]]
+                    {
+                        result = -1;  // 同名重复注册语义不一致
+                    }
                     break;
                 }
             }

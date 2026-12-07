@@ -571,7 +571,10 @@ struct task_builder
     }
 
     // 提交当前阶段：应用字段补丁并绑定任务体
-    task_id run(task_body body) noexcept
+    // const& 传参：消除 GCC -O2 -mavx2 为按值 task_body 临时对象生成的
+    // 32 字节对齐 vmovdqa 栈存储（16 对齐栈槽 → #GP → 0xC0000005）。
+    // run 只读取 body 与自身字段，不修改 *this，故标记 const。
+    task_id run(const task_body& body) const noexcept
     {
         if (graph_ == nullptr || !tail_.valid())
         {
@@ -594,7 +597,14 @@ struct task_builder
     }
 
     // 追加一个阶段：新建任务并用 after 建立偏序
+    // 公开入口保持按值（与模板 then(F&&) 的重载决议一致：非模板优先），
+    // 体量大的实现移入 const& 的 then_impl，避免按值临时对象在非内联函数中物化。
     task_builder& then(task_body body) noexcept
+    {
+        return then_impl(body);
+    }
+
+    task_builder& then_impl(const task_body& body) noexcept
     {
         if (graph_ == nullptr)
         {
@@ -738,12 +748,20 @@ inline task_builder operator|(task_builder builder, writes_tag tag) noexcept
     return builder;
 }
 
-template <typename F> task_id operator|(task_builder builder, run_tag<F> tag) noexcept
+// const& builder：消除按值 task_builder(112B) 临时对象在非内联 operator| 中的物化。
+// run_tag 提供 && 与 const& 两个重载，完整保留原有的移动/拷贝语义：
+//   右值 → 移动 fn_；左值 → 拷贝 fn_（与改前按值参数的净效果一致）。
+template <typename F> task_id operator|(const task_builder& builder, run_tag<F>&& tag) noexcept
 {
     return builder.run(detail::make_body(std::move(tag.fn_)));
 }
 
-inline task_id operator|(task_builder builder, body_run_tag tag) noexcept
+template <typename F> task_id operator|(const task_builder& builder, const run_tag<F>& tag) noexcept
+{
+    return builder.run(detail::make_body(tag.fn_));
+}
+
+inline task_id operator|(const task_builder& builder, const body_run_tag& tag) noexcept
 {
     return builder.run(tag.body_);
 }

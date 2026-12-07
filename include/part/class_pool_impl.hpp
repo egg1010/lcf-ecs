@@ -152,56 +152,22 @@ void class_pool<T>::bitmap_shift_left(uint64_t* bits, size_t start, size_t end, 
 		}
 	}
 	else {
-		if (shift_words > 0) {
-			// 向上迭代: 先写低地址 (destination), 读高地址 (source 未被覆盖)
-			for (size_t dw = first_dst_word; dw <= last_dst_word; ++dw) {
-				size_t dst_bit_offset = (dw == first_dst_word) ? first_dst_bit : 0;
-				size_t bits_in_dst_word = (dw == last_dst_word)
-					? ((new_end - 1) % BITS_PER_WORD + 1 - dst_bit_offset)
-					: (BITS_PER_WORD - dst_bit_offset);
-
-				size_t src_pos = dw * BITS_PER_WORD + dst_bit_offset + shift_words * BITS_PER_WORD;
-				size_t sw = src_pos / BITS_PER_WORD;
-				size_t sb = src_pos % BITS_PER_WORD;
-
-				uint64_t val = 0;
-				size_t bits_read = 0;
-				while (bits_read < bits_in_dst_word) {
-					size_t avail = BITS_PER_WORD - sb;
-					size_t to_read = std::min(avail, bits_in_dst_word - bits_read);
-					uint64_t chunk = bits[sw] >> sb;
-					if (to_read < BITS_PER_WORD) {
-						chunk &= (1ull << to_read) - 1;
-					}
-					val |= chunk << bits_read;
-					bits_read += to_read;
-					sb = 0;
-					++sw;
-				}
-
-				uint64_t mask = (bits_in_dst_word == BITS_PER_WORD)
-					? ~0ull
-					: ((1ull << bits_in_dst_word) - 1);
-				bits[dw] = (bits[dw] & ~(mask << dst_bit_offset)) | ((val & mask) << dst_bit_offset);
+		// 直接双字读取: dst 位 j 取 src 位 j+shift, 一次移足 shift
+		// 向上迭代且 sw>=dw, 写前读, 保证读到原始 src; 修复旧 carry 循环顶层字丢位
+		for (size_t dw = first_dst_word; dw <= last_dst_word; ++dw) {
+			const size_t dst_lo = (dw == first_dst_word) ? first_dst_bit : 0;
+			const size_t dst_hi = (dw == last_dst_word) ? last_dst_bit : (BITS_PER_WORD - 1);
+			const size_t need = dst_hi - dst_lo + 1;
+			const size_t src_pos = dw * BITS_PER_WORD + dst_lo + shift;
+			const size_t sw = src_pos / BITS_PER_WORD;
+			const size_t sb = src_pos % BITS_PER_WORD;
+			uint64_t val = bits[sw] >> sb;
+			if (BITS_PER_WORD - sb < need) {
+				val |= bits[sw + 1] << (BITS_PER_WORD - sb);
 			}
-		}
-
-		// bit 级移位: carry 从高字传向低字 (左移数据向低索引移动)
-		uint64_t carry = 0;
-		for (size_t w = last_dst_word + 1; w > first_dst_word; )
-		{
-			--w;
-			uint64_t word = bits[w];
-			uint64_t shifted = (word >> shift_bits) | carry;
-			carry = word << (BITS_PER_WORD - shift_bits);
-
-			if (w == first_dst_word && first_dst_bit != 0) {
-				uint64_t low_mask = (1ull << first_dst_bit) - 1;
-				bits[w] = (word & low_mask) | (shifted & ~low_mask);
-			}
-			else {
-				bits[w] = shifted;
-			}
+			const uint64_t mask = (need == BITS_PER_WORD) ? ~0ull : ((1ull << need) - 1);
+			val &= mask;
+			bits[dw] = (bits[dw] & ~(mask << dst_lo)) | (val << dst_lo);
 		}
 	}
 
@@ -1138,8 +1104,16 @@ typename class_pool<T>::iterator class_pool<T>::erase(const_iterator pos) noexce
 			std::memmove(std::assume_aligned<alignof(T)>(data_ptr_ + index),
 			             std::assume_aligned<alignof(T)>(data_ptr_ + index + 1),
 			             (index_ - index - 1) * sizeof(T));
-			bitmap_reset(sparse_bits_, index_ - 1);
-			bitmap_reset(live_bits_, index_ - 1);
+			if (dense) [[likely]] {
+				bitmap_reset(sparse_bits_, index_ - 1);
+				bitmap_reset(live_bits_, index_ - 1);
+			}
+			else {
+				// 稀疏: 位图随数据左移一位并清尾位, 与 emplace 右移对称
+				bitmap_shift_left(sparse_bits_, index, index_, 1);
+				bitmap_shift_left(live_bits_, index, index_, 1);
+				hole_count_ = static_cast<size_t>(-1);
+			}
 		}
 		else if (dense) [[likely]] {
 			std::move(data_ptr_ + index + 1, data_ptr_ + index_, data_ptr_ + index);
@@ -1268,34 +1242,42 @@ typename class_pool<T>::iterator class_pool<T>::erase(const_iterator first, cons
 			std::memmove(std::assume_aligned<alignof(T)>(data_ptr_ + start_index),
 			             std::assume_aligned<alignof(T)>(data_ptr_ + real_end),
 			             (index_ - real_end) * sizeof(T));
-			const size_t clear_start = index_ - gap;
-			const size_t clear_end = index_;
-			const size_t start_word = clear_start / BITS_PER_WORD;
-			const size_t end_word = clear_end / BITS_PER_WORD;
-			const size_t start_bit = clear_start % BITS_PER_WORD;
-			const size_t end_bit = clear_end % BITS_PER_WORD;
-
-			if (start_word == end_word) {
-				uint64_t mask = ~0ull << start_bit;
-				if (end_bit != 0) { mask &= (1ull << end_bit) - 1; }
-				sparse_bits_[start_word] &= ~mask;
-				live_bits_[start_word] &= ~mask;
+			if (!dense) [[unlikely]] {
+				// 稀疏: 位图随数据左移 gap 位并清尾, 与 emplace 右移对称
+				bitmap_shift_left(sparse_bits_, start_index, index_, gap);
+				bitmap_shift_left(live_bits_, start_index, index_, gap);
+				hole_count_ = static_cast<size_t>(-1);
 			}
 			else {
-				if (start_bit != 0) {
-					sparse_bits_[start_word] &= (1ull << start_bit) - 1;
-					live_bits_[start_word] &= (1ull << start_bit) - 1;
-				} else {
-					sparse_bits_[start_word] = 0;
-					live_bits_[start_word] = 0;
+				const size_t clear_start = index_ - gap;
+				const size_t clear_end = index_;
+				const size_t start_word = clear_start / BITS_PER_WORD;
+				const size_t end_word = clear_end / BITS_PER_WORD;
+				const size_t start_bit = clear_start % BITS_PER_WORD;
+				const size_t end_bit = clear_end % BITS_PER_WORD;
+
+				if (start_word == end_word) {
+					uint64_t mask = ~0ull << start_bit;
+					if (end_bit != 0) { mask &= (1ull << end_bit) - 1; }
+					sparse_bits_[start_word] &= ~mask;
+					live_bits_[start_word] &= ~mask;
 				}
-				for (size_t w = start_word + 1; w < end_word; ++w) {
-					sparse_bits_[w] = 0;
-					live_bits_[w] = 0;
-				}
-				if (end_bit != 0) {
-					sparse_bits_[end_word] &= ~((1ull << end_bit) - 1);
-					live_bits_[end_word] &= ~((1ull << end_bit) - 1);
+				else {
+					if (start_bit != 0) {
+						sparse_bits_[start_word] &= (1ull << start_bit) - 1;
+						live_bits_[start_word] &= (1ull << start_bit) - 1;
+					} else {
+						sparse_bits_[start_word] = 0;
+						live_bits_[start_word] = 0;
+					}
+					for (size_t w = start_word + 1; w < end_word; ++w) {
+						sparse_bits_[w] = 0;
+						live_bits_[w] = 0;
+					}
+					if (end_bit != 0) {
+						sparse_bits_[end_word] &= ~((1ull << end_bit) - 1);
+						live_bits_[end_word] &= ~((1ull << end_bit) - 1);
+					}
 				}
 			}
 		}
@@ -1733,6 +1715,9 @@ template <typename T>
 template <bool Move>
 void class_pool<T>::append_bulk_impl(const T* src, size_t count) noexcept {
 	if (count == 0) { return; }
+	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
+		LCF_TRAP();   // index_+count 溢出
+	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
@@ -1770,6 +1755,9 @@ template <typename T>
 template <typename F>
 void class_pool<T>::append_generated(size_t count, F&& generator) noexcept {
 	if (count == 0) { return; }
+	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
+		LCF_TRAP();   // index_+count 溢出
+	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
@@ -1789,6 +1777,9 @@ void class_pool<T>::append_indices_from(const EntityLike* entities, size_t count
 	static_assert(std::is_trivially_copyable_v<T>,
 		"append_indices_from requires trivially copyable T");
 	if (count == 0) { return; }
+	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
+		LCF_TRAP();   // index_+count 溢出
+	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
@@ -1805,6 +1796,9 @@ void class_pool<T>::append_indices_from(const EntityLike* entities, size_t count
 template <typename T>
 void class_pool<T>::fill_bulk(const T& value, size_t start, size_t count) noexcept {
 	if (count == 0) { return; }
+	if (count > static_cast<size_t>(-1) - start) [[unlikely]] {
+		LCF_TRAP();   // start+count 溢出
+	}
 	invalidate_count_cache();
 	size_t end = start + count;
 	if (end > maximum_quantity_) [[unlikely]] {

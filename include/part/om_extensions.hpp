@@ -143,7 +143,8 @@ static_assert(om_catalog_names_unique(), "duplicate error name in catalog");
 
 // === 作用域计时 (用户自持错误对象, 需 formatted 模式) ===
 
-struct om_scope_timer
+// 文本功能已移除, 以下两个作用域计时器为空操作, 保留仅为兼容
+struct [[deprecated("文本已移除, 此接口为空操作")]] om_scope_timer
 {
     operating_message& om_;
     const char* name_;
@@ -161,7 +162,7 @@ struct om_scope_timer
     om_scope_timer& operator=(const om_scope_timer&) = delete;
 };
 
-struct om_scope_cycles
+struct [[deprecated("文本已移除, 此接口为空操作")]] om_scope_cycles
 {
     operating_message& om_;
     const char* name_;
@@ -186,7 +187,8 @@ struct om_record
     msg_level level;
     uint32_t code;
     uint16_t msg_len;
-    char msg_buf[256];
+    // 文本功能已移除, text() 恒空; 缩小缓冲避免每实例约 268KB 的无效占用
+    char msg_buf[64];
 };
 
 using om_history = ring_buffer<om_record, 1024>;
@@ -198,8 +200,13 @@ inline void om_history_push(om_history& hist, const operating_message& om,
     rec->level = lv;
     rec->code = om.code();
     std::string_view sv = om.text();
-    rec->msg_len = static_cast<uint16_t>(sv.size() < 256 ? sv.size() : 256);
-    std::memcpy(rec->msg_buf, sv.data(), rec->msg_len);
+    rec->msg_len = static_cast<uint16_t>(
+        sv.size() < sizeof(rec->msg_buf) ? sv.size() : sizeof(rec->msg_buf));
+    // text() 恒空时 data() 为 nullptr, memcpy(nullptr, 0) 亦是 UB, 跳过
+    if (rec->msg_len != 0)
+    {
+        std::memcpy(rec->msg_buf, sv.data(), rec->msg_len);
+    }
 }
 
 template<typename Func>
@@ -273,7 +280,9 @@ public:
         publish_(lv);
     }
 
+    // 文本功能已移除, 格式化写入为空操作, 保留仅为兼容
     template<typename... Args>
+    [[deprecated("文本已移除, 请用 write")]]
     void write_fmt(msg_level lv, bool sw,
                    std::string_view fmt, Args&&... args) noexcept
     {

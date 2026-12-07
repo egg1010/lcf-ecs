@@ -5,6 +5,8 @@ window.DOCS_DATA_EN['dense'] = {
 
 No namespace. All interfaces are \`noexcept\`. A general-purpose container that replaces \`std::vector\` in dense scenarios; it is the standalone container form of \`class_pool\`'s dense mode.
 
+> Note: on allocation/growth failure, an OOM diagnostic (error code \`out_of_memory\`) is printed, the registered OOM hook is notified, and then the program terminates.
+
 ### Construction and assignment
 
 | Interface | Description |
@@ -310,6 +312,8 @@ window.DOCS_DATA_EN['class_pool'] = {
   content: `## 15. class_pool\\<T> — Core container
 
 A container supporting both dense and sparse storage modes, aimed at sparse scenarios (element management with holes). For dense scenarios use \`dense<T>\`.
+
+> Note: on allocation/growth failure, an OOM diagnostic (error code \`out_of_memory\`) is printed, the registered OOM hook is notified, and then the program terminates.
 
 **Two modes:**
 
@@ -809,12 +813,13 @@ Template parameters \`T\` (element type) and \`N\` (capacity, rounded up to a po
 
 | Interface | Description |
 |------|------|
-| \`ring_buffer()\` | Default constructor |
+| \`ring_buffer()\` | Default constructor; on allocation failure an OOM diagnostic (error code \`out_of_memory\`) is printed and the program terminates |
+| \`explicit ring_buffer(operating_message& error, std::source_location site = std::source_location::current())\` | Recoverable construction: with an OOM hook registered, allocation failure writes \`om_err_out_of_memory\` (error level) and keeps an empty buffer; without a hook registered, allocation failure terminates just like the default constructor |
 | \`ring_buffer(ring_buffer&&)\` / \`operator=(ring_buffer&&)\` | Move construction/assignment; the source object is empty after a move |
 | \`try_push(const T&)\` / \`try_push(T&&)\` | Enqueue, rejects when full (returns false, queue unchanged) |
 | \`try_emplace(args...)\` | Construct in place and enqueue, rejects when full (returns nullptr) |
 | \`push_overwrite(const T&)\` / \`push_overwrite(T&&)\` | Enqueue, overwrites the oldest when full; returns the number of items overwritten this time (0 or 1) |
-| \`emplace_overwrite(args...)\` | Construct in place and enqueue, overwrites the oldest when full; returns the new slot pointer (never null) |
+| \`emplace_overwrite(args...)\` | Construct in place and enqueue, overwrites the oldest when full; returns the new slot pointer, or nullptr for an empty buffer |
 | \`front()\` | Peeks at the queue head, returns nullptr when empty (\`const\` overload returns \`const T*\`) |
 | \`pop()\` | Pops and destroys the queue head, returns false when empty |
 | \`try_pop(T& out)\` | Pops the queue head and move-assigns it to \`out\`, returns false when empty |
@@ -827,6 +832,8 @@ Template parameters \`T\` (element type) and \`N\` (capacity, rounded up to a po
 | \`capacity()\` | Real capacity (static constexpr) |
 | \`dropped_count()\` | Cumulative number of items evicted by overwriting |
 | \`clear()\` | Clears and destroys all elements (buffer retained) |
+
+> Empty-buffer contract: after a failed recoverable construction (or for the source object after a move) the buffer is empty and the object remains safe to use — all writing interfaces (\`try_push\`/\`try_emplace\`/\`push_overwrite\`/\`emplace_overwrite\`) return their failure sentinels (false/0/nullptr) without writing, and reading interfaces return empty results.
 
 ### Usage
 
@@ -867,6 +874,11 @@ while (buf.front_run(run, len) > 0)
 ring_buffer<event, 1024> buf2(std::move(buf));
 // buf is now empty
 
+// recoverable construction (requires a registered OOM hook): on failure writes om and keeps an empty buffer
+operating_message om;
+ring_buffer<event, 1024> safe_buf(om);
+if (!om) { /* allocation failed, safe_buf is an empty buffer */ }
+
 // capacity and statistics
 size_t cap = ring_buffer<event, 1024>::capacity();  // 1024
 uint64_t dropped = buf2.dropped_count();
@@ -881,6 +893,7 @@ uint64_t dropped = buf2.dropped_count();
 | Modifying this queue inside the \`visit\` handler | The traversal state is corrupted | Separate viewing from modification: \`visit\` first, then modify |
 | Relying on the \`front()\` pointer being valid after \`pop\` | \`pop\` advances the read position, invalidating the pointer | Copy first or move out with \`try_pop\` |
 | Copy-constructing a \`ring_buffer\` | Not copyable | Use a move or refill |
+| Using the default constructor when allocation failure must be recoverable | The default constructor terminates the program on allocation failure | Construct with \`ring_buffer(om)\` and check om (register an OOM hook first) |
 
 ---
 `
@@ -950,6 +963,8 @@ window.DOCS_DATA_EN['multi_block_bitmask'] = {
   content: `## 29. multi_block_bitmask — Multi-block bitmask storage
 
 No namespace. A multi-block bitmask container, suitable for bloom filters, sparse sets, component tags, attribute bitmaps, and similar scenarios.
+
+> Note: on allocation/growth failure, an OOM diagnostic (error code \`out_of_memory\`) is printed, the registered OOM hook is notified, and then the program terminates.
 
 ### Interfaces
 

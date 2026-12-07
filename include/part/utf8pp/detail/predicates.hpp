@@ -123,7 +123,10 @@
         suffix.ensure_cp_info();
         if (suffix.cp_count_ > cp_count_) return false;
         if (suffix.byte_size_ > byte_size_) return false;
-        return std::memcmp(data_ + byte_size_ - suffix.byte_size_, suffix.data_, suffix.byte_size_) == 0;
+        // 空指针守卫: move 后空串 data_ 为 null, 指针算术/null memcmp 属 UB
+        const char* base = data_ ? data_ : "";
+        const char* sfx = suffix.data_ ? suffix.data_ : "";
+        return std::memcmp(base + byte_size_ - suffix.byte_size_, sfx, suffix.byte_size_) == 0;
     }
 
     [[nodiscard]] bool ends_with(const char* s) const noexcept
@@ -131,13 +134,16 @@
         if (!s) return false;
         size_t slen = std::strlen(s);
         if (slen > byte_size_) return false;
-        return std::memcmp(data_ + byte_size_ - slen, s, slen) == 0;
+        const char* base = data_ ? data_ : "";  // 空指针守卫 (move 后空串)
+        return std::memcmp(base + byte_size_ - slen, s, slen) == 0;
     }
 
     [[nodiscard]] bool ends_with(std::string_view sv) const noexcept
     {
         if (sv.size() > byte_size_) return false;
-        return std::memcmp(data_ + byte_size_ - sv.size(), sv.data(), sv.size()) == 0;
+        const char* base = data_ ? data_ : "";  // 空指针守卫 (move 后空串)
+        const char* sfx = sv.data() ? sv.data() : "";
+        return std::memcmp(base + byte_size_ - sv.size(), sfx, sv.size()) == 0;
     }
 
     // === 包含判断 ===

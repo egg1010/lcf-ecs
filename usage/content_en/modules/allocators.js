@@ -530,6 +530,8 @@ A layered allocator that automatically selects the fixed-block or variable-lengt
 > Note: copying is prohibited; \`create_array\` must be paired with \`dispose_array\` and \`soft_delete\`/\`hard_delete\`; destruction is equivalent to \`release_all()\`.
 >
 > \`resize\` convention: when \`ptr\` is nullptr it behaves like \`acquire(new_bytes)\`; when \`new_bytes\` is 0 it soft-deletes and returns nullptr; when in-place is not possible it allocates a new block, copies the data, and soft-deletes the old block. If an over-aligned allocation moves, the original alignment requirement is still preserved.
+>
+> OOM contract: allocation failures use the unified error code \`om_err_out_of_memory\`. \`acquire\`/\`acquire_sized\` return nullptr on failure and notify the registered OOM hook (notification only; the return value is unchanged); the \`acquire\`/\`acquire_sized\` overloads taking \`operating_message&\` additionally write that error code (error level) on failure. See the oom_handler section for details.
 
 ### Usage
 
@@ -667,20 +669,40 @@ window.DOCS_DATA_EN['oom_handler'] = {
 
 Namespace \`memory\`.
 
-When a memory allocation fails, \`handle_oom\` is called uniformly to output diagnostic information and then terminate the program.
+Unified policy: every memory allocation failure uses the single error code \`om_err_out_of_memory\` (the string "out_of_memory"). Sites fall into two classes depending on whether the caller has a failure channel:
+
+- **Fatal sites** (the caller assumes allocation must succeed, e.g. container growth, default construction): go through \`handle_oom\` — print a diagnostic → invoke the hook first if one is registered → terminate the program (\`std::abort\`). Registering a hook does not change the termination outcome.
+- **Recoverable sites** (the API itself returns a failure sentinel or takes \`operating_message&\`): go through \`handle_oom_recoverable\` — with a hook registered, notify the hook and return false, and the caller returns its failure sentinel accordingly (nullptr/0/false, writing \`om_err_out_of_memory\` when an \`operating_message&\` is available); without a hook registered, it falls through to the fatal \`handle_oom\`.
+
+The first diagnostic line contains \`[OOM]\` and the error code name \`out_of_memory\`, followed by the allocator name, the requested byte count, and the source location.
 
 ### Interfaces
 
 | Interface | Description |
 |------|------|
-| \`handle_oom(size_t requested_bytes, const char* allocator_name, std::source_location loc = std::source_location::current())\` | Outputs an OOM diagnostic and then terminates the program; \`allocator_name\` may be nullptr |
+| \`using oom_hook = void (*)(size_t requested_bytes, const char* allocator_name) noexcept;\` | OOM notification hook type |
+| \`set_oom_hook(oom_hook hook)\` | Register the hook; pass nullptr to unregister. The hook only notifies; it does not change the termination outcome of fatal sites |
+| \`handle_oom(size_t requested_bytes, const char* allocator_name, std::source_location loc = std::source_location::current())\` | Fatal funnel: print an OOM diagnostic → invoke the hook if registered → terminate the program; \`allocator_name\` may be nullptr |
+| \`handle_oom(size_t requested_bytes, const char* allocator_name, operating_message& error, std::source_location loc = std::source_location::current())\` | Same as above, and first writes \`om_err_out_of_memory\` (error level) into \`error\` |
+| \`handle_oom_recoverable(size_t requested_bytes, const char* allocator_name, std::source_location loc = std::source_location::current())\` | Recoverable funnel: hook registered → invoke the hook and return false; no hook registered → fall through to the fatal \`handle_oom\`. The return value is marked \`[[nodiscard]]\` |
 
-> Note: \`handle_oom\` is marked \`[[noreturn]]\`, it never returns after being called.
+> Note: both \`handle_oom\` overloads are marked \`[[noreturn]]\`; they never return after being called.
+>
+> The hook only notifies: the same failure may be notified once by the inner pool and once by the outer allocator, so hook implementations should be idempotent.
 
 ### Usage
 
 \`\`\`cpp
 using namespace memory;
+
+// Register an OOM notification hook (notification only; fatal sites still terminate)
+void on_oom(size_t requested_bytes, const char* allocator_name) noexcept
+{
+    std::fprintf(stderr, "oom: %s requested %zu bytes\\n",
+                 allocator_name ? allocator_name : "unknown", requested_bytes);
+}
+set_oom_hook(on_oom);
+// set_oom_hook(nullptr);  // unregister the hook
 
 void* custom_alloc(size_t n)
 {
@@ -703,6 +725,18 @@ void* checked_alloc(size_t n,
     }
     return p;
 }
+
+// Recoverable site: return nullptr and report the error code on failure
+// (requires a registered hook; otherwise it falls through to fatal termination)
+void* try_alloc(size_t n, operating_message& error)
+{
+    void* p = std::malloc(n);
+    if (!p && !handle_oom_recoverable(n, "try_alloc"))
+    {
+        error.write_failure(om_err_out_of_memory.code, msg_level::error);
+    }
+    return p;
+}
 \`\`\`
 
 ### What not to do
@@ -710,7 +744,9 @@ void* checked_alloc(size_t n,
 | Wrong practice | Problem | Correct practice |
 |---------|------|---------|
 | Expecting execution to continue after \`handle_oom\` returns | The program terminates after the call | Perform the necessary state cleanup before calling |
-| Calling \`handle_oom\` for recoverable allocation failures | It terminates the program directly | Check the nullptr return value of the allocation interface in recoverable cases |
+| Misusing \`handle_oom\` for recoverable allocation failures | It terminates the program | Use \`handle_oom_recoverable\` in recoverable scenarios, or check the nullptr return value of the allocation interface |
+| Registering a hook expecting it to prevent fatal-site termination | The hook only notifies; fatal sites still terminate | Do the necessary cleanup inside the hook; use interfaces with a failure channel when recoverability is needed |
+| A non-idempotent hook implementation | The same failure may be notified once by the inner pool and once by the outer allocator | Make the hook handle repeated notifications of the same failure idempotently |
 
 ---
 

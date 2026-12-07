@@ -146,5 +146,80 @@ int main()
         t_check("全部 30 事件最终被消费", consumed == 30);
     }
 
+    t_section(8, "handler 内 clear: 不下溢 (B9)");
+    {
+        signal_queue<ev, 2> q;
+        for (uint32_t i = 0; i < 10; ++i)
+        {
+            q.push(ev{0, i});
+        }
+        uint32_t consumed = 0;
+        q.flush([&](const ev& e) {
+            ++consumed;
+            if (e.idx == 4)
+            {
+                q.clear();
+            }
+        });
+        t_check("pending_count 不下溢", q.pending_count() <= 10);
+        t_check("clear 后无待处理", !q.has_pending() && q.pending_count() == 0);
+        q.push(ev{1, 100});
+        t_check("clear 后新事件可入队", q.pending_count() == 1);
+        uint32_t got = 0;
+        q.flush([&](const ev& e) { got = e.idx; });
+        t_check("新事件不丢", got == 100 && q.pending_count() == 0);
+    }
+
+    t_section(9, "handler 内 clear 后立即 push 零丢失 (B9)");
+    {
+        signal_queue<ev, 1> q;
+        for (uint32_t i = 0; i < 6; ++i)
+        {
+            q.push(ev{0, i});
+        }
+        uint32_t consumed = 0;
+        uint64_t sum = 0;
+        q.flush([&](const ev& e) {
+            ++consumed;
+            sum += e.idx;
+            if (e.idx == 3)
+            {
+                q.clear();
+                q.push(ev{1, 100});
+                q.push(ev{1, 101});
+            }
+        });
+        while (q.has_pending())
+        {
+            q.flush([&](const ev& e) {
+                ++consumed;
+                sum += e.idx;
+            });
+        }
+        t_check("clear 后 push 零丢失", consumed == 6 && sum == 207);
+        t_check("pending_count 正常", q.pending_count() == 0);
+    }
+
+    t_section(10, "clear 不解除重入守卫 (B9)");
+    {
+        signal_queue<ev, 2> q;
+        q.push(ev{0, 1});
+        uint32_t outer = 0;
+        uint32_t inner = 0;
+        bool done = false;
+        q.flush([&](const ev&) {
+            ++outer;
+            if (!done)
+            {
+                done = true;
+                q.clear();
+                q.push(ev{0, 9});
+                q.flush([&](const ev&) { ++inner; });
+            }
+        });
+        t_check("clear 后重入 flush 仍被拦截", inner == 0 && outer >= 1);
+        t_check("事件由外层排空", q.pending_count() == 0);
+    }
+
     return t_end("signal_queue ");
 }

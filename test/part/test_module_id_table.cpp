@@ -3,6 +3,11 @@
 #include "include/part/id_table.hpp"
 
 #include <cstdint>
+#include <climits>
+#include <cstring>
+#if defined(_WIN32)
+#include <process.h>
+#endif
 
 namespace
 {
@@ -13,8 +18,22 @@ struct entry
 };
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    // 子进程模式: 触发 at 越界 LCF_TRAP, 预期非零退出
+    if (argc > 1 && std::strcmp(argv[1], "trap-at") == 0)
+    {
+        id_table<entry> table;
+        (void)table.ensure(1, entry{1, 1});
+        const entry& e = table.at(999);
+        std::printf("%d\n", e.value);
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     t_begin("test_module_id_table — 模块功能测试: id_table");
 
     t_section(1, "插入与查找");
@@ -73,6 +92,37 @@ int main()
         t_check("清空后为空", table.empty());
         t_check("清空后查找为空", table.find(7) == nullptr);
         t_check("清空后可重新插入", table.ensure(7, entry{7, 71}));
+    }
+
+    t_section(6, "set_max_id 上限拒绝 (B6)");
+    {
+        id_table<entry> table;
+        table.set_max_id(100);
+        t_check("max_id 可读", table.max_id() == 100);
+        t_check("id==上限 拒绝", !table.ensure(100, entry{100, 1}));
+        t_check("巨大 id 拒绝", !table.ensure(50000000, entry{1, 1}));
+        t_check("拒绝不增长索引", table.index_of(99) == -1 && table.size() == 0);
+        t_check("上限内 id 可插", table.ensure(99, entry{99, 99}));
+        t_check("小 id 仍可插", table.ensure(0, entry{0, 0}));
+        id_table<entry> big;
+        t_check("默认上限 INT_MAX", big.max_id() == static_cast<size_t>(INT_MAX));
+        t_check("INT_MAX id 拒绝", !big.ensure(INT_MAX, entry{1, 1}));
+        t_check("拒绝后表为空", big.empty());
+    }
+
+    t_section(7, "at 越界终止 (子进程复现, B6)");
+    {
+#if defined(_WIN32)
+        char self[MAX_PATH] = {0};
+        (void)GetModuleFileNameA(nullptr, self, MAX_PATH);
+        const std::intptr_t rc = _spawnl(_P_WAIT, self, self, "trap-at", nullptr);
+        t_check("at 越界子进程非零退出", rc != 0);
+#else
+        t_check("非 Windows 跳过子进程复现", true);
+#endif
+        id_table<entry> table;
+        (void)table.ensure(1, entry{1, 10});
+        t_check("界内 at 正常", table.at(0).value == 10);
     }
 
     return t_end("test_module_id_table");

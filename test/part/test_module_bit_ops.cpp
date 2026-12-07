@@ -48,5 +48,19 @@ int main()
         t_check("随机数非零", rng.next() != 0);
     }
 
+    t_section(5, "取整溢出回绕保护");
+    {
+        const std::size_t maxv = SIZE_MAX;
+        t_check("align_up 溢出返回 0", align_up(maxv, 8) == 0);
+        t_check("align_up 临界溢出返回 0", align_up(maxv - 1, 8) == 0);
+        t_check("align_up 已对齐不溢出", align_up(maxv - 7, 8) == maxv - 7);
+
+        const std::size_t top_pow = (maxv >> 1) + 1; // 2^63
+        t_check("round_up 最大幂自身", round_up_power_of_two(top_pow) == top_pow);
+        t_check("round_up 超过最大幂返回 0", round_up_power_of_two(top_pow + 1) == 0);
+        t_check("round_up SIZE_MAX 返回 0", round_up_power_of_two(maxv) == 0);
+        t_check("round_up 正常仍正确", round_up_power_of_two(1000) == 1024);
+    }
+
     return t_end("test_module_bit_ops");
 }

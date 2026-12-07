@@ -20,6 +20,7 @@
 
 #include "force_inline.hpp"
 #include "container_views.hpp"
+#include "memory/oom_handler.hpp"
 
 // 跨平台预取/属性宏: 集中定义于 force_inline.hpp (PREFETCH_R/PREFETCH_NTA/LCF_NOINLINE/LCF_FORCE_INLINE 等)
 
@@ -88,7 +89,8 @@ private:
 		uint64_t* ptr = static_cast<uint64_t*>(
 			::operator new(bytes, std::align_val_t{bitmap_align}, std::nothrow));
 		if (ptr == nullptr) [[unlikely]] {
-			std::abort();
+			// 统一 OOM 漏斗: 调用方假定分配必成功（无失败通道）, 保持致命
+			memory::handle_oom(bytes, "class_pool::allocate_bitmap");
 		}
 		std::memset(std::assume_aligned<bitmap_align>(ptr), 0, bytes);
 		return ptr;
@@ -169,11 +171,15 @@ private:
 	static constexpr size_t cache_line = 64;
 	[[nodiscard]] static T* allocate_data(size_t count) noexcept {
 		if (count == 0) { return nullptr; }
+		if (count > static_cast<size_t>(-1) / sizeof(T)) [[unlikely]] {
+			LCF_TRAP();   // count*sizeof(T) 字节溢出
+		}
 		constexpr size_t align = alignof(T) > cache_line ? alignof(T) : cache_line;
 		T* ptr = static_cast<T*>(
 			::operator new(count * sizeof(T), std::align_val_t{align}, std::nothrow));
 		if (ptr == nullptr) [[unlikely]] {
-			std::abort();
+			// 统一 OOM 漏斗: 调用方假定分配必成功（无失败通道）, 保持致命
+			memory::handle_oom(count * sizeof(T), "class_pool::allocate_data");
 		}
 		return std::assume_aligned<align>(ptr);
 	}
@@ -468,14 +474,16 @@ public:
 		return bitmap_test(sparse_bits_, index) ? data_ptr_ + index : nullptr;
 	}
 
-	// 越界保护访问: index 越界时改访问 error_index, error_index 也越界时回落到 0
+	// 越界保护访问: index 越界或为洞时改访问 error_index, 再回落到已构造的 0 号槽; 皆不可用则终止
 	[[nodiscard]] constexpr T& get(size_t index, size_t error_index) noexcept
 	{
 		if (index_ == 0) [[unlikely]] {
 			LCF_TRAP();   // 空容器无合法元素
 		}
-		const size_t i = index < index_ ? index : (error_index < index_ ? error_index : 0);
-		return data_ptr_[i];
+		if (index < index_ && is_constructed_at(index)) { return data_ptr_[index]; }
+		if (error_index < index_ && is_constructed_at(error_index)) { return data_ptr_[error_index]; }
+		if (is_constructed_at(0)) { return data_ptr_[0]; }
+		LCF_TRAP();   // 候选槽皆为洞, 终止而非返回已析构槽
 	}
 
 	[[nodiscard]] constexpr const T& get(size_t index, size_t error_index) const noexcept
@@ -483,8 +491,10 @@ public:
 		if (index_ == 0) [[unlikely]] {
 			LCF_TRAP();
 		}
-		const size_t i = index < index_ ? index : (error_index < index_ ? error_index : 0);
-		return data_ptr_[i];
+		if (index < index_ && is_constructed_at(index)) { return data_ptr_[index]; }
+		if (error_index < index_ && is_constructed_at(error_index)) { return data_ptr_[error_index]; }
+		if (is_constructed_at(0)) { return data_ptr_[0]; }
+		LCF_TRAP();
 	}
 
 	[[nodiscard]] constexpr size_type capacity() const noexcept { return maximum_quantity_; }
@@ -511,18 +521,22 @@ public:
 	void reduce_capacity(size_t new_capacity, class_pool<T>& dst) noexcept;
 
 	[[nodiscard]] constexpr T& front() noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 空容器无合法元素
 		return data_ptr_[0];
 	}
 
 	[[nodiscard]] constexpr const T& front() const noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
 		return data_ptr_[0];
 	}
 
 	[[nodiscard]] constexpr T& back() noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 防 index_-1 下溢越界
 		return data_ptr_[index_ - 1];
 	}
 
 	[[nodiscard]] constexpr const T& back() const noexcept {
+		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
 		return data_ptr_[index_ - 1];
 	}
 	

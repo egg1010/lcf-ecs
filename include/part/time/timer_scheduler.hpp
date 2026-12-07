@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstddef>
+#include <utility>
 #include "../dense.hpp"
 #include "../type/t_fun.hpp"
 #include "timer.hpp"
@@ -71,6 +72,10 @@ public:
     // task 可传 void(*)() 函数指针, CTAD 自动推导为 t_fun<void()>
     timer_id schedule_after(double delay_ns, t_fun<void()> task) noexcept
     {
+        if (task.empty())
+        {
+            return invalid_id;
+        }
         double now = timer::now_nanoseconds();
         timers_.increase_capacity(timers_.size() + 1);
         timers_.emplace_back(timer_entry(now + delay_ns, 0.0, task, true, next_generation_++));
@@ -81,6 +86,10 @@ public:
     // task 可传 void(*)() 函数指针, CTAD 自动推导为 t_fun<void()>
     timer_id schedule_every(double period_ns, t_fun<void()> task) noexcept
     {
+        if (task.empty())
+        {
+            return invalid_id;
+        }
         double now = timer::now_nanoseconds();
         timers_.increase_capacity(timers_.size() + 1);
         timers_.emplace_back(timer_entry(now + period_ns, period_ns, task, true,

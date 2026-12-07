@@ -4,9 +4,14 @@
 
 #include "archive_codec.hpp"
 #include "../safety.hpp"
+#include "../dense.hpp"
 #include "json_io.hpp"
 #include "../operating_message.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -115,17 +120,37 @@ public:
         return v;
     }
 
-    // 字符串值 = base64 字节; 非字符串值 = 原始 JSON 片段
+    // 字符串值 = base64 字节 (严格解码 + 长度校验); 非字符串值仅 len=0 时返回原始片段
     [[nodiscard]] std::string_view read_bytes_view(size_t len) noexcept override {
-        (void)len;
         std::string_view raw = r_.read_raw_value();
         if (raw.empty() || raw.front() != '"')
         {
+            if (len != 0)
+            {
+                r_.report_error("bytes 字段期望 base64 字符串");
+                return {};
+            }
             return raw;
         }
         json_reader sub(raw);
         std::string b64 = sub.read_string();
-        tmp_pool_.emplace_back(std::make_unique<std::string>(detail::base64_decode(b64)));
+        if (sub.has_error())
+        {
+            r_.report_error("bytes 字段字符串解析失败");
+            return {};
+        }
+        std::string decoded;
+        if (!detail::base64_decode_strict(b64, decoded))
+        {
+            r_.report_error("bytes 字段 base64 非法");
+            return {};
+        }
+        if (len != 0 && decoded.size() != len)
+        {
+            // 长度不符返回空视图, 由调用方按 strict/best_effort 策略处置 (不置解析错误)
+            return {};
+        }
+        tmp_pool_.emplace_back(std::make_unique<std::string>(std::move(decoded)));
         return std::string_view(*tmp_pool_.back());
     }
 

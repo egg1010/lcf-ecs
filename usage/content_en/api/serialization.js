@@ -58,6 +58,8 @@ A full archive binds \`ecs::manager\` at construction time and then uses \`save_
 | trivially copyable and not reflected | Raw bytes (base64 string in JSON format) | None |
 | Other | Empty payload (skipped on load) | — |
 
+Byte payload loading (base64 strings in JSON format): base64 is decoded strictly — invalid characters set an error instead of being silently skipped; when the decoded byte count does not match the expected size, an empty view is returned and handled by the load policy (\`strict\` / \`best_effort\`, see 12.24) without setting a parse error; when the expected size is greater than 0 and the value is not a string, the read is rejected.
+
 ### 12.2 manager interface
 
 Namespace \`serialize\`. The unified serialization entry; failable interfaces return \`operating_message\` (an empty object means success). At construction an \`ecs::manager\` may optionally be injected to enable full archives.
@@ -81,7 +83,7 @@ Namespace \`serialize\`. The unified serialization entry; failable interfaces re
 | \`last_stats()\` | Statistics of the last archive, returns nullptr when no world is bound |
 | \`world()\` / \`objects()\` | Accessors for the underlying \`full_archive\` / \`object_archive\` |
 
-\`fmt\` is \`archive_format::json\` (default) / \`binary\` / \`protobuf\` / \`flatbuffer\`; loading detects the format automatically.
+\`fmt\` is \`archive_format::json\` (default) / \`binary\` / \`protobuf\` / \`flatbuffer\`; loading detects the format automatically. Object and array loading performs a structural validation (\`codec->validate\`) after format detection and before decoding; structurally corrupted payloads are rejected as a whole with error code \`om_err_decode_failed\`.
 
 ### 12.3 Usage example
 
@@ -188,7 +190,7 @@ Each encoder implements the following interfaces, independent of format.
 | \`magic[4]\` | Format identifier (override \`matches\` for custom detection) |
 | \`create_writer()\` / \`create_reader(data)\` | Create a writer / reader |
 | \`destroy_writer(w)\` / \`destroy_reader(r)\` | Destroy |
-| \`matches(data)\` / \`validate(data)\` | Format detection / structural validation |
+| \`matches(data)\` / \`validate(data)\` | Format detection / structural validation; the default validation failure code is \`om_err_decode_failed\` |
 
 ### 12.6 Encoder registry
 
@@ -196,7 +198,7 @@ Each encoder implements the following interfaces, independent of format.
 | Interface | Description |
 |------|------|
 | \`codec_registry::instance()\` | Singleton |
-| \`register_codec(c)\` | Register a custom encoder |
+| \`register_codec(c)\` | Register a custom encoder; rejects nullptr, and re-registering the same pointer is idempotent (\`count()\` unchanged) |
 | \`detect(data)\` | Detect format via each encoder's \`matches\` |
 | \`get(idx)\` / \`count()\` | Get encoder by index / count |
 | \`get_codec(fmt_idx)\` | Get encoder by \`codec_index\` |
@@ -214,6 +216,8 @@ Each encoder implements the following interfaces, independent of format.
 | \`flatbuffer_codec\` | file_identifier \`LCFB\` | Field number = write order |
 
 JSON / binary read and write by field name; Protobuf / FlatBuffers do not rely on key names — they assign field numbers by write order and advance in the same order when reading, so any key names (including non-ECS data) round-trip correctly. For long-term archives, do not reorder or delete existing fields; new fields should be appended at the end.
+
+FlatBuffers have a nesting depth limit of 64 (exceeding it sets an error); \`skip_value\` skips the current value (including nested objects / arrays); the encoded vector element width is the maximum scalar width among the elements, so mixed-width scalar vectors are not truncated.
 
 ### 12.8 json_writer interface
 
@@ -249,16 +253,23 @@ Global namespace.
 
 ### 12.10 Tolerance for deviations in hand-written JSON
 
-\`json_reader\` accepts common non-standard forms:
+\`json_reader\` accepts common non-standard forms, but structural errors are always rejected:
 
 | Deviation | Example | Supported |
 |------|------|------|
 | Extra whitespace | \`{ "a" : 1 }\` | ✓ |
-| Trailing commas | \`{"a":1,}\` / \`[1,2,]\` | ✓ |
 | Single-quoted strings | \`{'a':'x'}\` | ✓ |
 | Block comments | \`{"a":1/* c */}\` | ✓ |
 | Line comments | \`{"a":1}\` followed by \`// c\` | ✓ |
 | Leading \`+\` on numbers | \`{"a":+1}\` | ✓ |
+| Trailing decimal point on numbers | \`{"a":1.}\` | ✓ |
+| Trailing commas | \`{"a":1,}\` / \`[1,2,]\` | ✗ |
+| Missing commas between values | \`{"a":1 "b":2}\` / \`[1 2]\` | ✗ |
+| Unclosed objects / arrays | \`{"a":1\` / \`[1,2\` | ✗ |
+| Partially parsed numbers | \`1e\` / \`1e+\` / \`1.2.3\` | ✗ |
+| Other characters following a keyword | \`trueX\` / \`nullary\` | ✗ |
+
+Numbers must be consumed completely — a partial parse sets an error; object / array values must be separated by commas; \`true\` / \`false\` / \`null\` must be followed by a delimiter (\`,\` \`]\` \`}\` space \`\\t\` \`\\r\` \`\\n\`) or the end of the string. The existing tolerances — comments, single quotes, leading \`+\`, \`1.\` — are unchanged.
 
 ### 12.11 Reflection field layer (field_codec)
 
@@ -348,6 +359,8 @@ After binding \`ecs::manager\`, save / load through the manager; advanced config
 | \`set_world_metadata(key, value)\` | Write metadata |
 | \`world_schema_proto()\` / \`world_schema_fbs()\` | Generate \`.proto\` / \`.fbs\` from the registry |
 | \`world()\` | Advanced configuration: \`set_archive_version\` / \`set_engine_version\` / \`set_filter\` / \`set_load_mode\` / \`set_load_policy\` / \`set_progress_callback\` / \`component_schema()\` / \`limits()\` / \`last_stats()\` |
+
+Full-archive loading likewise performs a structural validation (\`codec->validate\`) after format detection and before decoding; structurally corrupted payloads are rejected as a whole before decoding, with error code \`om_err_decode_failed\`.
 
 ### 12.16 Usage example
 

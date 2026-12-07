@@ -252,6 +252,8 @@
             cur_byte += len;
         }
 
+        // 追加块实际字节数 (byte_size_ 在函数尾才更新)
+        size_t added_bytes = cur_byte - byte_size_;
         if (was_state_2)
         {
             // 已构建 cp_offsets_, 增量维护
@@ -269,12 +271,15 @@
                 cp_offsets_[cp_count_++] = static_cast<uint32_t>(write_byte);
                 write_byte += len;
             }
+            // 维护均匀宽度: 否则陈旧 uniform 使 get()/substr() 越界读
+            update_uniform_append(cp_count, added_bytes);
         }
         else
         {
             cp_count_ += static_cast<uint32_t>(cp_count);
             if (cp_info_state_ == 1 && !all_ascii) cp_info_state_ = 3;
             else if (cp_info_state_ == 0) cp_info_state_ = all_ascii ? 1 : 3;
+            update_uniform_append(cp_count, added_bytes);
         }
 
         byte_size_ = static_cast<uint32_t>(cur_byte);
@@ -520,7 +525,7 @@
         if (sub_byte_len > SSO_CAPACITY)
         {
             result.data_ = static_cast<char*>(utf8pp_alloc(sub_byte_len + 1));
-            if (!result.data_) std::abort();
+            if (!result.data_) memory::handle_oom(sub_byte_len + 1, "utf8pp::substr");
             result.byte_capacity_ = static_cast<uint32_t>(sub_byte_len);
         }
         else
@@ -632,6 +637,8 @@
     }
 
     // === copy 拷贝到外部缓冲区 (返回拷贝字节数) ===
+    // 注意: n 按码点钳制, 但每码点最多 4 字节 —— 调用方必须保证 buf 至少能
+    // 容纳 4*n 字节; 按 std::string::copy 习惯只开 n 字节缓冲对非 ASCII 会溢出。
     size_t copy(char* buf, size_t n, size_t pos = 0) const
     {
         ensure_cp_info();
@@ -639,7 +646,11 @@
         size_t avail = cp_count_ - pos;
         if (n > avail) n = avail;
         size_t start_byte = cp_byte_offset(pos);
+        if (start_byte >= byte_size_) return 0;  // 防御: 偏移异常时不读取
         size_t end_byte = (pos + n < cp_count_) ? cp_byte_offset(pos + n) : byte_size_;
+        // 钳制 memcpy 字节数不超过实际 byte_size_, 源侧绝不越界读
+        if (end_byte > byte_size_) end_byte = byte_size_;
+        if (end_byte <= start_byte) return 0;
         size_t byte_n = end_byte - start_byte;
         std::memcpy(buf, data_ + start_byte, byte_n);
         return byte_n;

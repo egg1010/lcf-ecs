@@ -99,7 +99,7 @@
         {
             size_t cap = byte_size_ > 0 ? byte_size_ : 1;
             char* new_data = static_cast<char*>(utf8pp_alloc(cap + 1));
-            if (!new_data) std::abort();
+            if (!new_data) memory::handle_oom(cap + 1, "utf8pp::shrink_to_fit");
             if (byte_size_ > 0) std::memcpy(new_data, data_, byte_size_);
             new_data[byte_size_] = '\0';
             utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
@@ -111,7 +111,7 @@
         {
             size_t cap = cp_count_ > 0 ? cp_count_ : 1;
             uint32_t* new_cp = static_cast<uint32_t*>(utf8pp_alloc(cap * sizeof(uint32_t)));
-            if (!new_cp) std::abort();
+            if (!new_cp) memory::handle_oom(cap * sizeof(uint32_t), "utf8pp::shrink_to_fit_cp");
             if (cp_count_ > 0) std::memcpy(new_cp, cp_offsets_, cp_count_ * sizeof(uint32_t));
             utf8pp_free(cp_offsets_, static_cast<size_t>(cp_offsets_capacity_) * sizeof(uint32_t));
             cp_offsets_ = new_cp;
@@ -121,7 +121,9 @@
 
     // === 码点访问 ===
     // 越界返回 U+FFFD
-    [[nodiscard]] LCF_FORCE_INLINE char32_t get(size_t cp_idx) const noexcept
+    // 注: 不能标 LCF_FORCE_INLINE —— 函数尾递归调用自身, always_inline 递归
+    // 在 -O1 下触发 "max-inline-insns-single limit reached" 编译错误
+    [[nodiscard]] inline char32_t get(size_t cp_idx) const noexcept
     {
         if (cp_cache_) [[likely]]
         {
@@ -143,7 +145,8 @@
     }
 
     // 无边界检查 (越界 UB, 与 std::string::operator[] 语义一致)
-    [[nodiscard]] LCF_FORCE_INLINE char32_t operator[](size_t cp_idx) const noexcept
+    // 注: 同 get(), 尾递归不可标 LCF_FORCE_INLINE
+    [[nodiscard]] inline char32_t operator[](size_t cp_idx) const noexcept
     {
         if (cp_cache_) [[likely]] return cp_cache_[cp_idx];
         if (cp_info_state_ != 0) [[likely]]
@@ -181,6 +184,8 @@
     // 重建并设置新的字节大小
     void rebuild(size_t new_byte_size) noexcept
     {
+        // 容量守卫: 超出容量写终止符会越界 (与 at_byte 的 fail-fast 策略一致)
+        if (new_byte_size > byte_capacity_) std::abort();
         byte_size_ = new_byte_size;
         if (data_) data_[byte_size_] = '\0';
         invalidate_cp_info();

@@ -52,11 +52,17 @@ public:
         budget -= buffer_.drain_with_budget(budget, [&](Event& ev) noexcept { handler(ev); });
         while (budget > 0 && overflow_read_ < overflow_.size())
         {
+            const size_t epoch = clear_epoch_;
             handler(overflow_[overflow_read_]);
-            ++overflow_read_;
+            // handler 内 clear() 已把读偏移归零: 未发生 clear 才前进, 避免跳过新事件
+            if (clear_epoch_ == epoch)
+            {
+                ++overflow_read_;
+            }
             --budget;
         }
-        if (overflow_read_ == overflow_.size()) [[unlikely]]
+        // >= 兜底: 读偏移越过 size 时整体复位, 防 pending_count 下溢
+        if (overflow_read_ >= overflow_.size()) [[unlikely]]
         {
             overflow_.clear();
             overflow_read_ = 0;
@@ -69,13 +75,15 @@ public:
         buffer_.clear();
         overflow_.clear();
         overflow_read_ = 0;
-        flushing_ = false;
+        ++clear_epoch_;
+        // 不复位 flushing_: flush 内 clear 不得解除重入守卫
     }
 
 private:
     ring_buffer<Event, Capacity> buffer_;
     dense<Event> overflow_;
     size_t overflow_read_{0};
+    size_t clear_epoch_{0};
     bool enabled_{true};
     bool flushing_{false};
 };

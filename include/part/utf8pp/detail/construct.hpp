@@ -129,7 +129,7 @@
         else
         {
             data_ = static_cast<char*>(utf8pp_alloc(other.byte_capacity_ + 1));
-            if (!data_) std::abort();
+            if (!data_) memory::handle_oom(static_cast<size_t>(other.byte_capacity_) + 1, "utf8pp::copy_ctor");
             byte_capacity_ = other.byte_capacity_;
         }
         if (byte_size_ > 0)
@@ -143,7 +143,7 @@
         {
             cp_offsets_capacity_ = other.cp_offsets_capacity_;
             cp_offsets_ = static_cast<uint32_t*>(utf8pp_alloc(cp_offsets_capacity_ * sizeof(uint32_t)));
-            if (!cp_offsets_) std::abort();
+            if (!cp_offsets_) memory::handle_oom(cp_offsets_capacity_ * sizeof(uint32_t), "utf8pp::copy_ctor_cp_offsets");
             std::memcpy(cp_offsets_, other.cp_offsets_, cp_count_ * sizeof(uint32_t));
         }
     }

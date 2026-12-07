@@ -60,6 +60,8 @@ private:
     size_t hard_delete_count_{ 0 };
 
     static constexpr size_t DEFAULT_BLOCKS_PER_CHUNK = 256;
+    // 记账表预分配容量: noexcept 路径禁止扩容分配
+    static constexpr size_t CHUNK_TABLE_CAPACITY = 1024;
 
     // 块地址 = chunk 基址 + j*block_size_; 基址对齐到此值时所有块均满足该对齐
     [[nodiscard]] static constexpr size_t block_alignment(size_t block_size) noexcept
@@ -180,6 +182,10 @@ private:
         {
             return;
         }
+        if (chunks_.size() >= chunks_.capacity()) [[unlikely]]
+        {
+            return;
+        }
         const size_t chunk_size = block_size_ * blocks_per_chunk_;
         const size_t chunk_align = block_alignment(block_size_);
         const size_t control_bytes = sizeof(chunk_control) + bitmap_bytes_;
@@ -260,6 +266,7 @@ private:
 public:
     explicit slab_allocator(size_t block_size, size_t alignment = base_alignment,
                             size_t blocks_per_chunk = DEFAULT_BLOCKS_PER_CHUNK) noexcept
+        : chunks_(CHUNK_TABLE_CAPACITY)
     {
         if (alignment < base_alignment)
         {
@@ -564,6 +571,7 @@ public:
 
     // === 池专属查询 ===
     [[nodiscard]] constexpr size_t block_size() const noexcept { return block_size_; }
+    [[nodiscard]] constexpr size_t alignment() const noexcept { return alignment_; }
     [[nodiscard]] constexpr size_t total_blocks() const noexcept { return total_blocks_; }
     [[nodiscard]] constexpr size_t free_blocks() const noexcept { return free_blocks_; }
 };

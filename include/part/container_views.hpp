@@ -199,8 +199,16 @@ template <viewable_container C, typename F>
 LCF_FLATTEN inline void strided_for_each(C& c, size_t start, size_t step, F&& f) noexcept
 {
 	using V = typename C::value_type;
+	if (step == 0) [[unlikely]]
+	{
+		return;   // 步长 0 视为 no-op, 防除零
+	}
 	if (container_is_dense(c)) [[likely]]
 	{
+		if (start >= c.size()) [[unlikely]]
+		{
+			return;   // 防 data()+start 越 one-past 指针形成
+		}
 		V* LCF_RESTRICT p = c.data() + start;
 		const size_t avail = c.size() > start ? c.size() - start : 0;
 		const size_t cnt = (avail + step - 1) / step;
@@ -214,7 +222,7 @@ LCF_FLATTEN inline void strided_for_each(C& c, size_t start, size_t step, F&& f)
 				}
 			}
 			f(*p);
-			p += step;
+			if (i + 1 < cnt) [[likely]] { p += step; }   // 钳制末次步进, 防越 one-past 指针形成
 		}
 	}
 	else
@@ -236,8 +244,16 @@ template <viewable_container C, typename F>
 LCF_FLATTEN inline void strided_for_each(const C& c, size_t start, size_t step, F&& f) noexcept
 {
 	using V = typename C::value_type;
+	if (step == 0) [[unlikely]]
+	{
+		return;   // 步长 0 视为 no-op, 防除零
+	}
 	if (container_is_dense(c)) [[likely]]
 	{
+		if (start >= c.size()) [[unlikely]]
+		{
+			return;   // 防 data()+start 越 one-past 指针形成
+		}
 		const V* LCF_RESTRICT p = c.data() + start;
 		const size_t avail = c.size() > start ? c.size() - start : 0;
 		const size_t cnt = (avail + step - 1) / step;
@@ -251,7 +267,7 @@ LCF_FLATTEN inline void strided_for_each(const C& c, size_t start, size_t step, 
 				}
 			}
 			f(*p);
-			p += step;
+			if (i + 1 < cnt) [[likely]] { p += step; }   // 钳制末次步进, 防越 one-past 指针形成
 		}
 	}
 	else
@@ -1242,10 +1258,12 @@ struct container_strided_span
 	using element_pointer = decltype(std::declval<C&>().data());
 	using element_reference = std::remove_pointer_t<element_pointer>&;
 
+	// 索引式迭代器: end 用索引哨兵, 不形成越 one-past 的步进指针
 	class iterator
 	{
-		element_pointer ptr_{nullptr};
+		element_pointer base_{nullptr};   // 首元素指针, 恒定
 		size_t step_{0};
+		size_t idx_{0};
 	public:
 		using iterator_category = std::forward_iterator_tag;
 		using value_type = typename bare_type::value_type;
@@ -1254,32 +1272,34 @@ struct container_strided_span
 		using reference = element_reference;
 
 		constexpr iterator() noexcept = default;
-		constexpr iterator(element_pointer p, size_t step) noexcept : ptr_(p), step_(step) {}
+		constexpr iterator(element_pointer p, size_t step) noexcept : base_(p), step_(step) {}
+		constexpr iterator(element_pointer base, size_t step, size_t idx) noexcept
+			: base_(base), step_(step), idx_(idx) {}
 
-		[[nodiscard]] constexpr reference operator*() const noexcept { return *ptr_; }
-		[[nodiscard]] constexpr pointer operator->() const noexcept { return ptr_; }
+		[[nodiscard]] constexpr reference operator*() const noexcept { return base_[idx_ * step_]; }
+		[[nodiscard]] constexpr pointer operator->() const noexcept { return base_ + idx_ * step_; }
 
 		constexpr iterator& operator++() noexcept
 		{
-			ptr_ += step_;
+			++idx_;
 			return *this;
 		}
 
 		constexpr iterator operator++(int) noexcept
 		{
 			iterator tmp = *this;
-			ptr_ += step_;
+			++idx_;
 			return tmp;
 		}
 
 		[[nodiscard]] friend constexpr bool operator==(const iterator& a, const iterator& b) noexcept
 		{
-			return a.ptr_ == b.ptr_;
+			return a.idx_ == b.idx_ && a.base_ == b.base_;
 		}
 
 		[[nodiscard]] friend constexpr bool operator!=(const iterator& a, const iterator& b) noexcept
 		{
-			return a.ptr_ != b.ptr_;
+			return !(a == b);
 		}
 	};
 
@@ -1305,8 +1325,8 @@ struct container_strided_span
 		return (*container_)[start_ + i * step_];
 	}
 
-	[[nodiscard]] constexpr iterator begin() const noexcept { return iterator(data(), step_); }
-	[[nodiscard]] constexpr iterator end() const noexcept { return iterator(data() + count_ * step_, step_); }
+	[[nodiscard]] constexpr iterator begin() const noexcept { return iterator(data(), step_, 0); }
+	[[nodiscard]] constexpr iterator end() const noexcept { return iterator(data(), step_, count_); }
 
 	template <typename F>
 	LCF_FLATTEN void for_each(F&& f) const noexcept
@@ -1324,7 +1344,7 @@ struct container_strided_span
 					if (i + 8 < n) [[likely]] { LCF_PREFETCH_R(p + 8 * step); }
 				}
 				f(*p);
-				p += step;
+				if (i + 1 < n) [[likely]] { p += step; }   // 钳制末次步进, 防越 one-past 指针形成
 			}
 		}
 		else

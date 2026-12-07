@@ -15,8 +15,9 @@ public:
 
     static std::uint64_t pack(std::uint32_t next_index, std::uint32_t generation) noexcept
     {
+        // none 编码为 0 (next_of 把 0 解回 none); 直接 +1 会进位污染 generation 位
         return (static_cast<std::uint64_t>(generation) << 32) |
-               (static_cast<std::uint64_t>(next_index) + 1ull);
+               (next_index == none ? 0ull : static_cast<std::uint64_t>(next_index) + 1ull);
     }
 
     static std::uint32_t next_of(std::uint64_t head) noexcept
@@ -122,6 +123,8 @@ public:
                 continue;
             }
             out_index = index;
+            // live 位在 CAS 成功后才置: 须在 allocate 返回后才可 release,
+            // 否则 release 见 live=0 会忽略本次释放, 槽位泄漏
             live_[index >> 6].fetch_or(1ull << (index & 63), std::memory_order_release);
             count_.fetch_sub(1, std::memory_order_relaxed);
             return true;

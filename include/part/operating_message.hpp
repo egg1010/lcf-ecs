@@ -370,8 +370,11 @@ namespace msg
     [[noreturn]] inline void fail_(std::string_view what,
                                    std::source_location loc) noexcept
     {
-        std::fprintf(stderr, "FAIL: %s:%u %s\n",
-                     loc.file_name(), loc.line(), what.data());
+        // what 未必以 NUL 结尾: 用 %.*s 按长度打印, 避免 %s 越界读
+        const int len = static_cast<int>(
+            what.size() < 4096u ? what.size() : static_cast<size_t>(4096u));
+        std::fprintf(stderr, "FAIL: %s:%u %.*s\n",
+                     loc.file_name(), loc.line(), len, what.data());
         std::abort();
     }
 
@@ -412,7 +415,8 @@ namespace msg
     }
 }
 
-struct min_level_guard
+// 文本/级别过滤功能已移除, 以下接口为空操作, 保留仅为兼容
+struct [[deprecated("级别过滤已移除, 此接口为空操作")]] min_level_guard
 {
     operating_message& om_;
     msg_level old_;
@@ -429,18 +433,21 @@ struct min_level_guard
     min_level_guard& operator=(const min_level_guard&) = delete;
 };
 
-struct message_snapshot
+struct [[deprecated("文本已移除, 此接口为空操作")]] message_snapshot
 {
     size_t size_;
     bool switch_;
     uint32_t code_;
 };
 
+// snapshot_of 仅服务于 message_snapshot, 一并标记弃用 (避免返回弃用类型触发告警)
+[[deprecated("文本已移除, 此接口为空操作")]]
 [[nodiscard]] inline message_snapshot snapshot_of(const operating_message& om) noexcept
 {
     return message_snapshot{om.message_size(), static_cast<bool>(om), om.code()};
 }
 
+[[deprecated("文本已移除, 此接口恒返回空")]]
 [[nodiscard]] inline std::string_view appended_since(
     const operating_message& om, const message_snapshot& snap) noexcept
 {
@@ -452,6 +459,7 @@ struct message_snapshot
     return full.substr(snap.size_);
 }
 
+[[deprecated("文本已移除, 此接口为空操作")]]
 inline void om_clear_if_over(operating_message& om, size_t threshold) noexcept
 {
     if (om.message_size() > threshold)
