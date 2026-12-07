@@ -59,6 +59,38 @@ namespace detail {
     return out;
 }
 
+// 字段名清洗后去重: 碰撞追加序号后缀, 保证 schema 字段名互异
+inline void sanitized_field_names(const reflect::query_view& qv,
+                                  dense<std::string>& names) noexcept
+{
+    size_t n = qv.field_count();
+    for (size_t i = 0; i < n; ++i)
+    {
+        const std::string base = sanitize_identifier(qv.field(i).name);
+        std::string name = base;
+        uint32_t suffix = 2;
+        bool conflict = true;
+        while (conflict)
+        {
+            conflict = false;
+            for (size_t j = 0; j < names.size(); ++j)
+            {
+                if (names[j] == name)
+                {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (conflict)
+            {
+                name = base + "_" + std::to_string(suffix);
+                ++suffix;
+            }
+        }
+        names.emplace_back(std::move(name));
+    }
+}
+
 [[nodiscard]] inline std::string type_message_name(int tid) noexcept
 {
     std::string_view stable = lookup_type_name(tid);
@@ -212,13 +244,15 @@ inline void emit_proto_struct(std::string& out, int tid, const dense<int>& ids) 
     {
         return;
     }
+    dense<std::string> field_names;
+    sanitized_field_names(qv, field_names);
     std::string owner = type_message_name(tid, ids);
     out += "message " + owner + " {\n";
     size_t n = qv.field_count();
     for (size_t i = 0; i < n; ++i)
     {
         const reflect::field_meta& fm = qv.field(i);
-        std::string fname = sanitize_identifier(fm.name);
+        const std::string& fname = field_names[i];
         std::string num = std::to_string(static_cast<uint32_t>(i + 1));
         bool is_message = false;
         std::string ty = proto_type_of(fm.type_id, ids, is_message);
@@ -242,7 +276,7 @@ inline void emit_proto_struct(std::string& out, int tid, const dense<int>& ids) 
         }
         bool is_message = false;
         std::string ty = proto_type_of(fm.type_id, ids, is_message);
-        std::string wrap = owner + "_" + sanitize_identifier(fm.name) + "_array";
+        std::string wrap = owner + "_" + field_names[i] + "_array";
         out += "message " + wrap + " {\n";
         out += "  repeated " + ty + " f1 = 1";
         if (!is_message)
@@ -287,13 +321,28 @@ inline void append_proto_component(std::string& entries, std::string& container,
 
 [[nodiscard]] inline std::string fbs_scalar(int tid) noexcept
 {
-    if (tid == type_id::get_type_id<int32_t>() || tid == type_id::get_type_id<int8_t>()
-        || tid == type_id::get_type_id<int16_t>())
+    // 按实际宽度映射 flatbuffers 标量, 避免窄整型被拓宽
+    if (tid == type_id::get_type_id<int8_t>())
+    {
+        return "byte";
+    }
+    if (tid == type_id::get_type_id<int16_t>())
+    {
+        return "short";
+    }
+    if (tid == type_id::get_type_id<int32_t>())
     {
         return "int";
     }
-    if (tid == type_id::get_type_id<uint32_t>() || tid == type_id::get_type_id<uint8_t>()
-        || tid == type_id::get_type_id<uint16_t>())
+    if (tid == type_id::get_type_id<uint8_t>())
+    {
+        return "ubyte";
+    }
+    if (tid == type_id::get_type_id<uint16_t>())
+    {
+        return "ushort";
+    }
+    if (tid == type_id::get_type_id<uint32_t>())
     {
         return "uint";
     }
@@ -321,7 +370,8 @@ inline void append_proto_component(std::string& entries, std::string& container,
     {
         return "string";
     }
-    return "uint";
+    // 未知类型显式标记, 不再静默按 uint 导出
+    return "unknown";
 }
 
 [[nodiscard]] inline std::string fbs_field_type(int tid, const dense<int>& ids,
@@ -348,6 +398,8 @@ inline void emit_fbs_struct(std::string& out, int tid, const dense<int>& ids) no
     {
         return;
     }
+    dense<std::string> field_names;
+    sanitized_field_names(qv, field_names);
     out += "table " + type_message_name(tid, ids) + " {\n";
     size_t n = qv.field_count();
     for (size_t i = 0; i < n; ++i)
@@ -355,7 +407,7 @@ inline void emit_fbs_struct(std::string& out, int tid, const dense<int>& ids) no
         const reflect::field_meta& fm = qv.field(i);
         bool is_message = false;
         std::string ty = fbs_field_type(fm.type_id, ids, is_message);
-        std::string fname = sanitize_identifier(fm.name);
+        const std::string& fname = field_names[i];
         if (fm.array_rank > 0)
         {
             out += "  " + fname + ":[" + ty + "];\n";
@@ -561,6 +613,8 @@ class full_archive
     dense<detail::metadata_entry> metadata_;
     codec_bridge bridge_;
     progress_fn progress_cb_ = nullptr;
+    // replace 失败恢复用: 快照恢复自身不再嵌套快照
+    bool protect_replace_ = true;
 
     struct cv_pair
     {
@@ -658,17 +712,25 @@ public:
     [[nodiscard]] uint32_t archive_version() const noexcept { return header_.archive_version; }
     [[nodiscard]] uint32_t engine_version() const noexcept { return header_.engine_version; }
 
-    void set_metadata(const std::string& key, const std::string& value) noexcept
+    operating_message set_metadata(const std::string& key, const std::string& value) noexcept
     {
+        // 空键拒绝: 读回时与对象结束不可区分
+        if (key.empty())
+        {
+            operating_message e;
+            e.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+            return e;
+        }
         for (size_t i = 0; i < metadata_.size(); ++i)
         {
             if (metadata_[i].key == key)
             {
                 metadata_[i].value = value;
-                return;
+                return operating_message{};
             }
         }
         metadata_.emplace_back(detail::metadata_entry{key, value});
+        return operating_message{};
     }
 
     [[nodiscard]] const std::string* get_metadata(const std::string& key) const noexcept
@@ -757,6 +819,7 @@ public:
     operating_message save_to_string(std::string& out, archive_format fmt) noexcept
     {
         operating_message error;
+        stats_.reset();
         const archive_codec* codec = codec_bridge::pick(fmt);
         if (codec == nullptr)
         {
@@ -769,7 +832,6 @@ public:
             error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
             return error;
         }
-        stats_.reset();
         w->begin_object();
         w->key("version"); w->write_u32(header_.archive_version);
         w->key("engine");  w->write_u32(header_.engine_version);
@@ -788,12 +850,14 @@ public:
         if (!components_ok)
         {
             out.clear();
+            stats_.reset();
             error.write_failure(om_err_unsupported_operation.code, msg_level::warn, msg::here());
             return error;
         }
         error = bridge_.wrap_save(out);
         if (!error)
         {
+            stats_.reset();
             return error;
         }
         stats_.total_bytes = out.size();
@@ -821,6 +885,12 @@ public:
     {
         stats_.reset();
         operating_message error;
+        // 入口尺寸门: 与 load_from_file 一致, 构造字符串前拒绝超限输入
+        if (data.size() > limits_.max_file_size)
+        {
+            error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
+            return error;
+        }
         std::string content(data);
         error = bridge_.unwrap_load(content);
         if (!error)
@@ -942,6 +1012,51 @@ private:
         return jw.take();
     }
 
+private:
+    // replace 失败保护: 校验世界全部组件可序列化, 不可序列化则前置拒绝 (SA-01)
+    [[nodiscard]] bool world_serializable() const noexcept
+    {
+        bool all_ok = true;
+        entity_source::for_each_alive_entity(mgr_, [&](uint32_t idx, uint32_t, const auto&) {
+            if (!all_ok)
+            {
+                return;
+            }
+            mgr_.get_entity_manager().for_each_set_bit(idx, [&](uint32_t block, uint32_t offset) {
+                const int tid = type_id::mask_type_of(block, offset);
+                const detail::type_factory_entry* entry = detail::find_factory_by_id(tid);
+                if (entry != nullptr && entry->archive_load_fn != nullptr)
+                {
+                    return;
+                }
+                const type_def* def = type_id::get_type_def(tid);
+                if (def != nullptr && def->trivially_copyable)
+                {
+                    return;
+                }
+                all_ok = false;
+            });
+        });
+        return all_ok;
+    }
+
+    // replace 失败后从快照恢复原世界 (SA-01)
+    [[nodiscard]] operating_message restore_replace(const std::string& snapshot) noexcept
+    {
+        full_archive helper(mgr_);
+        helper.bridge_ = bridge_;
+        helper.limits_ = limits_;
+        // 恢复内部快照: 放宽容量门, 不受入站存档限制约束
+        helper.limits_.max_file_size = safety_limits{}.max_file_size;
+        helper.limits_.max_array_elements = safety_limits{}.max_array_elements;
+        helper.limits_.max_entity_count = serialize_limits{}.max_entity_count;
+        helper.header_ = header_;
+        helper.protect_replace_ = false;
+        helper.set_load_mode(load_mode::replace);
+        helper.set_load_policy(load_policy::strict);
+        return helper.load_from_string(snapshot);
+    }
+
     operating_message load_body(archive_reader& r) noexcept
     {
         operating_message error;
@@ -980,6 +1095,7 @@ private:
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;
         }
+        // json_reader 空键不消费 '}', 提前停且 !at_end() 即拒非法空键存档 (SA-03)
         std::string_view mk;
         while (!(mk = mr.next_key()).empty())
         {
@@ -1027,8 +1143,31 @@ private:
         }
 
         detail::entity_remap remap;
+        std::string replace_snapshot;
+        bool have_snapshot = false;
         if (load_mode_ == load_mode::replace)
         {
+            // 两阶段提交: clear 前快照原世界, 失败可恢复 (SA-01)
+            if (protect_replace_)
+            {
+                if (!world_serializable())
+                {
+                    error.write_failure(om_err_unsupported_operation.code, msg_level::warn, msg::here());
+                    return error;
+                }
+                full_archive helper(mgr_);
+                helper.bridge_ = bridge_;
+                helper.limits_ = limits_;
+                helper.header_ = header_;
+                helper.protect_replace_ = false;
+                const operating_message snap = helper.save_to_string(replace_snapshot, archive_format::json);
+                if (!snap)
+                {
+                    error.write_failure(om_err_unsupported_operation.code, msg_level::warn, msg::here());
+                    return error;
+                }
+                have_snapshot = true;
+            }
             mgr_.clear();
             entity_identity::rebuild_entities(mgr_, saved, remap);
         }
@@ -1045,6 +1184,14 @@ private:
             {
                 entity_identity::rollback_appended_entities(mgr_, remap);
             }
+            else if (have_snapshot)
+            {
+                const operating_message restore = restore_replace(replace_snapshot);
+                if (!restore)
+                {
+                    return restore;
+                }
+            }
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;
         }
@@ -1054,57 +1201,136 @@ private:
         ctx.remap = &remap;
         ctx.policy = load_policy_;
         ctx.stats = &stats_;
+        ctx.limits = &limits_;
 
-        size_t total = 0;
-        entity_source::for_each_registered_type([&](const detail::type_factory_entry& entry) {
-            if (entry.archive_load_fn != nullptr)
+        // 分派目标按写出序构建: 注册类型(有加载器) 然后 def 类型 (SA-02)
+        struct block_target
+        {
+            const detail::type_factory_entry* entry;
+            int def_tid;
+        };
+        dense<block_target> targets;
+        entity_source::for_each_registered_type([&](const detail::type_factory_entry& reg) {
+            if (reg.archive_load_fn != nullptr)
             {
-                ++total;
+                targets.emplace_back(block_target{detail::find_factory_by_id(reg.type_id), -1});
             }
         });
-        entity_source::for_each_def_type([&](int) { ++total; });
+        entity_source::for_each_def_type([&](int tid) {
+            targets.emplace_back(block_target{nullptr, tid});
+        });
+        const size_t total = targets.size();
 
+        // 组件块按键名查注册表分派, 未知/重复键按策略处置 (SA-02)
         bool ok = true;
         size_t processed = 0;
-        entity_source::for_each_registered_type([&](const detail::type_factory_entry& entry) {
-            if (!ok)
-            {
-                return;
-            }
-            if (entry.archive_load_fn == nullptr)
-            {
-                return;
-            }
-            const uint32_t saved_cv = find_cv(cv_list, entry.name);
-            if (!entry.archive_load_fn(ctx, r, saved_cv))
-            {
-                ok = false;
-                return;
-            }
-            ++processed;
-            if (progress_cb_ != nullptr)
-            {
-                progress_cb_(processed, total);
-            }
-        });
-        if (ok)
+        dense<std::string> seen_blocks;
+        const bool can_detect_end = r.has_object_end();
+        while (can_detect_end || processed < total)
         {
-            entity_source::for_each_def_type([&](int tid) {
-                if (!ok)
-                {
-                    return;
-                }
-                if (!payload_codec::load_def_block(r, mgr_, tid, remap, load_policy_, &stats_))
+            const std::string_view block_key = r.next_key();
+            if (block_key.empty())
+            {
+                if (r.has_error())
                 {
                     ok = false;
-                    return;
+                }
+                break;
+            }
+            bool duplicate = false;
+            for (size_t i = 0; i < seen_blocks.size(); ++i)
+            {
+                if (seen_blocks[i] == block_key)
+                {
+                    duplicate = true;
+                    break;
+                }
+            }
+            const detail::type_factory_entry* entry = detail::find_factory_by_name(block_key);
+            bool registered = entry != nullptr && entry->archive_load_fn != nullptr;
+            int def_tid = registered ? -1 : type_id::get_def_type_id(block_key);
+            bool known = registered || (def_tid > 0 && type_id::get_type_def(def_tid) != nullptr);
+            // wire 格式(protobuf/flatbuffer)键名为合成 fN, 按字段号定位写出序目标
+            if (!known && block_key.size() >= 2 && block_key[0] == 'f')
+            {
+                size_t num = 0;
+                bool numeric = true;
+                for (size_t ci = 1; ci < block_key.size(); ++ci)
+                {
+                    const char ch = block_key[ci];
+                    if (ch < '0' || ch > '9')
+                    {
+                        numeric = false;
+                        break;
+                    }
+                    num = num * 10 + static_cast<size_t>(ch - '0');
+                    if (num > targets.size())
+                    {
+                        numeric = false;
+                        break;
+                    }
+                }
+                if (numeric && num >= 1 && num <= targets.size())
+                {
+                    const block_target& t = targets[num - 1];
+                    if (t.entry != nullptr)
+                    {
+                        entry = t.entry;
+                        registered = true;
+                    }
+                    else
+                    {
+                        def_tid = t.def_tid;
+                    }
+                    known = true;
+                }
+            }
+            if (duplicate || !known)
+            {
+                if (!ctx.skip_errors())
+                {
+                    ok = false;
+                    break;
+                }
+                if (ctx.stats != nullptr)
+                {
+                    ++ctx.stats->skipped_count;
+                }
+                r.skip_value();
+                if (r.has_error())
+                {
+                    ok = false;
+                    break;
                 }
                 ++processed;
                 if (progress_cb_ != nullptr)
                 {
                     progress_cb_(processed, total);
                 }
-            });
+                continue;
+            }
+            seen_blocks.emplace_back(std::string(block_key));
+            bool block_ok = false;
+            if (registered)
+            {
+                const uint32_t saved_cv = find_cv(cv_list, entry->name);
+                block_ok = entry->archive_load_fn(ctx, r, saved_cv);
+            }
+            else
+            {
+                block_ok = payload_codec::load_def_block(r, mgr_, def_tid, remap,
+                                                         load_policy_, &stats_, &limits_, &ctx.failure);
+            }
+            if (!block_ok)
+            {
+                ok = false;
+                break;
+            }
+            ++processed;
+            if (progress_cb_ != nullptr)
+            {
+                progress_cb_(processed, total);
+            }
         }
         r.leave_object();
 
@@ -1113,6 +1339,19 @@ private:
             if (load_mode_ != load_mode::replace)
             {
                 entity_identity::rollback_appended_entities(mgr_, remap);
+            }
+            else if (have_snapshot)
+            {
+                const operating_message restore = restore_replace(replace_snapshot);
+                if (!restore)
+                {
+                    return restore;
+                }
+            }
+            // 优先回传特定错误码 (SA-08): failure 非 ok 即已记录特定错误
+            if (!ctx.failure)
+            {
+                return ctx.failure;
             }
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;

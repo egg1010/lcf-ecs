@@ -39,6 +39,7 @@ struct serialize_stats
     {
         entity_count = 0;
         total_bytes = 0;
+        archive_version = 0;
         skipped_count = 0;
         per_type.clear();
     }
@@ -64,7 +65,7 @@ enum class archive_format : uint8_t {
 enum class load_mode : uint8_t {
     replace,
     append,
-    merge
+    merge // 当前等同 append, 预留独立语义
 };
 
 enum class load_policy : uint8_t {

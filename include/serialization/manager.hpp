@@ -194,8 +194,20 @@ public:
         {
             return detail_failure();
         }
-        world_->set_metadata(key, value);
-        return operating_message{};
+        // 入口校验: 空指针/空键拒绝, 避免 std::string(nullptr) 与不可读回的空键
+        if (key == nullptr || value == nullptr)
+        {
+            operating_message e;
+            e.write_failure(om_err_null_pointer.code, msg_level::warn, msg::here());
+            return e;
+        }
+        if (key[0] == '\0')
+        {
+            operating_message e;
+            e.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+            return e;
+        }
+        return world_->set_metadata(key, value);
     }
 
     // === 查询 ===
@@ -226,7 +238,7 @@ private:
     [[nodiscard]] static operating_message detail_failure() noexcept
     {
         operating_message fallback;
-        fallback.write_failure(om_err_not_running.code, msg_level::warn);
+        fallback.write_failure(om_err_not_running.code, msg_level::warn, msg::here());
         return fallback;
     }
 

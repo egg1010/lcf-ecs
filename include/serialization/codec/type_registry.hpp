@@ -111,9 +111,10 @@ struct codec_bridge
                 return error;
             }
         }
-        if (enable_checksum)
+        // 压缩对称: 配置解压回调时外层必为压缩信封, 校验和在信封内, 外层不做校验/剥离
+        if (enable_checksum && decompress_cb == nullptr)
         {
-            if (require_checksum && (decompress_cb == nullptr || is_binary_format(content))
+            if (require_checksum
                 && (content.size() < 8 || std::memcmp(content.data(), "LCCS", 4) != 0))
             {
                 operating_message error;
@@ -126,7 +127,7 @@ struct codec_bridge
                 return error;
             }
         }
-        if (decompress_cb != nullptr && !is_binary_format(content))
+        if (decompress_cb != nullptr)
         {
             content = decompress_cb(content);
             if (content.empty())
@@ -207,7 +208,8 @@ struct entity_field_info {
     uint32_t    offset;
 };
 
-inline id_table<dense<entity_field_info>>& entity_field_registry() noexcept {
+inline id_table<dense<entity_field_info>>& entity_field_registry() noexcept
+{
     static id_table<dense<entity_field_info>> registry;
     return registry;
 }
@@ -223,13 +225,15 @@ struct type_factory_entry {
     bool         is_trivially_copyable;
 };
 
-inline id_table<type_factory_entry>& type_factory_registry() noexcept {
+inline id_table<type_factory_entry>& type_factory_registry() noexcept
+{
     static id_table<type_factory_entry> registry;
     return registry;
 }
 
 inline uint32_t ensure_factory_entry(int tid, std::string_view name,
-                                      size_t type_size, bool trivial) noexcept {
+                                      size_t type_size, bool trivial) noexcept
+{
     auto& reg = type_factory_registry();
     const int32_t existing = reg.index_of(tid);
     if (existing >= 0)
@@ -246,7 +250,8 @@ inline uint32_t ensure_factory_entry(int tid, std::string_view name,
     return added >= 0 ? static_cast<uint32_t>(added) : 0u;
 }
 
-[[nodiscard]] inline const type_factory_entry* find_factory_by_id(int tid) noexcept {
+[[nodiscard]] inline const type_factory_entry* find_factory_by_id(int tid) noexcept
+{
     return type_factory_registry().find(tid);
 }
 
@@ -265,13 +270,16 @@ inline uint32_t ensure_factory_entry(int tid, std::string_view name,
 }
 
 // 稳定类型名解析: 优先 def 名字表, 其次反射元信息名
-[[nodiscard]] inline std::string_view stable_type_name(int tid) noexcept {
+[[nodiscard]] inline std::string_view stable_type_name(int tid) noexcept
+{
     std::string_view n = type_id::get_def_type_name(tid);
-    if (!n.empty()) {
+    if (!n.empty())
+    {
         return n;
     }
     const reflect::type_meta* m = reflect::global().get_type(tid);
-    if (m != nullptr && m->name != nullptr) {
+    if (m != nullptr && m->name != nullptr)
+    {
         return std::string_view(m->name);
     }
     return {};
@@ -279,51 +287,102 @@ inline uint32_t ensure_factory_entry(int tid, std::string_view name,
 
 } // namespace detail
 
+// 稳定名注册 (可观测失败): 空指针/同名异 id 冲突均上报
 template<typename T>
-void register_type_name(const char* stable_name) noexcept {
-    type_id::bind_def_name(stable_name, type_id::get_type_id<T>());
+[[nodiscard]] operating_message register_type_name_checked(const char* stable_name) noexcept
+{
+    operating_message result;
+    if (stable_name == nullptr)
+    {
+        result.write_failure(om_err_null_pointer.code, msg_level::warn, msg::here());
+        return result;
+    }
+    if (!type_id::bind_def_name(stable_name, type_id::get_type_id<T>()))
+    {
+        result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+    }
+    return result;
 }
 
 template<typename T>
-void register_type_alias(const char* old_name) noexcept {
-    type_id::bind_def_name(old_name, type_id::get_type_id<T>());
+void register_type_name(const char* stable_name) noexcept
+{
+    (void)register_type_name_checked<T>(stable_name);
 }
 
-[[nodiscard]] inline std::string_view lookup_type_name(int tid) noexcept {
+// 别名注册 (可观测失败)
+template<typename T>
+[[nodiscard]] operating_message register_type_alias_checked(const char* old_name) noexcept
+{
+    operating_message result;
+    if (old_name == nullptr)
+    {
+        result.write_failure(om_err_null_pointer.code, msg_level::warn, msg::here());
+        return result;
+    }
+    if (!type_id::bind_def_name(old_name, type_id::get_type_id<T>()))
+    {
+        result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+    }
+    return result;
+}
+
+template<typename T>
+void register_type_alias(const char* old_name) noexcept
+{
+    (void)register_type_alias_checked<T>(old_name);
+}
+
+[[nodiscard]] inline std::string_view lookup_type_name(int tid) noexcept
+{
     return type_id::get_def_type_name(tid);
 }
 
-[[nodiscard]] inline int lookup_type_id(std::string_view name) noexcept {
+[[nodiscard]] inline int lookup_type_id(std::string_view name) noexcept
+{
     return type_id::get_def_type_id(name);
 }
 
 // 枚举注册 (序列化为整数)
 template<typename T>
-void register_enum() noexcept {
+void register_enum() noexcept
+{
     static_assert(std::is_enum_v<T>);
     reflect::global().register_enum_type<T>();
 }
 
-[[nodiscard]] inline int lookup_enum_underlying(int tid) noexcept {
+[[nodiscard]] inline int lookup_enum_underlying(int tid) noexcept
+{
     const reflect::enum_meta* em = reflect::global().find_enum(tid);
     return em != nullptr ? em->underlying_type_id : -1;
 }
 
+// 实体引用字段注册: 仅接受 entity 类型字段, 非法输入逐项上报
 template<typename T>
-void register_entity_field(const char* field_name) noexcept {
+[[nodiscard]] operating_message register_entity_field(const char* field_name) noexcept
+{
+    operating_message result;
     if (field_name == nullptr)
     {
-        return;
+        result.write_failure(om_err_null_pointer.code, msg_level::warn, msg::here());
+        return result;
     }
     auto qv = reflect::try_get<T>();
     if (!qv.valid())
     {
-        return;
+        result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+        return result;
     }
     const auto* fm = qv.field_by_name(field_name);
-    if (!fm)
+    if (fm == nullptr)
     {
-        return;
+        result.write_failure(om_err_not_found.code, msg_level::warn, msg::here());
+        return result;
+    }
+    if (fm->type_id != type_id::get_type_id<ecs::entity>())
+    {
+        result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+        return result;
     }
     int tid = type_id::get_type_id<T>();
     auto& reg = detail::entity_field_registry();
@@ -335,21 +394,24 @@ void register_entity_field(const char* field_name) noexcept {
     }
     if (fields == nullptr)
     {
-        return;
+        result.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
+        return result;
     }
     for (size_t i = 0; i < fields->size(); ++i)
     {
         if (std::string_view((*fields)[i].field_name) == field_name)
         {
             (*fields)[i].offset = fm->offset;
-            return;
+            return result;
         }
     }
     fields->emplace_back(detail::entity_field_info{tid, field_name, fm->offset});
+    return result;
 }
 
 template<typename T>
-[[nodiscard]] inline std::string_view get_type_name() noexcept {
+[[nodiscard]] inline std::string_view get_type_name() noexcept
+{
     std::string_view stable = lookup_type_name(type_id::get_type_id<T>());
     if (!stable.empty())
     {

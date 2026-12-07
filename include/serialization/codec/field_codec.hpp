@@ -6,6 +6,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -246,6 +247,21 @@ inline bool write_as_int(archive_writer& w, const void* p, int int_tid) noexcept
     return true;
 }
 
+// 窄整型范围校验: 宽值须落在窄类型 [min,max] 内, 越界拒载防截断 (R3)
+template<typename Narrow, typename Wide>
+[[nodiscard]] inline bool narrow_fits(Wide v) noexcept
+{
+    if constexpr (std::numeric_limits<Narrow>::is_signed)
+    {
+        return v >= static_cast<Wide>(std::numeric_limits<Narrow>::min())
+            && v <= static_cast<Wide>(std::numeric_limits<Narrow>::max());
+    }
+    else
+    {
+        return v <= static_cast<Wide>(std::numeric_limits<Narrow>::max());
+    }
+}
+
 inline bool read_as_int(archive_reader& r, void* p, int int_tid) noexcept
 {
     if (int_tid == type_id::get_type_id<int32_t>())
@@ -266,19 +282,39 @@ inline bool read_as_int(archive_reader& r, void* p, int int_tid) noexcept
     }
     else if (int_tid == type_id::get_type_id<int16_t>())
     {
-        *static_cast<int16_t*>(p) = static_cast<int16_t>(r.read_i32());
+        const int32_t v = r.read_i32();
+        if (!narrow_fits<int16_t>(v))
+        {
+            return false;
+        }
+        *static_cast<int16_t*>(p) = static_cast<int16_t>(v);
     }
     else if (int_tid == type_id::get_type_id<uint16_t>())
     {
-        *static_cast<uint16_t*>(p) = static_cast<uint16_t>(r.read_u32());
+        const uint32_t v = r.read_u32();
+        if (!narrow_fits<uint16_t>(v))
+        {
+            return false;
+        }
+        *static_cast<uint16_t*>(p) = static_cast<uint16_t>(v);
     }
     else if (int_tid == type_id::get_type_id<int8_t>())
     {
-        *static_cast<int8_t*>(p) = static_cast<int8_t>(r.read_i32());
+        const int32_t v = r.read_i32();
+        if (!narrow_fits<int8_t>(v))
+        {
+            return false;
+        }
+        *static_cast<int8_t*>(p) = static_cast<int8_t>(v);
     }
     else if (int_tid == type_id::get_type_id<uint8_t>())
     {
-        *static_cast<uint8_t*>(p) = static_cast<uint8_t>(r.read_u32());
+        const uint32_t v = r.read_u32();
+        if (!narrow_fits<uint8_t>(v))
+        {
+            return false;
+        }
+        *static_cast<uint8_t*>(p) = static_cast<uint8_t>(v);
     }
     else
     {
@@ -370,19 +406,39 @@ inline bool read_basic(archive_reader& r, void* p, int tid) noexcept
     }
     else if (tid == type_id::get_type_id<int16_t>())
     {
-        *static_cast<int16_t*>(p) = static_cast<int16_t>(r.read_i32());
+        const int32_t v = r.read_i32();
+        if (!narrow_fits<int16_t>(v))
+        {
+            return false;
+        }
+        *static_cast<int16_t*>(p) = static_cast<int16_t>(v);
     }
     else if (tid == type_id::get_type_id<uint16_t>())
     {
-        *static_cast<uint16_t*>(p) = static_cast<uint16_t>(r.read_u32());
+        const uint32_t v = r.read_u32();
+        if (!narrow_fits<uint16_t>(v))
+        {
+            return false;
+        }
+        *static_cast<uint16_t*>(p) = static_cast<uint16_t>(v);
     }
     else if (tid == type_id::get_type_id<int8_t>())
     {
-        *static_cast<int8_t*>(p) = static_cast<int8_t>(r.read_i32());
+        const int32_t v = r.read_i32();
+        if (!narrow_fits<int8_t>(v))
+        {
+            return false;
+        }
+        *static_cast<int8_t*>(p) = static_cast<int8_t>(v);
     }
     else if (tid == type_id::get_type_id<uint8_t>())
     {
-        *static_cast<uint8_t*>(p) = static_cast<uint8_t>(r.read_u32());
+        const uint32_t v = r.read_u32();
+        if (!narrow_fits<uint8_t>(v))
+        {
+            return false;
+        }
+        *static_cast<uint8_t*>(p) = static_cast<uint8_t>(v);
     }
     else if (tid == type_id::get_type_id<float>())
     {
@@ -541,14 +597,22 @@ inline bool read_field_meta(archive_reader& r, char* base, const reflect::field_
                                              std::string_view key, size_t hint) noexcept
 {
     const size_t n = qv.field_count();
-    if (hint < n && (key == qv.field(hint).name
-                     || field_number_matches(key, hint + 1)))
+    // 先全字段精确名匹配, 字面名优先于 f 编号别名, 防冲突错配 (R4)
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (key == qv.field(i).name)
+        {
+            return i;
+        }
+    }
+    // 回退 f 编号别名: 优先 hint 位, 再其余位
+    if (hint < n && field_number_matches(key, hint + 1))
     {
         return hint;
     }
     for (size_t i = 0; i < n; ++i)
     {
-        if (i != hint && (key == qv.field(i).name || field_number_matches(key, i + 1)))
+        if (i != hint && field_number_matches(key, i + 1))
         {
             return i;
         }
