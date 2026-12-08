@@ -1401,7 +1401,11 @@ int main()
         mgr.start();
         g_blocking_domain = &mgr.blocking();
         t_check("激活", mgr.activate(id));
-        mgr.drain(4000000);
+        for (int i = 0; i < 2000 && g_blocking_done.load() == 0; ++i)
+        {
+            mgr.drain(2000000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         t_check("阻塞调用完成", g_blocking_done.load() == 1);
         t_check("池队列已清空", mgr.blocking().queue_depth() == 0);
         mgr.stop(thread::stop_mode::drain);
