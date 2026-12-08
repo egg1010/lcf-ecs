@@ -17,7 +17,8 @@ jobs:
           # --- existing legs (ubuntu pinned to 24.04 for reproducibility) ---
           - os: ubuntu-24.04
             toolchain: gcc
-            cxx: g++
+            cxx: g++-14
+            apt: g++-14
           - os: ubuntu-24.04
             toolchain: clang
             cxx: clang++
@@ -31,19 +32,19 @@ jobs:
             toolchain: mingw
             cxx: ""
           # --- README minimum-compiler coverage ---
-          # README minimum GCC 13.
-          - name: gcc-13-minimum
+          # README minimum GCC 14.
+          - name: gcc-14-minimum
             os: ubuntu-24.04
             toolchain: gcc
-            cxx: g++-13
-            apt: g++-13
-          # README minimum Clang+libstdc++ 14: validate clang-16 against
-          # libstdc++-13 (Clang driving the GCC standard library).
+            cxx: g++-14
+            apt: g++-14
+          # README minimum Clang+libstdc++ 14: validate clang-18 against
+          # libstdc++-14 (Clang driving the GCC standard library).
           - name: clang-libstdcxx
             os: ubuntu-24.04
             toolchain: clang
-            cxx: clang++-16
-            apt: clang-16 libstdc++-13-dev
+            cxx: clang++-18
+            apt: clang-18 libstdc++-14-dev
           # libc++ >= 19 provides std::atomic_ref (thread module / index_pool).
           # jthread/stop_token/format stay experimental in libc++ < 20, so this
           # leg passes -fexperimental-library. CI validates with LLVM 19.
@@ -61,7 +62,8 @@ jobs:
           - name: linux-arm64
             os: ubuntu-24.04-arm
             toolchain: gcc
-            cxx: g++
+            cxx: g++-14
+            apt: g++-14
           # clang-cl frontend on the MSVC ABI/STL.
           - name: clang-cl
             os: windows-2022
@@ -223,15 +225,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install g++-13
+      - name: install g++-14
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-13
+          sudo apt-get install -y g++-14
 
       - name: configure
         run: >
           cmake -B build-gcc-asan -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
+          -DCMAKE_CXX_COMPILER=g++-14 -DLCF_ENABLE_LTO=OFF
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 
       - name: build
@@ -298,15 +300,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install g++-13
+      - name: install g++-14
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-13
+          sudo apt-get install -y g++-14
 
       - name: configure
         run: >
           cmake -B build-gcc-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
+          -DCMAKE_CXX_COMPILER=g++-14 -DLCF_ENABLE_LTO=OFF
           -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
           -DBUILD_PERF_TESTS=OFF
 
@@ -338,8 +340,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - cxx: g++-13
-            apt: g++-13
+          - cxx: g++-14
+            apt: g++-14
           - cxx: clang++-18
             apt: clang-18
     steps:
@@ -387,17 +389,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: install g++-13
+      - name: install g++-14
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-13
+          sudo apt-get install -y g++-14
 
       - name: configure
-        # LTO off: g++-13 -O3 -mavx2 -flto miscompiles test_perf_task_graph into a
+        # LTO off: g++ -O3 -mavx2 -flto miscompiles test_perf_task_graph into a
         # hang (600s timeout, no readings). Library logic verified correct via
         # clang -O3 -mavx2 -flto and gcc -O3 (-flto) SSE2 full passes; the hang is
-        # g++-13 LTO+AVX2 codegen specific. Other diagnostic legs also disable LTO.
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
+        # g++ LTO+AVX2 codegen specific. Other diagnostic legs also disable LTO.
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 -DLCF_ENABLE_LTO=OFF
 
       - name: build
         run: cmake --build build --parallel 2

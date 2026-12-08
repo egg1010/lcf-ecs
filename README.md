@@ -53,7 +53,7 @@ This is a header-only library. Add `include/` to the compiler header search path
 
 | 编译器 / Compiler | 最低版本 / Minimum |
 |---|---|
-| GCC | 13 |
+| GCC | 14 |
 | Clang（libstdc++ / with libstdc++） | 14 |
 | Clang（libc++ / with libc++） | 19 |
 | MSVC | 19.30（VS 2022 17.0） |
