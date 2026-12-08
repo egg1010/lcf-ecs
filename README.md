@@ -58,8 +58,8 @@ This is a header-only library. Add `include/` to the compiler header search path
 | Clang（libc++ / with libc++） | 19 |
 | MSVC | 19.30（VS 2022 17.0） |
 
-注：libc++ 自 19 起提供 `std::atomic_ref`（本库线程模块与 index_pool 依赖）；`std::format` 自 17 默认启用（16 及更早需 `-fexperimental-library`）；浮点 `std::from_chars` 直到 20.1 才提供，本库 JSON 浮点解析在 libc++ 下自动改用 `strtof`/`strtod`。
-Note: libc++ provides `std::atomic_ref` since 19 (required by the thread module and index_pool); `std::format` is enabled by default since 17 (16 and earlier need `-fexperimental-library`); floating-point `std::from_chars` is only available since 20.1, so JSON float parsing falls back to `strtof`/`strtod` under libc++.
+注：libc++ 自 19 起提供 `std::atomic_ref`（本库线程模块与 index_pool 依赖）；`std::jthread`/`std::stop_token`/`std::format` 在 libc++ 20 之前属实验性，需加 `-fexperimental-library`；浮点 `std::from_chars` 直到 20.1 才提供，本库 JSON 浮点解析在 libc++ 下自动改用 `strtof`/`strtod`。
+Note: libc++ provides `std::atomic_ref` since 19 (required by the thread module and index_pool); `std::jthread`/`std::stop_token`/`std::format` are experimental before libc++ 20 and require `-fexperimental-library`; floating-point `std::from_chars` is only available since 20.1, so JSON float parsing falls back to `strtof`/`strtod` under libc++.
 
 ## 范围 / Scope
 

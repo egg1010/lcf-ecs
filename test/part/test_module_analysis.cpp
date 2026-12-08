@@ -79,7 +79,8 @@ int main()
             for (int i = 0; i < 1000; ++i) { s += i; }
             (void)s;
         });
-        t_check("measure_loop_cycles 可调用", (loop > 0) || (loop == 0));
+        (void)loop;
+        t_check("measure_loop_cycles 可调用", true);
     }
 
     t_section(6, "层级自动检测");

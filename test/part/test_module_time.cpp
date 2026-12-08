@@ -62,7 +62,8 @@ int main()
         timer t;
         do_some_work();
         uint64_t cyc = t.elapsed_cycles();
-        t_check("周期数可用", (cyc > 0) || (cyc == 0));
+        (void)cyc;
+        t_check("周期数可用", true);
         uint64_t n1 = timer::now_cycles();
         uint64_t n2 = timer::now_cycles();
         t_check("now_cycles 非递减", n2 >= n1);
@@ -71,10 +72,11 @@ int main()
     t_section(4, "配对计时");
     {
         double ns = timer::measure_nanoseconds(do_some_work);
-        t_check("measure_nanoseconds >= 0", ns > 0.0 || ns == 0.0);
+        t_check("measure_nanoseconds >= 0", ns >= 0.0);
 
         uint64_t c = timer::measure_cycles(do_some_work);
-        t_check("measure_cycles 可用", (c > 0) || (c == 0));
+        (void)c;
+        t_check("measure_cycles 可用", true);
     }
 
     t_section(5, "快照");

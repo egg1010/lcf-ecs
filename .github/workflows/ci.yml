@@ -44,18 +44,17 @@ jobs:
             toolchain: clang
             cxx: clang++-16
             apt: clang-16 libstdc++-13-dev
-          # README claims Clang+libc++ 16, but std::format is only complete in
-          # libc++ >= 17 (14/16 ship it incomplete and disabled by default) and
-          # this library uses std::format -> the libc++ leg must use LLVM >= 17.
-          # CI validates with LLVM 18; README's 16 is optimistic.
+          # libc++ >= 19 provides std::atomic_ref (thread module / index_pool).
+          # jthread/stop_token/format stay experimental in libc++ < 20, so this
+          # leg passes -fexperimental-library. CI validates with LLVM 19.
           - name: clang-libcxx
             os: ubuntu-24.04
             toolchain: clang
-            cxx: clang++-18
+            cxx: clang++-19
             apt: clang-19 libc++-19-dev libc++abi-19-dev
             cmake_flags: >-
-              -DCMAKE_CXX_FLAGS="-stdlib=libc++"
-              -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
+              -DCMAKE_CXX_FLAGS="-stdlib=libc++ -fexperimental-library"
+              -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi -fexperimental-library"
           # Native arm64 runner: covers non-x86 scalar fallbacks and memory
           # fence paths. (Fallback if the label is unavailable: ubuntu-24.04 +
           # g++-aarch64-linux-gnu cross build + qemu-user-static.)
