@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -212,6 +211,11 @@ struct type_ops
         }
         else
         {
+            // 自赋值早退: 兜底分支先析构再重建, dst==src 会读取已析构对象 (UB)
+            if (dst == src)
+            {
+                return;
+            }
             static_cast<T*>(dst)->~T();
             new(dst) T(*static_cast<const T*>(src));
         }
@@ -303,14 +307,24 @@ public:
     }
 
     template<typename T>
-    void register_type_ops() noexcept
+    operating_message register_type_ops() noexcept
     {
         const int tid = type_id::get_type_id<T>();
-        if (tid <= 0 || !field_entries_.ensure(static_cast<size_t>(tid) + 1))
+        if (tid <= 0)
         {
-            return;
+            operating_message m;
+            m.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+            return m;
+        }
+        if (!field_entries_.ensure(static_cast<size_t>(tid) + 1))
+        {
+            // 条15: ensure 失败经 operating_message 上报, 不再静默 return
+            operating_message m;
+            m.write_failure(om_err_out_of_memory.code, msg_level::warn, msg::here());
+            return m;
         }
         field_entries_[tid] = type_ops<T>::make_table();
+        return operating_message{};
     }
 
     template<typename T>

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -107,6 +106,35 @@ struct mfn_traits<R(*)(Args...) noexcept> {
     static constexpr bool is_noexcept = true;
 };
 
+// 按方法形参类型转发实参 (RO-03):
+//   右值引用形参 T&& -> std::move (使 Tracked&& 等可注册);
+//   左值引用形参 T&  -> 左值;
+//   仅移动按值形参 (unique_ptr 等, 拷贝已删除) -> std::move;
+//   可拷贝按值形参 -> 左值 (恒拷贝, 类型擦除固有取舍, 保留).
+// 注意: 调用方实参在 invoke 后可能被移动 (与 query arg_ptrs 直指引用语义一致).
+template<typename A>
+LCF_FORCE_INLINE decltype(auto) forward_arg(const void* p) noexcept
+{
+    using T = std::remove_reference_t<A>;
+    T* tp = static_cast<T*>(const_cast<void*>(p));
+    if constexpr (std::is_rvalue_reference_v<A>)
+    {
+        return std::move(*tp);
+    }
+    else if constexpr (std::is_lvalue_reference_v<A>)
+    {
+        return *tp;
+    }
+    else if constexpr (!std::is_copy_constructible_v<T>)
+    {
+        return std::move(*tp);
+    }
+    else
+    {
+        return *tp;
+    }
+}
+
 // 普通成员方法 invoker
 template<auto Fn, typename MFnType>
 struct mfn_invoker_t;
@@ -114,15 +142,26 @@ struct mfn_invoker_t;
 template<auto Fn, typename C, typename R, typename... Args>
 struct mfn_invoker_t<Fn, R(C::*)(Args...)> {
     static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
+        if (!obj)
+        {
+            return;
+        }
         C* self = static_cast<C*>(obj);
         auto call = [self, args]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*Fn)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*Fn)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -132,15 +171,26 @@ struct mfn_invoker_t<Fn, R(C::*)(Args...)> {
 template<auto Fn, typename C, typename R, typename... Args>
 struct mfn_invoker_t<Fn, R(C::*)(Args...) const> {
     static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
+        if (!obj)
+        {
+            return;
+        }
         const C* self = static_cast<const C*>(obj);
         auto call = [self, args]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*Fn)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*Fn)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -155,13 +205,20 @@ struct sfn_invoker_t<Fn, R(*)(Args...)> {
     static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
         (void)obj;
         auto call = [args]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return Fn(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return Fn(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -177,15 +234,26 @@ struct mfn_ptr_invoker<R(C::*)(Args...)> {
     static void invoke(void* obj, const void* const* args, void* result, const void* fn) noexcept {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
+        if (!obj)
+        {
+            return;
+        }
         C* self = static_cast<C*>(obj);
         auto call = [self, args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*fp)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*fp)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -197,15 +265,26 @@ struct mfn_ptr_invoker<R(C::*)(Args...) const> {
     static void invoke(void* obj, const void* const* args, void* result, const void* fn) noexcept {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
+        if (!obj)
+        {
+            return;
+        }
         const C* self = static_cast<const C*>(obj);
         auto call = [self, args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*fp)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*fp)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -217,15 +296,26 @@ struct mfn_ptr_invoker<R(C::*)(Args...) noexcept> {
     static void invoke(void* obj, const void* const* args, void* result, const void* fn) noexcept {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
+        if (!obj)
+        {
+            return;
+        }
         C* self = static_cast<C*>(obj);
         auto call = [self, args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*fp)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*fp)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -237,15 +327,26 @@ struct mfn_ptr_invoker<R(C::*)(Args...) const noexcept> {
     static void invoke(void* obj, const void* const* args, void* result, const void* fn) noexcept {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
+        if (!obj)
+        {
+            return;
+        }
         const C* self = static_cast<const C*>(obj);
         auto call = [self, args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return (self->*fp)(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return (self->*fp)(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -263,13 +364,20 @@ struct sfn_ptr_invoker<R(*)(Args...)> {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
         auto call = [args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return fp(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return fp(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }
@@ -283,13 +391,20 @@ struct sfn_ptr_invoker<R(*)(Args...) noexcept> {
         fn_type fp = nullptr;
         std::memcpy(&fp, fn, sizeof(fp));
         auto call = [args, fp]<size_t... Is>(std::index_sequence<Is...>) -> R {
-            return fp(*static_cast<std::remove_reference_t<Args>*>(
-                const_cast<void*>(args[Is]))...);
+            return fp(forward_arg<Args>(args[Is])...);
         };
-        if constexpr (std::is_void_v<R>) {
+        if constexpr (std::is_void_v<R>)
+        {
             call(std::index_sequence_for<Args...>{});
             (void)result;
-        } else {
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
             new (result) R(call(std::index_sequence_for<Args...>{}));
         }
     }

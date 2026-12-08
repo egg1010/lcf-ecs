@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -143,9 +142,9 @@ struct enum_meta
 struct type_meta
 {
     const char* name = nullptr;                         // 类型名
-    std::atomic<uint8_t> state{0};                      // type_state
-    std::atomic<size_t> field_count{0};                 // 字段数
-    std::atomic<size_t> method_count{0};                // 方法数
+    uint8_t state{0};                                   // type_state
+    size_t field_count{0};                              // 字段数
+    size_t method_count{0};                             // 方法数
     size_t size = 0;                                    // sizeof(T)
     size_t align = 0;                                   // alignof(T)
     int type_id = -1;                                   // type_id::get_type_id<T>()
@@ -189,7 +188,7 @@ template<typename F>
 inline bool visit_field_slots(const void* lhs, const void* rhs,
                               const type_meta& meta, F&& f) noexcept
 {
-    size_t n = meta.field_count.load(std::memory_order_acquire);
+    size_t n = meta.field_count;
     for (size_t i = 0; i < n; ++i)
     {
         const field_meta& fm = meta.fields[i];

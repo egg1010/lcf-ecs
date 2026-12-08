@@ -22,6 +22,8 @@ The module has two parts. **Object and array serialization** does not depend on 
 | Encoders | abstract interface + JSON / binary / Protobuf / FlatBuffers |
 | Safety utilities | safety limits, base64 / RLE / CRC32C |
 
+> Threading contract: the module is single-threaded and performs no internal synchronization. Call type registration, saving, and loading from a single thread; for cross-thread access, lock externally or serialize through the thread module.
+
 ### Quick start
 
 \`\`\`cpp

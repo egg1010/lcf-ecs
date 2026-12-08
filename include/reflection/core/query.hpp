@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -43,15 +42,15 @@ namespace detail {
 [[nodiscard]] inline const method_meta* find_overload(
     const type_meta* meta, const char* name, const int* given_ids, size_t n_args) noexcept
 {
-    if (!meta)
+    if (!meta || name == nullptr)
     {
         return nullptr;
     }
-    size_t n = meta->method_count.load(std::memory_order_acquire);
+    size_t n = meta->method_count;
     for (size_t i = 0; i < n; ++i)
     {
         const method_meta& mm = meta->methods[i];
-        if (std::strcmp(mm.name, name) != 0)
+        if (mm.name == nullptr || std::strcmp(mm.name, name) != 0)
         {
             continue;
         }
@@ -148,11 +147,11 @@ public:
     [[nodiscard]] size_t align() const noexcept { return meta_ ? meta_->align : 0; }
     [[nodiscard]] size_t field_count() const noexcept
     {
-        return meta_ ? meta_->field_count.load(std::memory_order_acquire) : 0;
+        return meta_ ? meta_->field_count : 0;
     }
     [[nodiscard]] size_t method_count() const noexcept
     {
-        return meta_ ? meta_->method_count.load(std::memory_order_acquire) : 0;
+        return meta_ ? meta_->method_count : 0;
     }
     [[nodiscard]] int type_id_value() const noexcept { return meta_ ? meta_->type_id : -1; }
 
@@ -167,15 +166,15 @@ public:
 
     [[nodiscard]] const field_meta* field_by_name(const char* name) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || name == nullptr)
         {
             return nullptr;
         }
-        size_t n = meta_->field_count.load(std::memory_order_acquire);
+        size_t n = meta_->field_count;
         for (size_t i = 0; i < n; ++i)
         {
             const field_meta& fm = meta_->fields[i];
-            if (std::strcmp(fm.name, name) == 0)
+            if (fm.name != nullptr && std::strcmp(fm.name, name) == 0)
             {
                 return &fm;
             }
@@ -194,15 +193,15 @@ public:
 
     [[nodiscard]] const method_meta* method_by_name(const char* name) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || name == nullptr)
         {
             return nullptr;
         }
-        size_t n = meta_->method_count.load(std::memory_order_acquire);
+        size_t n = meta_->method_count;
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = meta_->methods[i];
-            if (std::strcmp(mm.name, name) == 0)
+            if (mm.name != nullptr && std::strcmp(mm.name, name) == 0)
             {
                 return &mm;
             }
@@ -259,7 +258,7 @@ public:
 
     [[nodiscard]] void* get_ptr(void* obj, const char* name) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || !obj)
         {
             return nullptr;
         }
@@ -275,7 +274,7 @@ public:
     // === 数组字段查询 ===
     [[nodiscard]] bool is_array(size_t i) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || i >= field_count())
         {
             return false;
         }
@@ -290,22 +289,34 @@ public:
 
     [[nodiscard]] uint8_t array_rank(size_t i) const noexcept
     {
-        return meta_ ? meta_->fields[i].array_rank : 0;
+        if (!meta_ || i >= field_count())
+        {
+            return 0;
+        }
+        return meta_->fields[i].array_rank;
     }
 
     [[nodiscard]] uint32_t array_total_elements(size_t i) const noexcept
     {
-        return meta_ ? meta_->fields[i].total_elements : 0;
+        if (!meta_ || i >= field_count())
+        {
+            return 0;
+        }
+        return meta_->fields[i].total_elements;
     }
 
     [[nodiscard]] uint32_t array_element_stride(size_t i) const noexcept
     {
-        return meta_ ? meta_->fields[i].element_stride : 0;
+        if (!meta_ || i >= field_count())
+        {
+            return 0;
+        }
+        return meta_->fields[i].element_stride;
     }
 
     [[nodiscard]] uint32_t array_extent(size_t field_idx, uint8_t dim) const noexcept
     {
-        if (!meta_ || dim >= 4)
+        if (!meta_ || dim >= 4 || field_idx >= field_count())
         {
             return 0;
         }
@@ -336,7 +347,7 @@ public:
     [[nodiscard]] void* array_element_ptr_by_name(void* obj, const char* name, uint32_t element_idx) const noexcept
     {
         const field_meta* f = field_by_name(name);
-        if (!f || element_idx >= f->total_elements)
+        if (!obj || !f || element_idx >= f->total_elements)
         {
             return nullptr;
         }
@@ -413,7 +424,7 @@ public:
     template<typename F>
     void for_each_array_element(void* obj, size_t field_idx, F&& f) const noexcept
     {
-        if (!meta_ || field_idx >= field_count())
+        if (!meta_ || !obj || field_idx >= field_count())
         {
             return;
         }
@@ -451,6 +462,11 @@ public:
         {
             detail::abort_with_location("invoke: method not found or return type mismatch");
         }
+        // 非静态方法禁止空对象 (静态方法允许)
+        if (obj == nullptr && !m->is_static)
+        {
+            detail::abort_with_location("invoke: null object for non-static method");
+        }
         return detail::call_method<R>(m, obj, std::forward<Args>(args)...);
     }
 
@@ -459,9 +475,11 @@ public:
     [[nodiscard]] auto try_invoke(void* obj, const char* name, Args&&... args) const noexcept
     {
         const method_meta* m = detail::resolve_call<R>(meta_, name, args...);
+        // 非静态方法空对象软失败 (静态方法允许)
+        const bool bad_obj = (m != nullptr && obj == nullptr && !m->is_static);
         if constexpr (std::is_void_v<R>)
         {
-            if (m == nullptr)
+            if (m == nullptr || bad_obj)
             {
                 return false;
             }
@@ -470,7 +488,7 @@ public:
         }
         else
         {
-            if (m == nullptr)
+            if (m == nullptr || bad_obj)
             {
                 return std::optional<R>{};
             }
@@ -481,14 +499,38 @@ public:
     // #11 字段路径访问 (支持 "a.b.c" 嵌套路径)
     [[nodiscard]] void* get_by_path(void* obj, const char* path) const noexcept
     {
-        if (!meta_ || !path)
+        return get_by_path_impl(obj, path, 0);
+    }
+
+    [[nodiscard]] const void* get_by_path(const void* obj, const char* path) const noexcept
+    {
+        return get_by_path(const_cast<void*>(obj), path);
+    }
+
+    template<typename T>
+    [[nodiscard]] T* get_by_path_as(void* obj, const char* path) const noexcept
+    {
+        return static_cast<T*>(get_by_path(obj, path));
+    }
+
+    template<typename T>
+    [[nodiscard]] const T* get_by_path_as(const void* obj, const char* path) const noexcept
+    {
+        return get_by_path_as<T>(const_cast<void*>(obj), path);
+    }
+
+private:
+    // 深度守卫: 自指环/超长路径在 256 层截断, 防栈溢出
+    [[nodiscard]] void* get_by_path_impl(void* obj, const char* path, size_t depth) const noexcept
+    {
+        if (!meta_ || !obj || !path || depth >= 256)
         {
             return nullptr;
         }
         const char* dot = std::strchr(path, '.');
         size_t len = dot ? static_cast<size_t>(dot - path) : std::strlen(path);
         // 当前级字段查找
-        size_t n = meta_->field_count.load(std::memory_order_acquire);
+        size_t n = meta_->field_count;
         const field_meta* found = nullptr;
         for (size_t i = 0; i < n; ++i)
         {
@@ -516,24 +558,7 @@ public:
         {
             return nullptr;
         }
-        return query_view(sub, store_).get_by_path(next, dot + 1);
-    }
-
-    [[nodiscard]] const void* get_by_path(const void* obj, const char* path) const noexcept
-    {
-        return get_by_path(const_cast<void*>(obj), path);
-    }
-
-    template<typename T>
-    [[nodiscard]] T* get_by_path_as(void* obj, const char* path) const noexcept
-    {
-        return static_cast<T*>(get_by_path(obj, path));
-    }
-
-    template<typename T>
-    [[nodiscard]] const T* get_by_path_as(const void* obj, const char* path) const noexcept
-    {
-        return get_by_path_as<T>(const_cast<void*>(obj), path);
+        return query_view(sub, store_).get_by_path_impl(next, dot + 1, depth + 1);
     }
 };
 // 软失败查询: 按类型

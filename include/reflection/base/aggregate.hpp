@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -905,6 +904,74 @@ template<typename T>
 inline constexpr size_t field_count_v =
     detect_field_count<std::remove_cv_t<T>, REFLECT_MAX_FIELDS>();
 
+// RO-01: 裸 C 数组成员检测
+// 花括号初始化 T{a, b, c} 遇裸 C 数组成员发生花括号省略 (数组元素逐个吃掉初始化子句),
+// 使 field_count_v 大于真实成员数; 按膨胀计数取名做结构化绑定即报出难以理解的硬错误.
+// 圆括号聚合初始化 T(a, b, c) (C++20 P0960) 不发生花括号省略, 每个实参恰好初始化一个元素,
+// 可接受的最大实参数即真实成员数; 两者不等即含裸数组成员.
+// 嵌套聚合内的裸数组不膨胀 (花括号内为类类型时 any_type 直接转换为嵌套聚合类型, 阻断省略), 不误判.
+//
+// 探测起点取花括号计数: 圆括号初始化不发生花括号省略, 计数恒不超过花括号计数,
+// 无裸数组成员时一次探测即命中, 免去逐级递归实例化开销.
+template<typename T, typename Seq, typename = void>
+struct can_paren_construct : std::false_type {};
+
+template<typename T, size_t... Is>
+struct can_paren_construct<T, std::index_sequence<Is...>,
+    std::void_t<decltype(T(any_type{Is}...))>> : std::true_type {};
+
+template<typename T, size_t N>
+inline constexpr bool can_paren_construct_n_v = can_paren_construct<T, std::make_index_sequence<N>>::value;
+
+template<typename T, size_t N>
+constexpr size_t detect_paren_field_count() noexcept
+{
+    if constexpr (!std::is_aggregate_v<T>)
+    {
+        return 0;
+    }
+    else if constexpr (can_paren_construct_n_v<T, N>)
+    {
+        return N;
+    }
+    else if constexpr (N > 1)
+    {
+        return detect_paren_field_count<T, N - 1>();
+    }
+    else
+    {
+        return 0;
+    }
+}
+
+template<typename T>
+inline constexpr size_t paren_field_count_v =
+    detect_paren_field_count<std::remove_cv_t<T>, field_count_v<T>>();
+
+// 探测可靠性自检: 探针含聚合元素, 按 P0960 应接受由 any_type 转换出的聚合元素.
+// - 不支持圆括号聚合初始化的编译器 (旧版 GCC / Apple Clang) 探测恒失败;
+// - MSVC 拒绝需要用户定义转换的聚合元素, 探测计数少计, 不可据以判定.
+// 两种情形均整体停用本判定 (退回不诊断), 不会把合法聚合误报为含裸数组成员.
+struct paren_init_probe_element
+{
+    int value;
+};
+
+struct paren_init_probe
+{
+    paren_init_probe_element element;
+    double scalar;
+};
+
+inline constexpr bool paren_init_supported_v = can_paren_construct_n_v<paren_init_probe, 2>;
+
+// 裸 C 数组成员: 花括号省略使计数膨胀 (花括号计数 > 成员数), 据此判定 (空聚合计数为 0 不触发)
+template<typename T>
+inline constexpr bool has_raw_array_member_v =
+    std::is_aggregate_v<std::remove_cv_t<T>> &&
+    paren_init_supported_v &&
+    (field_count_v<T> > paren_field_count_v<T>);
+
 // === 宏生成器 ===
 #define REFLECT_VAR(i, data) REFLECT_CAT(m, i)
 #define REFLECT_CALL(i, f) f(REFLECT_CAT(m, i), i);
@@ -914,6 +981,51 @@ inline constexpr size_t field_count_v =
         REFLECT_REPEAT(i, REFLECT_CALL, f) \
     }
 
+// RO-02: 按值结构化绑定求成员 sizeof 之和 (位域可按值绑定, 引用绑定不可)
+// (void) 引用各绑定名: decltype 不计为引用, 否则 MSVC /W4 报 C4189
+#define REFLECT_SIZE_USE(i, data) (void)REFLECT_CAT(m, i);
+#define REFLECT_SIZE_CALL(i, data) + sizeof(decltype(REFLECT_CAT(m, i)))
+#define REFLECT_SIZE_BRANCH(i, data) \
+    else if constexpr (N == i) \
+    { \
+        auto [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj; \
+        REFLECT_REPEAT(i, REFLECT_SIZE_USE, ~) \
+        return 0 REFLECT_REPEAT(i, REFLECT_SIZE_CALL, ~); \
+    }
+
+template<typename T>
+constexpr size_t member_size_sum() noexcept
+{
+    using type = std::remove_cv_t<T>;
+    constexpr size_t N = field_count_v<type>;
+    type obj{};
+    if constexpr (N == 0) { return 0; }
+    REFLECT_REPEAT1(REFLECT_MAX_FIELDS, REFLECT_SIZE_BRANCH, ~)
+    return 0;
+}
+
+// 位域判定: 成员声明类型 sizeof 之和 > 对象 sizeof (位域打包共享存储)
+// 仅限可平凡复制且可默认构造聚合 (按值绑定安全, 不引入新的硬错误);
+// 裸数组已由 RO-01 排除, 避免 arity 错配。
+// 局限: [[no_unique_address]] 空成员/匿名 union 可能误判 (本库未使用)
+template<typename T>
+inline constexpr bool has_bitfield_v = []() constexpr -> bool
+{
+    using type = std::remove_cv_t<T>;
+    if constexpr (std::is_aggregate_v<type> &&
+                  std::is_trivially_copyable_v<type> &&
+                  std::is_default_constructible_v<type> &&
+                  field_count_v<type> > 0 &&
+                  !has_raw_array_member_v<type>)
+    {
+        return member_size_sum<type>() > sizeof(type);
+    }
+    else
+    {
+        return false;
+    }
+}();
+
 template<typename T, typename F>
 LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
 {
@@ -922,6 +1034,14 @@ LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
     static_assert(!exceeds_field_limit_v<type>,
                   "Field count exceeds REFLECT_MAX_FIELDS (max 256): "
                   "register the type with add_type and map all fields via add_fields");
+    static_assert(!has_raw_array_member_v<type>,
+                  "Aggregate has a raw C array member: brace elision inflates the field "
+                  "count and breaks structured binding. Register manually with "
+                  "add_type<T>() + add_field<T,M>(name, &T::member) instead of add_aggregate_type<T>()");
+    static_assert(!has_bitfield_v<type>,
+                  "Aggregate has bitfield members: structured binding cannot bind references "
+                  "to bitfields. Register manually with add_type<T>() + "
+                  "add_field<T,M>(name, &T::member) instead of add_aggregate_type<T>()");
     if constexpr (N == 0) { return; }
     REFLECT_REPEAT1(REFLECT_MAX_FIELDS, REFLECT_BRANCH, ~)
 }
@@ -929,6 +1049,9 @@ LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
 #undef REFLECT_VAR
 #undef REFLECT_CALL
 #undef REFLECT_BRANCH
+#undef REFLECT_SIZE_CALL
+#undef REFLECT_SIZE_USE
+#undef REFLECT_SIZE_BRANCH
 
 } // namespace detail
 } // namespace reflect

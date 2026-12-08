@@ -12,6 +12,8 @@ window.DOCS_DATA['reflection_usage'] = {
 
 提供类型元数据的注册与查询：字段访问、方法调用、枚举互转、继承转型、比较、哈希、构造、容器遍历。注册与查询都通过 \`reflect::manager\` 实例进行，可失败接口返回 \`operating_message\`。
 
+> 线程契约：模块本身单线程，类型注册表不做内部同步；注册、修改与查询须在同一线程内调用。跨线程访问时由调用方自行加锁，或经 thread 模块串行化。
+
 ### 快速上手
 
 注册字段并读写：
@@ -69,8 +71,8 @@ reflect::manager m;
 |------|------|
 | \`add_type<T>()\` | 注册类型元信息，不遍历字段 |
 | \`add_type_as<T>(name)\` | 注册类型并显式指定类型名 |
-| \`add_aggregate_type<T>()\` | 注册类型并自动遍历聚合字段，字段名为 \`field_0\`、\`field_1\`；最多 256 个字段 |
-| \`add_field<T>(name, &T::field)\` | 注册字段，标量与数组自动分派 |
+| \`add_aggregate_type<T>()\` | 注册类型并自动遍历聚合字段，字段名为 \`field_0\`、\`field_1\`；最多 256 个字段；字段数超限、含裸 C 数组成员或位域成员的聚合在编译期被拒绝，改用 \`add_type<T>()\` + \`add_field<T, M>(name, &T::member)\` 手动注册；不可默认构造的聚合可注册，但不会自动遍历字段 |
+| \`add_field<T>(name, &T::field)\` | 注册字段，标量与数组自动分派；C 数组维度上限 4，更高维数组按标量字段注册，不提供数组访问 |
 | \`add_fields<T>(tuple)\` | 批量注册字段，接受 \`{名字, 成员指针}\` 元组 |
 | \`add_method<&T::f>(name)\` | 注册成员方法，指针须为编译期常量 |
 | \`add_method(name, &T::f)\` | 注册成员方法，指针可为运行期值 |
@@ -85,6 +87,9 @@ reflect::manager m;
 | \`add_field_attr<T>(field, key, value)\` | 注册字段属性，键存在时覆盖 |
 | \`set_construct_destruct<T>(create, destroy)\` | 指定构造与析构函数，用于私有构造类型 |
 | \`add_accessed_members<T>()\` | 按 \`reflect_access<T>\` 特化注册全部授信成员 |
+| \`retire_type<T>()\` | 退役类型，元数据保留；之后 \`has<T>()\` 为 false，对其注册字段或方法返回 \`om_err_reflect_type_not_found\`；未注册返回 \`om_err_reflect_type_not_found\`，已退役再次退役返回 \`om_err_reflect_busy\` |
+| \`purge_type<T>()\` | 清除已退役类型的元数据，之后可重新注册；未退役返回 \`om_err_reflect_busy\`，未注册返回 \`om_err_reflect_type_not_found\` |
+| \`rename_type<T>(new_name)\` | 重命名类型并同步更新默认类型名绑定，按名反查随之生效；\`new_name\` 为空返回 \`om_err_reflect_invalid_name\`，已被其它类型占用返回 \`om_err_reflect_duplicate\` |
 | \`freeze()\` / \`unfreeze()\` | 冻结后写接口返回 \`om_err_reflect_frozen\` |
 
 ### 11.2 manager 查询接口
@@ -96,7 +101,7 @@ reflect::manager m;
 | \`has<T>()\` | 类型是否已注册 |
 | \`field<T>(name)\` | 按名取 \`const field_meta*\`，未找到返回 nullptr |
 | \`method<T>(name)\` | 按名取 \`const method_meta*\`，未找到返回 nullptr |
-| \`invoke<R>(out, obj, name, args...)\` | 调用有返回值方法，结果写入 \`out\` |
+| \`invoke<R>(out, obj, name, args...)\` | 调用有返回值方法，结果写入 \`out\`；\`name\` 为空返回 \`om_err_reflect_invalid_name\` |
 | \`invoke_void(obj, name, args...)\` | 调用无返回值方法 |
 | \`try_invoke<R>(obj, name, args...)\` | 软失败调用；\`R=void\` 返回 \`bool\`，否则返回 \`std::optional<R>\` |
 | \`get_fields<T>()\` | 字段遍历视图，支持 range-for |
@@ -117,29 +122,29 @@ reflect::manager m;
 | \`field_count()\` / \`method_count()\` | 字段数 / 方法数 |
 | \`type_id_value()\` | 类型 id |
 | \`meta()\` | 底层 \`const type_meta*\` |
-| \`field(i)\` / \`field_by_name(name)\` | 按索引 / 按名取字段元数据 |
-| \`method(i)\` / \`method_by_name(name)\` | 按索引 / 按名取方法元数据 |
-| \`get<R>(obj, i)\` | 按索引取字段引用 |
+| \`field(i)\` / \`field_by_name(name)\` | 按索引 / 按名取字段元数据；\`i\` 越界终止程序，\`name\` 为空返回 nullptr |
+| \`method(i)\` / \`method_by_name(name)\` | 按索引 / 按名取方法元数据；\`i\` 越界终止程序，\`name\` 为空返回 nullptr |
+| \`get<R>(obj, i)\` | 按索引取字段引用，\`i\` 越界终止程序 |
 | \`get_by_name<R>(obj, name)\` | 按名取字段引用，字段不存在即终止 |
-| \`try_get_by_name<R>(obj, name)\` | 按名取字段指针，未找到返回 nullptr |
-| \`get_ptr(obj, name)\` | 按名取字段 \`void*\` |
-| \`invoke<R>(obj, name, args...)\` | 调用方法，失败即终止 |
-| \`try_invoke<R>(obj, name, args...)\` | 软失败调用，参数或返回类型不匹配即失败 |
+| \`try_get_by_name<R>(obj, name)\` | 按名取字段指针，未找到或 \`obj\` 为空返回 nullptr |
+| \`get_ptr(obj, name)\` | 按名取字段 \`void*\`，未找到或 \`obj\` 为空返回 nullptr |
+| \`invoke<R>(obj, name, args...)\` | 调用方法，失败即终止；\`obj\` 为空且方法非 static 时终止程序，static 方法允许 \`obj\` 为空 |
+| \`try_invoke<R>(obj, name, args...)\` | 软失败调用，参数或返回类型不匹配即失败；\`obj\` 为空且方法非 static 时返回 false / 空 \`optional\`，static 方法允许 \`obj\` 为空 |
 | \`find_overload(name, ids, n_args)\` | 按参数类型 id 精确匹配重载 |
-| \`get_by_path(obj, path)\` | 按 \`a.b.c\` 路径取字段 \`void*\` |
+| \`get_by_path(obj, path)\` | 按 \`a.b.c\` 路径取字段 \`void*\`；路径深度达到 256 或任一级不存在返回 nullptr |
 | \`get_by_path_as<T>(obj, path)\` | 路径访问并转型为 \`T*\` |
 
 字段与数组访问：
 
 | 接口 | 说明 |
 |------|------|
-| \`is_array(i)\` / \`is_array_by_name(name)\` | 字段是否为数组 |
-| \`array_rank(i)\` | 数组维度数（0 为标量，1~4 为数组） |
-| \`array_total_elements(i)\` | 数组总元素数 |
-| \`array_element_stride(i)\` | 元素步长（字节） |
-| \`array_extent(field_idx, dim)\` | 第 \`dim\` 维元素数 |
-| \`array_element_ptr(obj, field_idx, element_idx)\` | 取数组元素指针，越界返回 nullptr |
-| \`array_element_ptr_by_name(obj, name, element_idx)\` | 按名取数组元素指针 |
+| \`is_array(i)\` / \`is_array_by_name(name)\` | 字段是否为数组；\`i\` 越界返回 false |
+| \`array_rank(i)\` | 数组维度数（0 为标量，1~4 为数组；\`i\` 越界返回 0） |
+| \`array_total_elements(i)\` | 数组总元素数；\`i\` 越界返回 0 |
+| \`array_element_stride(i)\` | 元素步长（字节）；\`i\` 越界返回 0 |
+| \`array_extent(field_idx, dim)\` | 第 \`dim\` 维元素数；\`field_idx\` 越界或 \`dim\` 不小于 4 返回 0 |
+| \`array_element_ptr(obj, field_idx, element_idx)\` | 取数组元素指针，\`obj\` 为空或越界返回 nullptr |
+| \`array_element_ptr_by_name(obj, name, element_idx)\` | 按名取数组元素指针，\`obj\` 为空或越界返回 nullptr |
 | \`for_each_array_element(obj, field_idx, f)\` | 遍历数组元素，\`f(ptr, idx, type_id)\` |
 | \`array_get<T>(obj, field_idx, element_idx)\` | 类型安全读取，越界即终止 |
 | \`array_get_by_name<T>(obj, name, element_idx)\` | 按名读取 |
@@ -153,7 +158,7 @@ reflect::manager m;
 |------|------|
 | \`begin()\` / \`end()\` | range-for 迭代器，解引用得到 \`const field_meta&\` / \`const method_meta&\` |
 | \`size()\` / \`empty()\` | 元素数量 |
-| \`operator[](i)\` | 按索引访问 |
+| \`operator[](i)\` | 按索引访问；视图为空或 \`i\` 越界时终止程序 |
 
 ### 11.5 construct_view — 对象构造/销毁
 
@@ -173,9 +178,9 @@ reflect::manager m;
 
 | 接口 | 说明 |
 |------|------|
-| \`is_derived_from(type_id)\` / \`is_derived_from<Base>()\` | 是否继承自指定类型，含间接继承 |
+| \`is_derived_from(type_id)\` / \`is_derived_from<Base>()\` | 是否继承自指定类型，含间接继承；继承链深度超过 64 返回 false |
 | \`is_base_of(type_id)\` / \`is_base_of<Derived>()\` | 是否为指定类型的基类 |
-| \`upcast(derived_obj, base_type_id)\` | 向上转型，失败返回 nullptr |
+| \`upcast(derived_obj, base_type_id)\` | 向上转型，失败或继承链深度超过 64 返回 nullptr |
 | \`upcast<Base>(derived_obj)\` | 模板版本，返回 \`Base*\` |
 | \`base_count()\` / \`derived_count()\` | 直接基类 / 派生类数量 |
 | \`base_type_id_at(idx)\` / \`derived_type_id_at(idx)\` | 按索引取 type_id，越界返回 -1 |
@@ -201,8 +206,8 @@ reflect::manager m;
 
 | 接口 | 说明 |
 |------|------|
-| \`has_attr(field, key)\` | 字段是否含指定属性，\`field\` 可为索引或名称 |
-| \`get_attr(field, key)\` | 取属性值 \`const void_any*\`，失败返回 nullptr |
+| \`has_attr(field, key)\` | 字段是否含指定属性，\`field\` 可为索引或名称；\`key\` 或字段名为空指针返回 false |
+| \`get_attr(field, key)\` | 取属性值 \`const void_any*\`，失败、\`key\` 或字段名为空指针返回 nullptr |
 | \`get_attr_as<V>(field, key)\` | 类型安全取值，返回 \`const V*\` |
 | \`for_each_attr(field_idx, f)\` | 遍历字段属性，\`f(key_hash, void_any&)\` |
 
@@ -216,8 +221,8 @@ reflect::manager m;
 | \`category()\` | 容器类别（\`sequential\` / \`none\`） |
 | \`element_type_id()\` | 元素类型 id |
 | \`size()\` | 元素数 |
-| \`get(index)\` / \`get_as<T>(index)\` | 取元素指针 / 类型安全取 |
-| \`push_back(element)\` / \`push_back<T>(value)\` | 追加元素 |
+| \`get(index)\` / \`get_as<T>(index)\` | 取元素指针 / 类型安全取；\`get_as<T>\` 在元素类型与 \`T\` 不一致时返回 nullptr，越界均返回 nullptr |
+| \`push_back(element)\` / \`push_back<T>(value)\` | 追加元素；模板重载不接受指针类型，传入指针会按 \`push_back(const void*)\` 处理，拷贝该地址处的元素 |
 | \`clear()\` / \`reserve(n)\` | 清空 / 预留容量 |
 | \`for_each(f)\` | 遍历元素，\`f(void* element, size_t index)\` |
 
@@ -248,8 +253,8 @@ reflect::manager m;
 |------|------|
 | \`equal(a, b)\` | 逐字段相等比较，数组逐元素比较 |
 | \`clone(src, dst)\` | 逐字段拷贝构造，\`dst\` 须为未初始化内存 |
-| \`copy_assign(src, dst)\` | 逐字段赋值，\`dst\` 须已构造 |
-| \`destroy_fields(obj)\` | 逐字段析构 |
+| \`copy_assign(src, dst)\` | 逐字段赋值，\`dst\` 须已构造；\`src\` 与 \`dst\` 相同时直接返回 |
+| \`destroy_fields(obj)\` | 逐字段析构；非平凡字段缺少类型操作时终止程序，\`equal\` / \`clone\` / \`copy_assign\` 对此类字段同样终止 |
 
 ### 11.13 hash_view — 字段哈希
 
@@ -377,15 +382,30 @@ struct Wide {
 | 未注册类型注册字段或方法 | 返回 \`om_err_reflect_type_not_found\`，先 \`add_type<T>()\` |
 | \`invoke\` 参数或返回类型不匹配 | 返回 \`om_err_reflect_method_not_found\` |
 | 重复注册同名字段 | 返回 \`om_err_reflect_duplicate\` |
-| 字段名为空 | 返回 \`om_err_reflect_invalid_name\` |
-| 字段数超过 256 | 改用 \`add_type<T>()\` 与 \`add_fields<T>(...)\` 显式注册全部字段 |
+| 重复注册同名同一函数的方法 | 返回 \`om_err_reflect_duplicate\`；同名不同函数的重载允许 |
+| 重复 \`add_base\` 同一基类 | 返回 \`om_err_reflect_duplicate\` |
+| \`add_base\` 形成继承环（含自指） | 返回 \`om_err_invalid_argument\` |
+| 类型名、字段名、方法名、枚举类型名或值名为空 | 返回 \`om_err_reflect_invalid_name\`；\`invoke\` 的 \`name\` 为空同样返回该错误 |
+| 方法形参超过 255 个 | 返回 \`om_err_reflect_limit\`（\`add_method\` / \`add_virtual_method\` / \`add_static_method\`） |
+| 方法返回类型为 \`T&\` / \`T&&\` | 编译期被拒绝，改为返回 \`T*\` |
+| \`invoke\` 的 \`obj\` 为空 | 非 static 方法终止程序，\`try_invoke\` 返回 false / 空 \`optional\`；static 方法允许 \`obj\` 为空 |
+| \`invoke\` 的实参转发 | 右值引用形参、仅可移动的按值形参：实参对象被移动，调用后不可再用；可拷贝的按值形参：拷贝；左值引用形参：传递原对象 |
+| 字段数超过 256 | \`add_aggregate_type<T>()\` 编译期被拒绝，改用 \`add_type<T>()\` 与 \`add_fields<T>(...)\` 显式注册全部字段 |
+| 聚合含裸 C 数组成员或位域成员 | \`add_aggregate_type<T>()\` 编译期被拒绝，改用 \`add_type<T>()\` + \`add_field<T, M>(name, &T::member)\` 手动注册 |
+| 聚合不可默认构造（如含引用成员） | \`add_aggregate_type<T>()\` 注册成功但字段数为 0，用 \`add_field\` 手动注册 |
+| \`add_field_raw\` 的 \`offset\` 超过 \`0xFFFFFFFF\` | 返回 \`om_err_invalid_argument\`，不会截断 |
 | 字段与方法数量 | 按实际注册量增长，不设固定上限 |
 | 存储分配失败 | 返回 \`om_err_out_of_memory\` |
-| 冻结后调用写接口 | 返回 \`om_err_reflect_frozen\` |
+| 冻结后调用写接口（含 \`purge_type\`） | 返回 \`om_err_reflect_frozen\` |
 | 未退休就 \`purge_type\` | 返回 \`om_err_reflect_busy\` |
-| \`array_element_ptr\` 越界 | 返回 nullptr |
+| 已退役类型再次 \`retire_type\` | 返回 \`om_err_reflect_busy\` |
+| 重新注册已退役但未 \`purge_type\` 的类型 | 返回 \`om_err_reflect_busy\`，先 \`purge_type<T>()\` |
+| 数组查询传入越界字段索引 | \`is_array\` 返回 false，\`array_rank\` / \`array_total_elements\` / \`array_element_stride\` / \`array_extent\` 返回 0 |
+| \`array_element_ptr\` 越界或 \`obj\` 为空 | 返回 nullptr |
+| 仅用 \`add_field_raw\` 登记的非平凡字段 | 在 \`destroy_fields\` / \`equal\` / \`clone\` / \`copy_assign\` 中终止程序，改用 \`add_field<T, M>(name, &T::member)\` 登记 |
 | \`clone\` 的 \`dst\` 已构造 | 用 \`copy_assign\` 替代 |
 | \`create_inplace\` 的 \`buf\` 未对齐 | 用 \`alignas(T) char buf[sizeof(T)]\` |
+| 析构函数不可访问的类型 | 可注册；\`destroy()\` / \`destroy_heap()\` 不会调用析构函数，用 \`set_construct_destruct<T>(create, destroy)\` 提供销毁函数 |
 | 类型名、字段名、方法名、枚举项名 | 由调用方传入的字符串必须是静态存储期 |
 
 ### 11.16 私有成员注册方式

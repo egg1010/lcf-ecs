@@ -441,6 +441,11 @@ struct [[deprecated("文本已移除, 此接口为空操作")]] message_snapshot
 };
 
 // snapshot_of 仅服务于 message_snapshot, 一并标记弃用 (避免返回弃用类型触发告警)
+// MSVC 对弃用函数定义内引用弃用类型同样告警 (C4996), 仅在两处定义内部屏蔽
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
 [[deprecated("文本已移除, 此接口为空操作")]]
 [[nodiscard]] inline message_snapshot snapshot_of(const operating_message& om) noexcept
 {
@@ -458,6 +463,9 @@ struct [[deprecated("文本已移除, 此接口为空操作")]] message_snapshot
     std::string_view full = om.text();
     return full.substr(snap.size_);
 }
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 [[deprecated("文本已移除, 此接口为空操作")]]
 inline void om_clear_if_over(operating_message& om, size_t threshold) noexcept

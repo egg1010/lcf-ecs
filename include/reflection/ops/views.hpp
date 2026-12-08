@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +48,7 @@ public:
     // 检查字段是否有指定属性
     [[nodiscard]] bool has_attr(size_t field_idx, const char* key) const noexcept
     {
-        if (!meta_ || field_idx >= meta_->field_count.load(std::memory_order_acquire))
+        if (!meta_ || !key || field_idx >= meta_->field_count)
         {
             return false;
         }
@@ -68,6 +67,10 @@ public:
 
     [[nodiscard]] bool has_attr(const char* field_name, const char* key) const noexcept
     {
+        if (!field_name || !key)
+        {
+            return false;
+        }
         const field_meta* f = meta_ ? field_by_name_impl(field_name) : nullptr;
         if (!f)
         {
@@ -88,7 +91,7 @@ public:
     // 获取属性值 (void_any 指针, 失败返回 nullptr)
     [[nodiscard]] const void_any* get_attr(size_t field_idx, const char* key) const noexcept
     {
-        if (!meta_ || field_idx >= meta_->field_count.load(std::memory_order_acquire))
+        if (!meta_ || !key || field_idx >= meta_->field_count)
         {
             return nullptr;
         }
@@ -107,6 +110,10 @@ public:
 
     [[nodiscard]] const void_any* get_attr(const char* field_name, const char* key) const noexcept
     {
+        if (!field_name || !key)
+        {
+            return nullptr;
+        }
         const field_meta* f = meta_ ? field_by_name_impl(field_name) : nullptr;
         if (!f)
         {
@@ -143,7 +150,7 @@ public:
     template<typename F>
     void for_each_attr(size_t field_idx, F&& f) const noexcept
     {
-        if (!meta_ || field_idx >= meta_->field_count.load(std::memory_order_acquire))
+        if (!meta_ || field_idx >= meta_->field_count)
         {
             return;
         }
@@ -158,7 +165,11 @@ public:
 private:
     [[nodiscard]] const field_meta* field_by_name_impl(const char* name) const noexcept
     {
-        size_t n = meta_->field_count.load(std::memory_order_acquire);
+        if (!name)
+        {
+            return nullptr;
+        }
+        size_t n = meta_->field_count;
         for (size_t i = 0; i < n; ++i)
         {
             if (std::strcmp(meta_->fields[i].name, name) == 0)
@@ -221,7 +232,7 @@ public:
                 {
                     for (uint32_t e = 0; e < s.count; ++e)
                     {
-                        if (!s.ops->equal_fn(s.base + e * s.stride, s.other + e * s.stride))
+                        if (!s.ops->equal_fn(s.base + static_cast<size_t>(e) * s.stride, s.other + static_cast<size_t>(e) * s.stride))
                         {
                             return false;
                         }
@@ -252,7 +263,7 @@ public:
                 {
                     for (uint32_t e = 0; e < s.count; ++e)
                     {
-                        s.ops->copy_construct_fn(pd + e * s.stride, ps + e * s.stride);
+                        s.ops->copy_construct_fn(pd + static_cast<size_t>(e) * s.stride, ps + static_cast<size_t>(e) * s.stride);
                     }
                     return true;
                 }
@@ -272,6 +283,11 @@ public:
         {
             return;
         }
+        // 自赋值早退: 兜底 copy_assign 先析构再重建, src==dst 会损坏对象 (UB)
+        if (src == dst)
+        {
+            return;
+        }
         detail::visit_field_slots(dst, src, *meta_,
             [](const detail::field_slot& s, const field_meta&) noexcept {
                 char* pd = const_cast<char*>(s.base);
@@ -280,7 +296,7 @@ public:
                 {
                     for (uint32_t e = 0; e < s.count; ++e)
                     {
-                        s.ops->copy_assign_fn(pd + e * s.stride, ps + e * s.stride);
+                        s.ops->copy_assign_fn(pd + static_cast<size_t>(e) * s.stride, ps + static_cast<size_t>(e) * s.stride);
                     }
                     return true;
                 }
@@ -304,12 +320,17 @@ public:
             [](const detail::field_slot& s, const field_meta&) noexcept {
                 if (!s.ops || !s.ops->destroy_fn)
                 {
+                    // 与 equal/clone/copy_assign 对齐: 非平凡字段缺操作表须报错, 不可静默跳过致泄漏
+                    if (!s.trivially_copyable)
+                    {
+                        detail::abort_with_location("destroy_fields: field type ops missing for non-trivial field");
+                    }
                     return true;
                 }
                 char* p = const_cast<char*>(s.base);
                 for (uint32_t e = 0; e < s.count; ++e)
                 {
-                    s.ops->destroy_fn(p + e * s.stride);
+                    s.ops->destroy_fn(p + static_cast<size_t>(e) * s.stride);
                 }
                 return true;
             });
@@ -474,6 +495,11 @@ public:
     template<typename T>
     [[nodiscard]] T* get_as(size_t index) const noexcept
     {
+        // 类型守卫: 元素类型不符返回 nullptr, 杜绝静默类型双关
+        if (!ops_ || type_id::get_type_id<T>() != ops_->element_type_id)
+        {
+            return nullptr;
+        }
         void* p = get(index);
         return p ? static_cast<T*>(p) : nullptr;
     }
@@ -488,6 +514,7 @@ public:
     }
 
     template<typename T>
+        requires (!std::is_pointer_v<T>)
     void push_back(const T& value) const noexcept
     {
         push_back(static_cast<const void*>(&value));
@@ -523,7 +550,10 @@ public:
         for (size_t i = 0; i < n; ++i)
         {
             void* elem = ops_->get_index_fn(cont_, i);
-            if (elem) f(elem, i);
+            if (elem)
+            {
+                f(elem, i);
+            }
         }
     }
 };
@@ -675,7 +705,7 @@ public:
             [&h](const detail::field_slot& s, const field_meta&) noexcept {
                 for (uint32_t e = 0; e < s.count; ++e)
                 {
-                    const char* p = s.base + e * s.stride;
+                    const char* p = s.base + static_cast<size_t>(e) * s.stride;
                     if (s.ops && s.ops->hash_fn)
                     {
                         h = fnv1a_mix(h, s.ops->hash_fn(p));
@@ -731,7 +761,16 @@ public:
     // 检查是否继承自 base_type_id (含间接继承)
     [[nodiscard]] bool is_derived_from(int base_type_id) const noexcept
     {
-        if (!meta_)
+        return is_derived_from_impl(base_type_id, 0);
+    }
+
+private:
+    // 递归深度上限: 防环状继承 (A->B->A) 无限递归栈溢出 (注册期环检测见 storage)
+    static constexpr uint32_t max_inheritance_depth = 64;
+
+    [[nodiscard]] bool is_derived_from_impl(int base_type_id, uint32_t depth) const noexcept
+    {
+        if (!meta_ || depth >= max_inheritance_depth)
         {
             return false;
         }
@@ -754,13 +793,15 @@ public:
         for (size_t i = 0; i < n; ++i)
         {
             const type_meta* base = resolve(meta_->base_offsets[i].base_type_id);
-            if (base && inheritance_view(base, store_).is_derived_from(base_type_id))
+            if (base && inheritance_view(base, store_).is_derived_from_impl(base_type_id, depth + 1))
             {
                 return true;
             }
         }
         return false;
     }
+
+public:
 
     template<typename Base>
     [[nodiscard]] bool is_derived_from() const noexcept
@@ -792,7 +833,13 @@ public:
     // 向上转型 (派生类指针 → 基类指针)
     [[nodiscard]] void* upcast(void* derived_obj, int base_type_id) const noexcept
     {
-        if (!meta_ || !derived_obj)
+        return upcast_impl(derived_obj, base_type_id, 0);
+    }
+
+private:
+    [[nodiscard]] void* upcast_impl(void* derived_obj, int base_type_id, uint32_t depth) const noexcept
+    {
+        if (!meta_ || !derived_obj || depth >= max_inheritance_depth)
         {
             return nullptr;
         }
@@ -820,7 +867,7 @@ public:
                 void* intermediate = be.adjust_fn != nullptr
                     ? be.adjust_fn(derived_obj)
                     : static_cast<char*>(derived_obj) + be.offset;
-                void* result = inheritance_view(base, store_).upcast(intermediate, base_type_id);
+                void* result = inheritance_view(base, store_).upcast_impl(intermediate, base_type_id, depth + 1);
                 if (result)
                 {
                     return result;
@@ -829,6 +876,8 @@ public:
         }
         return nullptr;
     }
+
+public:
 
     template<typename Base>
     [[nodiscard]] Base* upcast(void* derived_obj) const noexcept
@@ -943,7 +992,7 @@ public:
         {
             return false;
         }
-        size_t n = meta_->method_count.load(std::memory_order_acquire);
+        size_t n = meta_->method_count;
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = meta_->methods[i];
@@ -962,7 +1011,7 @@ public:
         {
             return -1;
         }
-        size_t n = meta_->method_count.load(std::memory_order_acquire);
+        size_t n = meta_->method_count;
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = meta_->methods[i];

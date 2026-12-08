@@ -26,6 +26,8 @@ window.DOCS_DATA['serialization'] = {
 | 编码器 | 抽象接口 + JSON / 二进制 / Protobuf / FlatBuffers |
 | 安全工具 | 安全限制、base64 / RLE / CRC32C |
 
+> 线程契约：模块本身单线程，不做内部同步；类型登记与存档读写须在同一线程内调用。跨线程访问时由调用方自行加锁，或经 thread 模块串行化。
+
 ### 快速上手
 
 \`\`\`cpp

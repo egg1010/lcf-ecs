@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -44,20 +43,6 @@ namespace reflect {
 
 namespace detail {
 
-struct spinlock_guard
-{
-    std::atomic_flag& flag_;
-    explicit spinlock_guard(std::atomic_flag& f) noexcept : flag_(f)
-    {
-        while (flag_.test_and_set(std::memory_order_acquire))
-        {
-        }
-    }
-    ~spinlock_guard() noexcept { flag_.clear(std::memory_order_release); }
-    spinlock_guard(const spinlock_guard&) = delete;
-    spinlock_guard& operator=(const spinlock_guard&) = delete;
-};
-
 // #12 生成方法参数类型 id 静态数组, 返回指针 (生命周期: 程序结束)
 template<typename MFnType>
 struct static_arg_ids_holder
@@ -98,10 +83,10 @@ template<typename M> struct array_element_of { using type = std::remove_all_exte
 template<typename T, std::size_t N> struct array_element_of<std::array<T, N>> { using type = T; };
 template<typename M> using array_element_of_t = typename array_element_of<M>::type;
 
-// 数组字段类型约束: C 数组或 std::array
+// 数组字段类型约束: C 数组或 std::array (C 数组 rank ≤ 4, 与 extents 容量一致)
 template<typename M>
 concept array_field_type =
-    std::is_bounded_array_v<std::remove_cvref_t<M>> ||
+    (std::is_bounded_array_v<std::remove_cvref_t<M>> && std::rank_v<std::remove_cvref_t<M>> <= 4) ||
     is_std_array_v<std::remove_cvref_t<M>>;
 
 // 成员对象指针约束
@@ -116,6 +101,10 @@ inline void ensure_field_ops() noexcept
         global_ops().register_type_ops<std::remove_cv_t<T>>();
     }
 }
+
+// 析构可访问性探测: 私有析构为 false, 改走类内工厂路径
+template<typename T>
+concept destructible_here = requires(T* p) { p->~T(); };
 
 // 字段标志合成
 constexpr uint8_t field_flags_of(bool is_const, bool is_private) noexcept
@@ -140,7 +129,7 @@ class storage
 {
 public:
     // 槽位表按需增长: 分块分配, 元素地址稳定
-    stable_array<std::atomic<type_meta*>> type_entries_;
+    stable_array<type_meta*> type_entries_;
 
     storage() noexcept = default;
 
@@ -148,11 +137,11 @@ public:
     {
         for (size_t i = 0; i < type_entries_.size(); ++i)
         {
-            delete type_entries_[i].load(std::memory_order_relaxed);
+            delete type_entries_[i];
         }
         for (size_t i = 0; i < enum_entries_.size(); ++i)
         {
-            delete enum_entries_[i].load(std::memory_order_relaxed);
+            delete enum_entries_[i];
         }
     }
 
@@ -170,12 +159,17 @@ public:
         {
             return;
         }
-        type_meta* existing = type_entries_[tid].load(std::memory_order_acquire);
+        type_meta* existing = type_entries_[tid];
         if (existing != nullptr)
         {
-            if (existing->field_count.load(std::memory_order_acquire) == 0)
+            if (existing->field_count == 0)
             {
-                traverse_aggregate_fields<T>(existing);
+                // 与 publish_meta 守卫一致: 非聚合/不可默认构造时优雅跳过
+                if constexpr (std::is_aggregate_v<T> && std::is_default_constructible_v<T>
+                              && detail::field_count_v<T> > 0)
+                {
+                    traverse_aggregate_fields<T>(existing);
+                }
             }
             return;
         }
@@ -191,7 +185,7 @@ public:
         {
             return;
         }
-        type_meta* existing = type_entries_[tid].load(std::memory_order_acquire);
+        type_meta* existing = type_entries_[tid];
         if (existing != nullptr)
         {
             if (existing->name == nullptr && name != nullptr)
@@ -203,7 +197,7 @@ public:
         (void)publish_meta<T, false>(tid, name);
     }
 
-    // 单份元数据发布: 分配 + 填充 + 发布, 冲突时丢弃新对象
+    // 元数据发布: 分配 + 填充 + 发布
     template<typename T, bool Traverse>
     type_meta* publish_meta(int tid, const char* name) noexcept
     {
@@ -214,20 +208,15 @@ public:
         }
         m->type_id = tid;
         fill_type_identity<T>(m, name);
-        if constexpr (Traverse && std::is_aggregate_v<T> && detail::field_count_v<T> > 0)
+        if constexpr (Traverse && std::is_aggregate_v<T> && std::is_default_constructible_v<T>
+                      && detail::field_count_v<T> > 0)
         {
             traverse_aggregate_fields<T>(m);
         }
-        m->state.store(static_cast<uint8_t>(type_state::live), std::memory_order_release);
+        m->state = static_cast<uint8_t>(type_state::live);
 
-        type_meta* expected = nullptr;
-        if (!type_entries_[tid].compare_exchange_strong(
-                expected, m, std::memory_order_release, std::memory_order_acquire))
-        {
-            delete m;
-            return expected;
-        }
-        type_count_.fetch_add(1, std::memory_order_relaxed);
+        type_entries_[tid] = m;
+        ++type_count_;
         return m;
     }
 
@@ -243,7 +232,10 @@ public:
             return;
         }
         type_meta* m = ensure_type_slot<T>(tid);
-        detail::spinlock_guard lock(reg_lock_);
+        if (m == nullptr)
+        {
+            detail::abort_with_location("type slot retired; field registration refused", loc);
+        }
         const size_t offset = detail::offset_of(ptr);
         if (!try_append_field(m, name, offset, type_id::get_type_id<M>(),
                               detail::field_flags_of(std::is_const_v<M>, true), 0, 0, {0, 0, 0, 0},
@@ -269,12 +261,17 @@ public:
         {
             return detail::failure(om_err_reflect_invalid_name);
         }
+        // 偏移边界校验: 杜绝 uint32 截断与越界字段
+        // 手填偏移允许超出 sizeof(T) (第三方布局/容量测试契约); 只拦 uint32 截断
+        if (offset > 0xFFFFFFFFull)
+        {
+            return detail::failure(om_err_invalid_argument);
+        }
         type_meta* m = live_meta<T>();
         if (m == nullptr)
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         if (!try_append_field(m, name, offset, field_type_id, field_flag_private,
                               0, 0, {0, 0, 0, 0}, size, trivially_copyable))
         {
@@ -317,6 +314,10 @@ public:
             return;
         }
         type_meta* m = ensure_type_slot<T>(tid);
+        if (m == nullptr)
+        {
+            detail::abort_with_location("type slot retired; array field registration refused", loc);
+        }
         const size_t offset = detail::offset_of(ptr);
 
         using raw_m = std::remove_cvref_t<M>;
@@ -327,6 +328,7 @@ public:
         if constexpr (std::is_bounded_array_v<raw_m>)
         {
             constexpr uint8_t c_rank = std::rank_v<raw_m>;
+            static_assert(c_rank <= 4, "array field rank exceeds 4 (extents capacity)");
             rank = c_rank;
             if constexpr (c_rank >= 1)
             {
@@ -355,7 +357,6 @@ public:
             elem_tid = type_id::get_type_id<elem>();
         }
 
-        detail::spinlock_guard lock(reg_lock_);
         uint64_t total64 = 1;
         for (uint8_t i = 0; i < rank; ++i)
         {
@@ -389,7 +390,7 @@ public:
         {
             return;
         }
-        if (type_entries_[tid].load(std::memory_order_acquire) == nullptr)
+        if (type_entries_[tid] == nullptr)
         {
             register_type_only<T>(type_name);
         }
@@ -421,31 +422,51 @@ public:
             return;
         }
 
-        type_meta* m = ensure_type_slot<C>(tid);
-
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t midx = m->method_count.load(std::memory_order_relaxed);
-        if (!m->methods.ensure(midx + 1))
+        // 参数数超出 uint8 容量: 清晰 abort, 且不实例化越界 invoker
+        if constexpr (traits::arg_count > 255)
         {
-            detail::abort_with_location("method storage allocation failed", loc);
+            detail::abort_with_location("method arg_count exceeds 255", loc);
         }
+        else
+        {
+            type_meta* m = ensure_type_slot<C>(tid);
+            if (m == nullptr)
+            {
+                detail::abort_with_location("type slot retired; method registration refused", loc);
+            }
 
-        method_meta mm;
-        mm.name = name;
-        mm.arg_count = static_cast<uint8_t>(traits::arg_count);
-        mm.return_type_id = detail::return_type_id<R>();
-        mm.invoker = &detail::mfn_invoker_t<Fn, mfn_type>::invoke;
-        mm.is_const = traits::is_const;
-        mm.is_static = false;
-        mm.arg_type_ids = detail::make_arg_type_ids<mfn_type>();
-        mm.vtable_offset = vt_off;
-        auto fn_copy = Fn;
-        static_assert(sizeof(fn_copy) <= fn_storage_size,
-                      "member function pointer exceeds fn_storage_size");
-        std::memcpy(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy));
-        mm.fn_size = static_cast<uint8_t>(sizeof(fn_copy));
-        m->methods[midx] = mm;
-        m->method_count.store(midx + 1, std::memory_order_release);
+            auto fn_copy = Fn;
+            static_assert(sizeof(fn_copy) <= fn_storage_size,
+                          "member function pointer exceeds fn_storage_size");
+
+            const size_t midx = m->method_count;
+            // 幂等: 同名同函数指针的完全重复注册跳过
+            for (size_t i = 0; i < midx; ++i)
+            {
+                if (method_matches(m->methods[i], name, nullptr, &fn_copy, sizeof(fn_copy)))
+                {
+                    return;
+                }
+            }
+            if (!m->methods.ensure(midx + 1))
+            {
+                detail::abort_with_location("method storage allocation failed", loc);
+            }
+
+            method_meta mm;
+            mm.name = name;
+            mm.arg_count = static_cast<uint8_t>(traits::arg_count);
+            mm.return_type_id = detail::return_type_id<R>();
+            mm.invoker = &detail::mfn_invoker_t<Fn, mfn_type>::invoke;
+            mm.is_const = traits::is_const;
+            mm.is_static = false;
+            mm.arg_type_ids = detail::make_arg_type_ids<mfn_type>();
+            mm.vtable_offset = vt_off;
+            std::memcpy(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy));
+            mm.fn_size = static_cast<uint8_t>(sizeof(fn_copy));
+            m->methods[midx] = mm;
+            m->method_count = midx + 1;
+        }
     }
 
     // 注册静态方法
@@ -464,31 +485,51 @@ public:
             return;
         }
 
-        type_meta* m = ensure_type_slot<C>(tid);
-
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t midx = m->method_count.load(std::memory_order_relaxed);
-        if (!m->methods.ensure(midx + 1))
+        // 参数数超出 uint8 容量: 清晰 abort, 且不实例化越界 invoker
+        if constexpr (traits::arg_count > 255)
         {
-            detail::abort_with_location("method storage allocation failed", loc);
+            detail::abort_with_location("static method arg_count exceeds 255", loc);
         }
+        else
+        {
+            type_meta* m = ensure_type_slot<C>(tid);
+            if (m == nullptr)
+            {
+                detail::abort_with_location("type slot retired; static method registration refused", loc);
+            }
 
-        method_meta mm;
-        mm.name = name;
-        mm.arg_count = static_cast<uint8_t>(traits::arg_count);
-        mm.return_type_id = detail::return_type_id<R>();
-        mm.invoker = &detail::sfn_invoker_t<Fn, mfn_type>::invoke;
-        mm.is_const = false;
-        mm.is_static = true;
-        mm.arg_type_ids = detail::make_arg_type_ids<mfn_type>();
-        mm.vtable_offset = -1;
-        auto fn_copy = Fn;
-        static_assert(sizeof(fn_copy) <= fn_storage_size,
-                      "function pointer exceeds fn_storage_size");
-        std::memcpy(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy));
-        mm.fn_size = static_cast<uint8_t>(sizeof(fn_copy));
-        m->methods[midx] = mm;
-        m->method_count.store(midx + 1, std::memory_order_release);
+            auto fn_copy = Fn;
+            static_assert(sizeof(fn_copy) <= fn_storage_size,
+                          "function pointer exceeds fn_storage_size");
+
+            const size_t midx = m->method_count;
+            // 幂等: 同名同函数指针的完全重复注册跳过
+            for (size_t i = 0; i < midx; ++i)
+            {
+                if (method_matches(m->methods[i], name, nullptr, &fn_copy, sizeof(fn_copy)))
+                {
+                    return;
+                }
+            }
+            if (!m->methods.ensure(midx + 1))
+            {
+                detail::abort_with_location("method storage allocation failed", loc);
+            }
+
+            method_meta mm;
+            mm.name = name;
+            mm.arg_count = static_cast<uint8_t>(traits::arg_count);
+            mm.return_type_id = detail::return_type_id<R>();
+            mm.invoker = &detail::sfn_invoker_t<Fn, mfn_type>::invoke;
+            mm.is_const = false;
+            mm.is_static = true;
+            mm.arg_type_ids = detail::make_arg_type_ids<mfn_type>();
+            mm.vtable_offset = -1;
+            std::memcpy(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy));
+            mm.fn_size = static_cast<uint8_t>(sizeof(fn_copy));
+            m->methods[midx] = mm;
+            m->method_count = midx + 1;
+        }
     }
 
     // 注册成员方法 (运行期指针): 私有函数在类内取地址后交给此处
@@ -518,6 +559,10 @@ public:
         using C = typename traits::class_type;
         using R = typename traits::return_type;
 
+        if (traits::arg_count > 255)
+        {
+            return detail::failure(om_err_reflect_limit);
+        }
         const int tid = type_id::get_type_id<C>();
         if (!ensure_type_slot_index(tid))
         {
@@ -529,8 +574,15 @@ public:
             return detail::failure(om_err_reflect_type_not_found);
         }
 
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t midx = m->method_count.load(std::memory_order_relaxed);
+        const size_t midx = m->method_count;
+        // 查重: 同名同函数指针拒绝 (同名不同签名重载不受影响)
+        for (size_t i = 0; i < midx; ++i)
+        {
+            if (method_matches(m->methods[i], name, nullptr, &ptr, sizeof(ptr)))
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
+        }
         if (!m->methods.ensure(midx + 1))
         {
             return detail::failure(om_err_out_of_memory);
@@ -548,7 +600,7 @@ public:
         std::memcpy(mm.fn_storage.data(), &ptr, sizeof(ptr));
         mm.fn_size = static_cast<uint8_t>(sizeof(ptr));
         m->methods[midx] = mm;
-        m->method_count.store(midx + 1, std::memory_order_release);
+        m->method_count = midx + 1;
         return operating_message{};
     }
 
@@ -578,6 +630,10 @@ public:
         using traits = detail::mfn_traits<Fn>;
         using R = typename traits::return_type;
 
+        if (traits::arg_count > 255)
+        {
+            return detail::failure(om_err_reflect_limit);
+        }
         const int tid = type_id::get_type_id<C>();
         if (!ensure_type_slot_index(tid))
         {
@@ -589,8 +645,15 @@ public:
             return detail::failure(om_err_reflect_type_not_found);
         }
 
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t midx = m->method_count.load(std::memory_order_relaxed);
+        const size_t midx = m->method_count;
+        // 查重: 同名同函数指针拒绝 (同名不同签名重载不受影响)
+        for (size_t i = 0; i < midx; ++i)
+        {
+            if (method_matches(m->methods[i], name, nullptr, &ptr, sizeof(ptr)))
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
+        }
         if (!m->methods.ensure(midx + 1))
         {
             return detail::failure(om_err_out_of_memory);
@@ -608,23 +671,23 @@ public:
         std::memcpy(mm.fn_storage.data(), &ptr, sizeof(ptr));
         mm.fn_size = static_cast<uint8_t>(sizeof(ptr));
         m->methods[midx] = mm;
-        m->method_count.store(midx + 1, std::memory_order_release);
+        m->method_count = midx + 1;
         return operating_message{};
     }
 
-    // 按类型 id 查询 (无锁, acquire)
+    // 按类型 id 查询
     [[nodiscard]] const type_meta* get_type(int tid) const noexcept
     {
         if (!has_type_slot(tid))
         {
             return nullptr;
         }
-        type_meta* m = type_entries_[tid].load(std::memory_order_acquire);
+        type_meta* m = type_entries_[tid];
         if (m == nullptr)
         {
             return nullptr;
         }
-        if (m->state.load(std::memory_order_acquire) != static_cast<uint8_t>(type_state::live))
+        if (m->state != static_cast<uint8_t>(type_state::live))
         {
             return nullptr;
         }
@@ -654,10 +717,19 @@ public:
             return;
         }
 
-        enum_meta* existing = enum_entries_[tid].load(std::memory_order_acquire);
+        enum_meta* existing = enum_entries_[tid];
         if (existing != nullptr)
         {
             return;
+        }
+
+        // 值名空指针守卫 (manager 层预检返回错误码, 直连路径此处诊断)
+        for (const auto& kv : values)
+        {
+            if (kv.second == nullptr)
+            {
+                detail::abort_with_location("enum value name is null");
+            }
         }
 
         enum_meta* em = new (std::nothrow) enum_meta{};
@@ -684,12 +756,7 @@ public:
         }
         em->registered = true;
 
-        enum_meta* expected = nullptr;
-        if (!enum_entries_[tid].compare_exchange_strong(
-                expected, em, std::memory_order_release, std::memory_order_acquire))
-        {
-            delete em;
-        }
+        enum_entries_[tid] = em;
     }
 
     // 只注册枚举的底层类型 (无枚举值表, 供序列化等只需要整型宽度的场景)
@@ -702,7 +769,7 @@ public:
         {
             return;
         }
-        enum_meta* existing = enum_entries_[tid].load(std::memory_order_acquire);
+        enum_meta* existing = enum_entries_[tid];
         if (existing != nullptr)
         {
             return;
@@ -717,12 +784,7 @@ public:
         using UT = std::underlying_type_t<E>;
         em->underlying_type_id = type_id::get_type_id<UT>();
         em->registered = true;
-        enum_meta* expected = nullptr;
-        if (!enum_entries_[tid].compare_exchange_strong(
-                expected, em, std::memory_order_release, std::memory_order_acquire))
-        {
-            delete em;
-        }
+        enum_entries_[tid] = em;
     }
 
     // #3 获取枚举元数据
@@ -732,7 +794,7 @@ public:
         {
             return nullptr;
         }
-        return enum_entries_[tid].load(std::memory_order_acquire);
+        return enum_entries_[tid];
     }
 
     template<typename E>
@@ -753,8 +815,24 @@ public:
         }
         type_meta* dm = ensure_type_slot<Derived>(did);
         type_meta* bm = ensure_type_slot<Base>(bid);
+        if (dm == nullptr || bm == nullptr)
+        {
+            detail::abort_with_location("type slot retired; base registration refused");
+        }
 
-        detail::spinlock_guard lock(reg_lock_);
+        // 查重: 同一基类重复登记幂等跳过
+        for (size_t i = 0; i < dm->base_offsets.size(); ++i)
+        {
+            if (dm->base_offsets[i].base_type_id == bid)
+            {
+                return;
+            }
+        }
+        // 环检测: 基类可达派生类 (含自指) 时拒绝
+        if (base_reaches(bid, did))
+        {
+            detail::abort_with_location("base registration would create a cycle");
+        }
         dm->base_offsets.emplace_back(base_offset_entry{bid, offset, nullptr});
         bm->derived_type_ids.emplace_back(did);
     }
@@ -772,6 +850,10 @@ public:
         }
         type_meta* dm = ensure_type_slot<Derived>(did);
         type_meta* bm = ensure_type_slot<Base>(bid);
+        if (dm == nullptr || bm == nullptr)
+        {
+            detail::abort_with_location("type slot retired; base registration refused");
+        }
 
         base_offset_entry e;
         e.base_type_id = bid;
@@ -781,7 +863,18 @@ public:
             return static_cast<Base*>(static_cast<Derived*>(p));
         };
 
-        detail::spinlock_guard lock(reg_lock_);
+        // 查重: 同一基类重复登记幂等跳过
+        for (size_t i = 0; i < dm->base_offsets.size(); ++i)
+        {
+            if (dm->base_offsets[i].base_type_id == bid)
+            {
+                return;
+            }
+        }
+        if (base_reaches(bid, did))
+        {
+            detail::abort_with_location("base registration would create a cycle");
+        }
         dm->base_offsets.emplace_back(e);
         bm->derived_type_ids.emplace_back(did);
     }
@@ -796,6 +889,10 @@ public:
             return;
         }
         type_meta* m = ensure_type_slot<T>(tid);
+        if (m == nullptr)
+        {
+            detail::abort_with_location("type slot retired; convert registration refused");
+        }
 
         convert_entry e;
         e.target_type_id = type_id::get_type_id<U>();
@@ -803,26 +900,86 @@ public:
         {
             *static_cast<U*>(dst) = static_cast<U>(*static_cast<const T*>(src));
         };
-        detail::spinlock_guard lock(reg_lock_);
         m->converters.emplace_back(e);
     }
 
     // === 冻结与写入门禁 ===
-    void freeze() noexcept { frozen_.store(true, std::memory_order_release); }
-    void unfreeze() noexcept { frozen_.store(false, std::memory_order_release); }
+    void freeze() noexcept { frozen_ = true; }
+    void unfreeze() noexcept { frozen_ = false; }
     [[nodiscard]] bool frozen() const noexcept
     {
-        return frozen_.load(std::memory_order_acquire);
+        return frozen_;
     }
 
     [[nodiscard]] size_t type_count() const noexcept
     {
-        return type_count_.load(std::memory_order_acquire);
+        return type_count_;
     }
 
     [[nodiscard]] bool type_name_taken(const char* name) const noexcept
     {
         return name != nullptr && names_.resolve(std::string_view{name}) >= 0;
+    }
+
+    // 槽位已退休 (区分重注册失败原因: 退休 vs 分配失败)
+    [[nodiscard]] bool type_retired(int tid) const noexcept
+    {
+        if (!has_type_slot(tid))
+        {
+            return false;
+        }
+        const type_meta* m = type_entries_[static_cast<size_t>(tid)];
+        return m != nullptr
+            && m->state == static_cast<uint8_t>(type_state::retired);
+    }
+
+    // 继承可达性: from_tid 沿 base_offsets 能否到达 target_tid (含自指)
+    [[nodiscard]] bool base_reaches(int from_tid, int target_tid) const noexcept
+    {
+        if (from_tid <= 0 || target_tid <= 0)
+        {
+            return false;
+        }
+        if (from_tid == target_tid)
+        {
+            return true;
+        }
+        dense<int> worklist;
+        dense<int> visited;
+        worklist.emplace_back(from_tid);
+        visited.emplace_back(from_tid);
+        for (size_t wi = 0; wi < worklist.size(); ++wi)
+        {
+            const type_meta* cur = get_type(worklist[wi]);
+            if (cur == nullptr)
+            {
+                continue;
+            }
+            const size_t bn = cur->base_offsets.size();
+            for (size_t bi = 0; bi < bn; ++bi)
+            {
+                const int next = cur->base_offsets[bi].base_type_id;
+                if (next == target_tid)
+                {
+                    return true;
+                }
+                bool seen = false;
+                for (size_t vi = 0; vi < visited.size(); ++vi)
+                {
+                    if (visited[vi] == next)
+                    {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen)
+                {
+                    visited.emplace_back(next);
+                    worklist.emplace_back(next);
+                }
+            }
+        }
+        return false;
     }
 
     // === 退休 (标记失效, 内存保留) ===
@@ -834,50 +991,53 @@ public:
         {
             return gate;
         }
-        type_meta* m = live_meta<T>();
+        // 原始槽位查找: 区分 未注册 / 已退休 两种失败语义
+        const int tid = type_id::get_type_id<T>();
+        type_meta* m = has_type_slot(tid)
+            ? type_entries_[tid] : nullptr;
         if (m == nullptr)
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
-        if (m->state.load(std::memory_order_relaxed) != static_cast<uint8_t>(type_state::live))
+        if (m->state == static_cast<uint8_t>(type_state::retired))
         {
-            return detail::failure(om_err_reflect_duplicate);
+            return detail::failure(om_err_reflect_busy);
         }
+
         if (m->name != nullptr)
         {
             (void)names_.unbind(std::string_view{m->name});
         }
-        m->state.store(static_cast<uint8_t>(type_state::retired), std::memory_order_release);
+        m->state = static_cast<uint8_t>(type_state::retired);
         return operating_message{};
     }
 
-    // === 清除 (释放元数据, 要求已退休且无并发读者) ===
+    // === 清除 (释放元数据, 要求已退休) ===
     template<typename T>
     operating_message purge_type() noexcept
     {
+        operating_message gate = check_writable();
+        if (!gate)
+        {
+            return gate;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!has_type_slot(tid))
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        type_meta* m = type_entries_[tid].load(std::memory_order_acquire);
+        type_meta* m = type_entries_[tid];
         if (m == nullptr)
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        if (m->state.load(std::memory_order_acquire) != static_cast<uint8_t>(type_state::retired))
+        if (m->state != static_cast<uint8_t>(type_state::retired))
         {
             return detail::failure(om_err_reflect_busy);
         }
-        type_meta* expected = m;
-        if (!type_entries_[tid].compare_exchange_strong(
-                expected, nullptr, std::memory_order_release, std::memory_order_acquire))
-        {
-            return detail::failure(om_err_reflect_busy);
-        }
+        type_entries_[tid] = nullptr;
         delete m;
-        type_count_.fetch_sub(1, std::memory_order_relaxed);
+        --type_count_;
         return operating_message{};
     }
 
@@ -899,8 +1059,7 @@ public:
         {
             return detail::failure(om_err_reflect_invalid_name);
         }
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t n = m->field_count.load(std::memory_order_relaxed);
+        const size_t n = m->field_count;
         for (size_t i = 0; i < n; ++i)
         {
             if (m->fields[i].name != nullptr && std::strcmp(m->fields[i].name, name) == 0)
@@ -910,7 +1069,7 @@ public:
                     m->fields[j] = std::move(m->fields[j + 1]);
                 }
                 m->fields[n - 1] = field_meta{};
-                m->field_count.store(n - 1, std::memory_order_release);
+                m->field_count = n - 1;
                 return operating_message{};
             }
         }
@@ -963,18 +1122,12 @@ public:
         {
             return detail::failure(om_err_reflect_enum_not_found);
         }
-        enum_meta* em = enum_entries_[tid].load(std::memory_order_acquire);
+        enum_meta* em = enum_entries_[tid];
         if (em == nullptr)
         {
             return detail::failure(om_err_reflect_enum_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
-        enum_meta* expected = em;
-        if (!enum_entries_[tid].compare_exchange_strong(
-                expected, nullptr, std::memory_order_release, std::memory_order_acquire))
-        {
-            return detail::failure(om_err_reflect_busy);
-        }
+        enum_entries_[tid] = nullptr;
         delete em;
         return operating_message{};
     }
@@ -997,7 +1150,6 @@ public:
         const int bid = type_id::get_type_id<B>();
         const int did = type_id::get_type_id<D>();
 
-        detail::spinlock_guard lock(reg_lock_);
         bool removed = false;
         for (size_t i = 0; i < dm->base_offsets.size(); ++i)
         {
@@ -1041,7 +1193,6 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         const int owner = names_.resolve(std::string_view{new_name});
         if (owner >= 0 && owner != m->type_id)
         {
@@ -1053,6 +1204,8 @@ public:
         }
         (void)names_.bind(std::string_view{new_name}, m->type_id);
         m->name = new_name;
+        // 同步进程级 def 名字反查 (序列化存档名反查经此入口)
+        (void)type_id::bind_def_name(new_name, m->type_id);
         return operating_message{};
     }
 
@@ -1074,7 +1227,6 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         field_meta* f = find_field(m, old_name);
         if (f == nullptr)
         {
@@ -1116,12 +1268,17 @@ public:
         {
             return gate;
         }
+        // 偏移边界校验: 杜绝 uint32 截断与越界字段
+        // 只拦 uint32 截断 (与 add_field_raw 一致)
+        if (offset > 0xFFFFFFFFull)
+        {
+            return detail::failure(om_err_invalid_argument);
+        }
         type_meta* m = live_meta<T>();
         if (m == nullptr)
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         field_meta* f = find_field(m, name);
         if (f == nullptr)
         {
@@ -1134,6 +1291,8 @@ public:
         f->array_rank = 0;
         f->total_elements = 0;
         f->element_stride = static_cast<uint32_t>(sizeof(M));
+        // 重绑后补齐字段 ops (非平凡字段 ops 不缺失)
+        detail::ensure_field_ops<std::remove_cv_t<M>>();
         return operating_message{};
     }
 
@@ -1174,7 +1333,6 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         field_meta* f = find_field(m, name);
         if (f == nullptr)
         {
@@ -1202,7 +1360,6 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         field_meta* f = find_field(m, field);
         if (f == nullptr)
         {
@@ -1243,7 +1400,6 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
         m->default_construct_ = create;
         m->free_heap_ = destroy;
         m->has_default_construct = true;
@@ -1272,7 +1428,19 @@ public:
         const int did = type_id::get_type_id<D>();
         const int bid = type_id::get_type_id<B>();
 
-        detail::spinlock_guard lock(reg_lock_);
+        // 查重: 同一基类重复登记拒绝
+        for (size_t i = 0; i < dm->base_offsets.size(); ++i)
+        {
+            if (dm->base_offsets[i].base_type_id == bid)
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
+        }
+        // 环检测: 基类可达派生类 (含自指) 时拒绝
+        if (base_reaches(bid, did))
+        {
+            return detail::failure(om_err_invalid_argument);
+        }
         dm->base_offsets.emplace_back(base_offset_entry{bid, 0, adjust});
         bm->derived_type_ids.emplace_back(did);
         return operating_message{};
@@ -1326,9 +1494,9 @@ private:
         {
             return nullptr;
         }
-        type_meta* m = type_entries_[tid].load(std::memory_order_acquire);
+        type_meta* m = type_entries_[tid];
         if (m == nullptr
-            || m->state.load(std::memory_order_acquire) != static_cast<uint8_t>(type_state::live))
+            || m->state != static_cast<uint8_t>(type_state::live))
         {
             return nullptr;
         }
@@ -1341,7 +1509,7 @@ private:
         {
             return nullptr;
         }
-        const size_t n = m->field_count.load(std::memory_order_relaxed);
+        const size_t n = m->field_count;
         for (size_t i = 0; i < n; ++i)
         {
             if (m->fields[i].name != nullptr && std::strcmp(m->fields[i].name, name) == 0)
@@ -1358,7 +1526,7 @@ private:
         {
             return false;
         }
-        const size_t n = m->field_count.load(std::memory_order_relaxed);
+        const size_t n = m->field_count;
         for (size_t i = 0; i < n; ++i)
         {
             if (m->fields[i].name != nullptr && std::strcmp(m->fields[i].name, name) == 0)
@@ -1399,8 +1567,7 @@ private:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t n = m->method_count.load(std::memory_order_relaxed);
+        const size_t n = m->method_count;
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = m->methods[i];
@@ -1411,7 +1578,7 @@ private:
                     m->methods[j] = m->methods[j + 1];
                 }
                 m->methods[n - 1] = method_meta{};
-                m->method_count.store(n - 1, std::memory_order_release);
+                m->method_count = n - 1;
                 return operating_message{};
             }
         }
@@ -1437,8 +1604,7 @@ private:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        detail::spinlock_guard lock(reg_lock_);
-        const size_t n = m->method_count.load(std::memory_order_relaxed);
+        const size_t n = m->method_count;
         for (size_t i = 0; i < n; ++i)
         {
             method_meta& mm = m->methods[i];
@@ -1457,7 +1623,12 @@ private:
                           uint8_t flags, uint8_t rank, uint32_t total_elements,
                           std::array<uint32_t, 4> extents, uint32_t stride, bool trivial) noexcept
     {
-        const size_t fidx = m->field_count.load(std::memory_order_relaxed);
+        // 防御: 偏移超出 uint32 表示范围时拒绝, 杜绝静默截断
+        if (offset > 0xFFFFFFFFull)
+        {
+            return false;
+        }
+        const size_t fidx = m->field_count;
         if (!m->fields.ensure(fidx + 1))
         {
             return false;
@@ -1469,7 +1640,7 @@ private:
             flags,
             rank, 0, total_elements, extents, stride, trivial, {}
         };
-        m->field_count.store(fidx + 1, std::memory_order_release);
+        m->field_count = fidx + 1;
         return true;
     }
 
@@ -1493,19 +1664,27 @@ private:
                 return new (std::nothrow) T{};
             };
             m->has_default_construct = true;
-            m->free_heap_ = +[](void* obj) noexcept
+            // delete 需要可访问析构: 私有析构时留空, 走类内工厂路径
+            if constexpr (detail::destructible_here<T>)
             {
-                delete static_cast<T*>(obj);
-            };
+                m->free_heap_ = +[](void* obj) noexcept
+                {
+                    delete static_cast<T*>(obj);
+                };
+            }
         }
-        if constexpr (!std::is_trivially_destructible_v<T>)
+        if constexpr (!std::is_trivially_destructible_v<T> && detail::destructible_here<T>)
         {
             m->destruct_ = +[](void* obj) noexcept
             {
                 static_cast<T*>(obj)->~T();
             };
         }
-        detail::global_ops().register_type_ops<T>();
+        // ops 表含 destroy/copy_assign 析构调用: 析构不可访问时跳过注册
+        if constexpr (detail::destructible_here<T>)
+        {
+            detail::global_ops().register_type_ops<T>();
+        }
         if constexpr (detail::sequential_container<T>)
         {
             detail::global_ops().register_sequential<T>();
@@ -1541,11 +1720,11 @@ private:
         {
             std::abort();
         }
-        type_meta* m = type_entries_[tid].load(std::memory_order_acquire);
-        if (m != nullptr
-            && m->state.load(std::memory_order_acquire) == static_cast<uint8_t>(type_state::live))
+        // 既有槽位非 live (已退休): 拒绝返回, 调用方不得向 retired 追加
+        type_meta* m = type_entries_[tid];
+        if (m != nullptr)
         {
-            return m;
+            return m->state == static_cast<uint8_t>(type_state::live) ? m : nullptr;
         }
         type_meta* fresh = new (std::nothrow) type_meta{};
         if (fresh == nullptr)
@@ -1554,33 +1733,30 @@ private:
         }
         fresh->type_id = tid;
         fill_type_identity<T>(fresh, nullptr);
-        fresh->state.store(static_cast<uint8_t>(type_state::live), std::memory_order_release);
-        type_meta* expected = nullptr;
-        if (!type_entries_[tid].compare_exchange_strong(
-                expected, fresh, std::memory_order_release, std::memory_order_acquire))
-        {
-            delete fresh;
-            return expected;
-        }
-        type_count_.fetch_add(1, std::memory_order_relaxed);
+        fresh->state = static_cast<uint8_t>(type_state::live);
+        type_entries_[tid] = fresh;
+        ++type_count_;
         return fresh;
     }
 
-    std::atomic_flag reg_lock_{};
-    stable_array<std::atomic<enum_meta*>> enum_entries_;
+    stable_array<enum_meta*> enum_entries_;
     detail::name_index names_;
-    std::atomic<bool> frozen_{false};
-    std::atomic<size_t> type_count_{0};
+    bool frozen_{false};
+    size_t type_count_{0};
 
-    // 名字绑定: 本地索引 + 进程级 type_id 表
+    // 名字绑定: 本地索引 + 进程级 type_id 表; 冲突上报不静默遮蔽
     void bind_name(type_meta* m, const char* name) noexcept
     {
-        m->name = name;
         if (m->type_id <= 0 || name == nullptr)
         {
+            m->name = name;
             return;
         }
-        (void)names_.bind(std::string_view{name}, m->type_id);
+        if (!names_.bind(std::string_view{name}, m->type_id))
+        {
+            detail::abort_with_location("type name conflict");
+        }
+        m->name = name;
         (void)type_id::bind_def_name(name, m->type_id);
     }
 
@@ -1592,10 +1768,6 @@ private:
             return "field_?";
         }
 
-        static std::atomic_flag name_lock{};
-        while (name_lock.test_and_set(std::memory_order_acquire))
-        {
-        }
         char* p = names[idx].data();
         if (p[0] == '\0')
         {
@@ -1624,7 +1796,6 @@ private:
             }
             p[i] = '\0';
         }
-        name_lock.clear(std::memory_order_release);
         return p;
     }
 };

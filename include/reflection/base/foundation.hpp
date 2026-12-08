@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -187,6 +186,9 @@ LCF_FORCE_INLINE M& ub_access(T& obj, size_t offset) noexcept
 {
     M T::*mptr = nullptr;
     size_t raw = offset;
+    // 成员指针超出 size_t 容量 (MSVC 多/虚继承 16/24B) 时编译期拒绝, 防越界读
+    static_assert(sizeof(mptr) <= sizeof(raw),
+                  "ub_access: member pointer larger than size_t on this ABI");
     std::memcpy(&mptr, &raw, sizeof(mptr));
     return obj.*mptr;
 }

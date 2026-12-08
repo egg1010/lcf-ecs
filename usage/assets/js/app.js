@@ -17,6 +17,7 @@
     { id: 'thread',        name: '多线程',      name_en: 'Threading',      icon: 'X', band: 'api',     entry: 'thread/manager.hpp' },
     { id: 'config',        name: '宏配置',      name_en: 'Macros',         icon: '#', band: 'config' },
     { id: 'containers',    name: '容器',        name_en: 'Containers',     icon: 'C', band: 'modules' },
+    { id: 'log',           name: '日志',        name_en: 'Logging',        icon: 'L', band: 'modules' },
     { id: 'allocators',    name: '内存分配器',  name_en: 'Allocators',     icon: 'A', band: 'modules' },
     { id: 'algorithms',    name: '算法',        name_en: 'Algorithms',     icon: 'S', band: 'modules' },
     { id: 'codec',         name: '编解码',      name_en: 'Codec',          icon: 'D', band: 'modules' },

@@ -68,13 +68,18 @@ public:
 
     [[nodiscard]] size_t size() const noexcept
     {
-        return meta_ ? meta_->field_count.load(std::memory_order_acquire) : 0;
+        return meta_ ? meta_->field_count : 0;
     }
 
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
     [[nodiscard]] const field_meta& operator[](size_t i) const noexcept
     {
+        // 空视图/越界清晰 abort, 不静默越界读
+        if (!meta_ || i >= size())
+        {
+            detail::abort_with_location("field_view: index out of range");
+        }
         return meta_->fields[i];
     }
 
@@ -130,13 +135,18 @@ public:
 
     [[nodiscard]] size_t size() const noexcept
     {
-        return meta_ ? meta_->method_count.load(std::memory_order_acquire) : 0;
+        return meta_ ? meta_->method_count : 0;
     }
 
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
     [[nodiscard]] const method_meta& operator[](size_t i) const noexcept
     {
+        // 空视图/越界清晰 abort, 不静默越界读
+        if (!meta_ || i >= size())
+        {
+            detail::abort_with_location("method_view: index out of range");
+        }
         return meta_->methods[i];
     }
 
@@ -189,6 +199,11 @@ public:
         store_.register_type_only<T>(name);
         if (store_.get_type(type_id::get_type_id<T>()) == nullptr)
         {
+            // 已退休槽位重注册: 报 busy, 不误报 OOM
+            if (store_.type_retired(type_id::get_type_id<T>()))
+            {
+                return detail::failure(om_err_reflect_busy);
+            }
             return detail::failure(om_err_out_of_memory);
         }
         return operating_message{};
@@ -212,6 +227,11 @@ public:
         store_.register_type<T>(name);
         if (store_.get_type(type_id::get_type_id<T>()) == nullptr)
         {
+            // 已退休槽位重注册: 报 busy, 不误报 OOM
+            if (store_.type_retired(type_id::get_type_id<T>()))
+            {
+                return detail::failure(om_err_reflect_busy);
+            }
             return detail::failure(om_err_out_of_memory);
         }
         return operating_message{};
@@ -295,13 +315,34 @@ public:
         }
         using traits = detail::mfn_traits<decltype(Fn)>;
         using C = typename traits::class_type;
-        query_view q(store_.get_type(type_id::get_type_id<C>()));
-        if (!q.valid())
+        // 参数数超出 uint8 容量: 拒绝, 不静默截断
+        if constexpr (traits::arg_count > 255)
         {
-            return detail::failure(om_err_reflect_type_not_found);
+            return detail::failure(om_err_reflect_limit);
         }
-        store_.register_method<Fn>(name);
-        return operating_message{};
+        else
+        {
+            query_view q(store_.get_type(type_id::get_type_id<C>()));
+            if (!q.valid())
+            {
+                return detail::failure(om_err_reflect_type_not_found);
+            }
+            // 查重: 同名且同函数字节视为重复 (同名不同重载保留)
+            auto fn_copy = Fn;
+            static_assert(sizeof(fn_copy) <= fn_storage_size, "member function pointer too large");
+            for (size_t i = 0; i < q.method_count(); ++i)
+            {
+                const method_meta& mm = q.method(i);
+                if (mm.name != nullptr && std::strcmp(mm.name, name) == 0
+                    && mm.fn_size == sizeof(fn_copy)
+                    && std::memcmp(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy)) == 0)
+                {
+                    return detail::failure(om_err_reflect_duplicate);
+                }
+            }
+            store_.register_method<Fn>(name);
+            return operating_message{};
+        }
     }
 
     // 运行期指针: 私有函数在类内取地址后传入, 不要求 constexpr
@@ -385,13 +426,34 @@ public:
         }
         using traits = detail::mfn_traits<decltype(Fn)>;
         using C = typename traits::class_type;
-        query_view q(store_.get_type(type_id::get_type_id<C>()));
-        if (!q.valid())
+        // 参数数超出 uint8 容量: 拒绝, 不静默截断
+        if constexpr (traits::arg_count > 255)
         {
-            return detail::failure(om_err_reflect_type_not_found);
+            return detail::failure(om_err_reflect_limit);
         }
-        store_.register_method<Fn>(name, vtable_offset);
-        return operating_message{};
+        else
+        {
+            query_view q(store_.get_type(type_id::get_type_id<C>()));
+            if (!q.valid())
+            {
+                return detail::failure(om_err_reflect_type_not_found);
+            }
+            // 查重: 同名且同函数字节视为重复 (同名不同重载保留)
+            auto fn_copy = Fn;
+            static_assert(sizeof(fn_copy) <= fn_storage_size, "member function pointer too large");
+            for (size_t i = 0; i < q.method_count(); ++i)
+            {
+                const method_meta& mm = q.method(i);
+                if (mm.name != nullptr && std::strcmp(mm.name, name) == 0
+                    && mm.fn_size == sizeof(fn_copy)
+                    && std::memcmp(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy)) == 0)
+                {
+                    return detail::failure(om_err_reflect_duplicate);
+                }
+            }
+            store_.register_method<Fn>(name, vtable_offset);
+            return operating_message{};
+        }
     }
 
     template<typename C, auto Fn>
@@ -406,12 +468,35 @@ public:
         {
             return detail::failure(om_err_reflect_invalid_name);
         }
-        if (store_.get_type(type_id::get_type_id<C>()) == nullptr)
+        query_view q(store_.get_type(type_id::get_type_id<C>()));
+        if (!q.valid())
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        store_.register_static_method<C, Fn>(name);
-        return operating_message{};
+        using traits = detail::mfn_traits<decltype(Fn)>;
+        // 参数数超出 uint8 容量: 拒绝, 不静默截断
+        if constexpr (traits::arg_count > 255)
+        {
+            return detail::failure(om_err_reflect_limit);
+        }
+        else
+        {
+            // 查重: 同名且同函数字节视为重复 (同名不同重载保留)
+            auto fn_copy = Fn;
+            static_assert(sizeof(fn_copy) <= fn_storage_size, "function pointer too large");
+            for (size_t i = 0; i < q.method_count(); ++i)
+            {
+                const method_meta& mm = q.method(i);
+                if (mm.name != nullptr && std::strcmp(mm.name, name) == 0
+                    && mm.fn_size == sizeof(fn_copy)
+                    && std::memcmp(mm.fn_storage.data(), &fn_copy, sizeof(fn_copy)) == 0)
+                {
+                    return detail::failure(om_err_reflect_duplicate);
+                }
+            }
+            store_.register_static_method<C, Fn>(name);
+            return operating_message{};
+        }
     }
 
     // === 增: 枚举 ===
@@ -431,6 +516,14 @@ public:
         if (store_.find_enum<E>() != nullptr)
         {
             return detail::failure(om_err_reflect_duplicate);
+        }
+        // 值名预检: 空名拒绝, 不进哈希
+        for (const auto& kv : items)
+        {
+            if (kv.second == nullptr || kv.second[0] == '\0')
+            {
+                return detail::failure(om_err_reflect_invalid_name);
+            }
         }
         store_.register_enum<E>(type_name, items);
         if (store_.find_enum<E>() == nullptr)
@@ -453,6 +546,22 @@ public:
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
+        const int did = type_id::get_type_id<D>();
+        const int bid = type_id::get_type_id<B>();
+        const type_meta* dm = store_.get_type(did);
+        // 查重: 同一基类重复登记拒绝
+        for (size_t i = 0; i < dm->base_offsets.size(); ++i)
+        {
+            if (dm->base_offsets[i].base_type_id == bid)
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
+        }
+        // 环检测: 基类可达派生类 (含自指) 时拒绝
+        if (store_.base_reaches(bid, did))
+        {
+            return detail::failure(om_err_invalid_argument);
+        }
         store_.register_base_typed<D, B>();
         return operating_message{};
     }
@@ -468,6 +577,22 @@ public:
         if (!has<D>() || !has<B>())
         {
             return detail::failure(om_err_reflect_type_not_found);
+        }
+        const int did = type_id::get_type_id<D>();
+        const int bid = type_id::get_type_id<B>();
+        const type_meta* dm = store_.get_type(did);
+        // 查重: 同一基类重复登记拒绝
+        for (size_t i = 0; i < dm->base_offsets.size(); ++i)
+        {
+            if (dm->base_offsets[i].base_type_id == bid)
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
+        }
+        // 环检测: 基类可达派生类 (含自指) 时拒绝
+        if (store_.base_reaches(bid, did))
+        {
+            return detail::failure(om_err_invalid_argument);
         }
         store_.register_base<D, B>(offset);
         return operating_message{};
@@ -649,6 +774,10 @@ public:
     template<typename R, typename T, typename... Args>
     operating_message invoke(R& out, T& obj, const char* name, Args&&... args) noexcept
     {
+        if (name == nullptr)
+        {
+            return detail::failure(om_err_reflect_invalid_name);
+        }
         query_view q(store_.get_type(type_id::get_type_id<T>()));
         if (!q.valid())
         {
@@ -667,6 +796,10 @@ public:
     template<typename T, typename... Args>
     operating_message invoke_void(T& obj, const char* name, Args&&... args) noexcept
     {
+        if (name == nullptr)
+        {
+            return detail::failure(om_err_reflect_invalid_name);
+        }
         query_view q(store_.get_type(type_id::get_type_id<T>()));
         if (!q.valid())
         {
