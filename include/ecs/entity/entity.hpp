@@ -5,22 +5,26 @@
 namespace ecs
 {
 
-// entity: 64 位句柄, 低 32 位 index, 高 32 位 version
-// 单一 handle_ 存储 + 移位/掩码访问: 端序无关, constexpr 安全, 无 union 双关 UB
+// entity: 生成式索引, 两个成员 index_ (槽位) + version_ (代际)
+// 直接成员存储, 无 union 双关; handle() 按需打包成 64 位键 (index 低 32 | version 高 32)
 struct entity
 {
-    uint64_t handle_;
+    uint32_t index_;
+    uint32_t version_;
 
-    constexpr entity() noexcept : handle_(0) {}
-    constexpr entity(uint32_t idx, uint32_t v) noexcept
-        : handle_(static_cast<uint64_t>(idx) | (static_cast<uint64_t>(v) << 32)) {}
+    constexpr entity() noexcept : index_(0), version_(0) {}
+    constexpr entity(uint32_t idx, uint32_t v) noexcept : index_(idx), version_(v) {}
 
-    constexpr uint32_t index() const noexcept { return static_cast<uint32_t>(handle_); }
-    constexpr uint32_t version() const noexcept { return static_cast<uint32_t>(handle_ >> 32); }
+    constexpr uint32_t index() const noexcept { return index_; }
+    constexpr uint32_t version() const noexcept { return version_; }
+    constexpr uint64_t handle() const noexcept
+    {
+        return static_cast<uint64_t>(index_) | (static_cast<uint64_t>(version_) << 32);
+    }
 
-    constexpr bool operator==(const entity& other) const noexcept { return handle_ == other.handle_; }
-    constexpr bool operator!=(const entity& other) const noexcept { return handle_ != other.handle_; }
-    constexpr bool is_valid() const noexcept { return handle_ != 0; }
+    constexpr bool operator==(const entity& other) const noexcept { return index_ == other.index_ && version_ == other.version_; }
+    constexpr bool operator!=(const entity& other) const noexcept { return !(*this == other); }
+    constexpr bool is_valid() const noexcept { return index_ != 0 || version_ != 0; }
 };
 
 static_assert(sizeof(entity) == 8, "entity must be 8 bytes");
@@ -33,7 +37,7 @@ namespace std
     {
         size_t operator()(const ecs::entity& e) const
         {
-            return hash<uint64_t>()(e.handle_);
+            return hash<uint64_t>()(e.handle());
         }
     };
 }

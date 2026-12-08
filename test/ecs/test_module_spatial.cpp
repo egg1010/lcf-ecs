@@ -125,7 +125,7 @@ struct ref_grid
             }
             if (inside)
             {
-                out.push_back(rp.first.handle_);
+                out.push_back(rp.first.handle());
             }
         }
         std::sort(out.begin(), out.end());
@@ -147,7 +147,7 @@ struct ref_grid
             }
             if (dist2 <= r2)
             {
-                out.push_back(rp.first.handle_);
+                out.push_back(rp.first.handle());
             }
         }
         std::sort(out.begin(), out.end());
@@ -182,8 +182,8 @@ struct ref_grid
                 }
                 if (adjacent)
                 {
-                    const uint64_t a = pts[i].first.handle_;
-                    const uint64_t b = pts[j].first.handle_;
+                    const uint64_t a = pts[i].first.handle();
+                    const uint64_t b = pts[j].first.handle();
                     out.emplace_back(a < b ? a : b, a < b ? b : a);
                 }
             }
@@ -200,7 +200,7 @@ std::vector<uint64_t> got_aabb(const Grid& g, const typename Grid::position_type
                                const typename Grid::position_type& hi)
 {
     std::vector<uint64_t> out;
-    g.query_aabb(lo, hi, [&out](ecs::entity e) { out.push_back(e.handle_); });
+    g.query_aabb(lo, hi, [&out](ecs::entity e) { out.push_back(e.handle()); });
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -210,7 +210,7 @@ std::vector<uint64_t> got_radius(const Grid& g, const typename Grid::position_ty
                                  typename Grid::position_type::value_type r)
 {
     std::vector<uint64_t> out;
-    g.query_radius(c, r, [&out](ecs::entity e) { out.push_back(e.handle_); });
+    g.query_radius(c, r, [&out](ecs::entity e) { out.push_back(e.handle()); });
     std::sort(out.begin(), out.end());
     return out;
 }
@@ -221,8 +221,8 @@ std::vector<std::pair<uint64_t, uint64_t>> got_pairs(const Grid& g)
     std::vector<std::pair<uint64_t, uint64_t>> out;
     g.query_pairs([&out](ecs::entity a, ecs::entity b)
     {
-        const uint64_t x = a.handle_;
-        const uint64_t y = b.handle_;
+        const uint64_t x = a.handle();
+        const uint64_t y = b.handle();
         out.emplace_back(x < y ? x : y, x < y ? y : x);
     });
     std::sort(out.begin(), out.end());
@@ -625,10 +625,10 @@ int main(int argc, char** argv)
             const pos2 c = ref.pts[k].second;
             const float r = rnd_pos<float, 1>(1.0f, 20.0f)[0];
             std::vector<uint64_t> got;
-            const size_t n = g.for_each_neighbor(e, r, [&got](ecs::entity o) { got.push_back(o.handle_); });
+            const size_t n = g.for_each_neighbor(e, r, [&got](ecs::entity o) { got.push_back(o.handle()); });
             std::sort(got.begin(), got.end());
             std::vector<uint64_t> expect = ref.radius(c, r);
-            expect.erase(std::remove(expect.begin(), expect.end(), e.handle_), expect.end());
+            expect.erase(std::remove(expect.begin(), expect.end(), e.handle()), expect.end());
             if (n == expect.size() && got == expect) { ++matched; }
         }
         t_check_eq("30 邻居查询全对拍", matched, size_t(30));
@@ -938,7 +938,7 @@ int main(int argc, char** argv)
         t_check("vector aabb 内容一致", got_aabb(g, lo, hi) == [&out]()
         {
             std::vector<uint64_t> v;
-            for (const auto& e : out) { v.push_back(e.handle_); }
+            for (const auto& e : out) { v.push_back(e.handle()); }
             std::sort(v.begin(), v.end());
             return v;
         }());

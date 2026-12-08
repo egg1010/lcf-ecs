@@ -61,7 +61,7 @@ public:
 			report_(om_err_invalid_argument);
 			return false;
 		}
-		if (entity_map_.find(e.handle_) != npos)
+		if (entity_map_.find(e.handle()) != npos)
 		{
 			report_(om_err_already_exists);
 			return false;
@@ -89,7 +89,7 @@ public:
 		n.ent = e;
 		n.pos = p;
 		link_node_(ni, bi);
-		entity_map_.insert(e.handle_, ni);
+		entity_map_.insert(e.handle(), ni);
 		++active_size_;
 		return true;
 	}
@@ -106,7 +106,7 @@ public:
 			report_(om_err_invalid_argument);
 			return false;
 		}
-		const uint32_t ni = entity_map_.find(e.handle_);
+		const uint32_t ni = entity_map_.find(e.handle());
 		if (ni == npos)
 		{
 			report_(om_err_not_found);
@@ -139,14 +139,14 @@ public:
 			report_(om_err_invalid_entity);
 			return false;
 		}
-		const uint32_t ni = entity_map_.find(e.handle_);
+		const uint32_t ni = entity_map_.find(e.handle());
 		if (ni == npos)
 		{
 			report_(om_err_not_found);
 			return false;
 		}
 		unlink_node_(ni);
-		entity_map_.erase(e.handle_);
+		entity_map_.erase(e.handle());
 		nodes_[ni].ent = entity{};
 		nodes_[ni].next = free_node_head_;
 		free_node_head_ = ni;
@@ -276,7 +276,7 @@ public:
 			report_(om_err_invalid_argument);
 			return 0;
 		}
-		const uint32_t ni = entity_map_.find(e.handle_);
+		const uint32_t ni = entity_map_.find(e.handle());
 		if (ni == npos)
 		{
 			report_(om_err_not_found);
@@ -382,7 +382,7 @@ public:
 
 	bool contains(entity e) const noexcept
 	{
-		return e.is_valid() && entity_map_.find(e.handle_) != npos;
+		return e.is_valid() && entity_map_.find(e.handle()) != npos;
 	}
 
 	const position_type* position_of(entity e) const noexcept
@@ -391,7 +391,7 @@ public:
 		{
 			return nullptr;
 		}
-		const uint32_t ni = entity_map_.find(e.handle_);
+		const uint32_t ni = entity_map_.find(e.handle());
 		return ni == npos ? nullptr : &nodes_[ni].pos;
 	}
 

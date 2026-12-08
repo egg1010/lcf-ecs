@@ -91,7 +91,7 @@ private:
     }
 
     // hot set cache storage — 16B 紧凑布局 (原 32B alignas(32) 浪费 12B/entry)
-    //   entity_key = entity_index(低32) | version(高32), 与 entity.handle_ 一致
+    //   entity_key = entity_index(低32) | version(高32), 与 entity.handle() 一致
     //   epoch_lo: 位置纪元低 32 位, 仅槽位变动操作递增 (add 纯追加不递增, 热集跨 add 有效)
     struct hot_entry_
     {
@@ -609,10 +609,10 @@ private:
     // 16B 紧凑布局: entity_key (64b) + dense_index (32b) + pool_version_lo (32b)
     //   hit 判断: entity_key 匹配 + pool_version_lo 匹配 (2 次独立比较, 可并行发射)
 
-    // 从 entity 构造 key (handle_ 即 index 低 32 | version 高 32)
+    // 从 entity 构造 key (handle() 即 index 低 32 | version 高 32)
     static uint64_t make_entity_key_(entity e) noexcept
     {
-        return e.handle_;
+        return e.handle();
     }
 
     void hot_set_update_(uint32_t entity_index, uint32_t dense_index, uint32_t version) noexcept

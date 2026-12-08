@@ -45,7 +45,7 @@ void touch_tags()
 std::vector<ecs::entity> sorted_handles(std::vector<ecs::entity> v)
 {
     std::sort(v.begin(), v.end(), [](ecs::entity a, ecs::entity b) {
-        return a.handle_ < b.handle_;
+        return a.handle() < b.handle();
     });
     return v;
 }
