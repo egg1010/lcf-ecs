@@ -204,6 +204,7 @@ bool utf8_encode_one(uint32_t cp, uint8_t* buf, size_t* out_len) noexcept
 size_t count_codepoints(const uint8_t* p, const uint8_t* end) noexcept
 {
     size_t count = 0;
+    if (p == nullptr) return 0;   // 空串: 避免 null+偏移 的指针算术 UB
     const __m128i mask_C0 = _mm_set1_epi8(static_cast<char>(0xC0));
     const __m128i mask_80 = _mm_set1_epi8(static_cast<char>(0x80));
     while (p + 32 <= end)
@@ -258,6 +259,7 @@ size_t count_codepoints(const uint8_t* p, const uint8_t* end) noexcept
 size_t count_codepoints(const uint8_t* p, const uint8_t* end) noexcept
 {
     size_t count = 0;
+    if (p == nullptr) return 0;   // 空串: 避免 null+偏移 的指针算术 UB
     while (p + 32 <= end)
     {
         uint64_t c0, c1, c2, c3;

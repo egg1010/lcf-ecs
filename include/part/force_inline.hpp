@@ -138,7 +138,9 @@
 //   MSVC 没有函数级 target 属性, AVX2 intrinsic 需要全局 /arch:AVX2 才安全;
 //   在未启用该选项的构建上会生成非法指令 (0xC000001D), 因此 MSVC 一律走标量路径。
 //   GCC/Clang 用 gnu::target 做函数级隔离, 运行时检测后才进入。
-#if (defined(__GNUC__) || defined(__clang__)) && LCF_HAS_X86_SIMD
+//   clang-cl 虽定义 __clang__ 但同时定义 _MSC_VER, 其链接器不提供 __cpu_model/__cpu_indicator_init,
+//   故 CPU 检测排除 _MSC_VER, 让 clang-cl 走下方 MSVC 的 __cpuid 路径 (target 属性仍保留)。
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && LCF_HAS_X86_SIMD
 #define LCF_CPU_HAS_AVX2() (__builtin_cpu_supports("avx2") != 0)
 #else
 #define LCF_CPU_HAS_AVX2() false
@@ -153,7 +155,7 @@
 #endif
 
 // 运行时 SSE4.2 检测 (CRC32C 派发用, 进入硬件路径前必须先检测)
-#if (defined(__GNUC__) || defined(__clang__)) && LCF_HAS_X86_SIMD
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && LCF_HAS_X86_SIMD
 #define LCF_CPU_HAS_SSE42() (__builtin_cpu_init(), __builtin_cpu_supports("sse4.2") != 0)
 #elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
 #include <intrin.h>

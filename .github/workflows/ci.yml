@@ -52,7 +52,7 @@ jobs:
             os: ubuntu-24.04
             toolchain: clang
             cxx: clang++-18
-            apt: clang-18 libc++-18-dev libc++abi-18-dev
+            apt: clang-19 libc++-19-dev libc++abi-19-dev
             cmake_flags: >-
               -DCMAKE_CXX_FLAGS="-stdlib=libc++"
               -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi"
@@ -199,6 +199,8 @@ jobs:
         run: cmake --build build-asan --parallel 2
 
       - name: test
+        env:
+          ASAN_OPTIONS: allocator_may_return_null=1
         run: |
           set +e
           ctest --test-dir build-asan -E "test_perf" --output-on-failure --timeout 900
@@ -237,6 +239,8 @@ jobs:
         run: cmake --build build-gcc-asan --parallel 2
 
       - name: test
+        env:
+          ASAN_OPTIONS: allocator_may_return_null=1
         run: |
           set +e
           ctest --test-dir build-gcc-asan -E "test_perf" --output-on-failure --timeout 900
@@ -272,7 +276,7 @@ jobs:
       - name: test
         # 排除未参与并发门禁的性能基准, 其余线程/任务图/应用路径全部纳入
         env:
-          TSAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1:allocator_may_return_null=1
         run: |
           set +e
           setarch "$(uname -m)" -R ctest --test-dir build-tsan -E "test_perf" --output-on-failure --timeout 900
@@ -312,7 +316,7 @@ jobs:
 
       - name: test
         env:
-          TSAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1:allocator_may_return_null=1
         run: |
           set +e
           setarch "$(uname -m)" -R ctest --test-dir build-gcc-tsan -E "test_perf" --output-on-failure --timeout 900

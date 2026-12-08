@@ -9,14 +9,16 @@ struct entity
     constexpr entity() noexcept : handle_(0) {}
     constexpr entity(uint32_t idx, uint32_t v) noexcept : parts_{idx, v} {}
 
+    struct parts_t
+    {
+        uint32_t index_;
+        uint32_t version_;
+    };
+
     union
     {
         uint64_t handle_;
-        struct
-        {
-            uint32_t index_;
-            uint32_t version_;
-        } parts_;
+        parts_t parts_;
     };
 
     constexpr bool operator==(const entity& other) const noexcept { return handle_ == other.handle_; }
