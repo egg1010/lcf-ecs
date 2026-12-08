@@ -183,6 +183,9 @@ private:
     dense<uint32_t> dense_;
     // 与 dense_ 同步的 version 数组, 用于遍历时直接读连续内存, 避免 sparse_entry 间接查找
     dense<uint32_t> versions_;
+    // 粘性标志: 曾有 version 0 的实体进入本集合 (独立使用时 entity(idx,0) 合法)。
+    // 置位后 versions_[i]!=0 不再是权威判活依据, 过滤遍历回退 sparse 查找; clear 时复位
+    bool has_zero_version_live_{false};
     size_t live_count_{0};
     int type_id_{-1};
 
@@ -1238,6 +1241,7 @@ private:
                 }
                 return true;
             }
+            if (e.version() == 0) [[unlikely]] has_zero_version_live_ = true;
             if (e.index() > max_index) max_index = e.index();
             if (i > 0 && e.index() <= entities[i - 1].index()) monotonic = false;
             if (all_new && e.index() < sparse_size_ && sparse_version_at(e.index()) == e.version())
@@ -1511,6 +1515,7 @@ public:
         hot_set_clear_();
         dense_.clear();
         versions_.clear();
+        has_zero_version_live_ = false;
         entity_change_tracking_.clear();
         live_count_ = 0;
         if (typed_pool_ && ops_.clear_pool) ops_.clear_pool(typed_pool_);
@@ -1566,6 +1571,9 @@ public:
             }
             return true;
         }
+
+        // version 0 的活实体只能诞生于 add 入口, 在此置位即覆盖全部写入路径 (含延迟应用)
+        if (e.version() == 0) [[unlikely]] has_zero_version_live_ = true;
 
         // 迭代期 add 延迟: 避免 realloc 致迭代器悬空; dense_index=dense_invalid 令 manager 跳过即时 commit
         if (iteration_depth_ > 0) [[unlikely]]
@@ -1792,6 +1800,8 @@ public:
             }
             return true;
         }
+
+        if (e.version() == 0) [[unlikely]] has_zero_version_live_ = true;
 
         // 迭代期 add_def 延迟: 拷字节入队, 迭代结束应用
         if (iteration_depth_ > 0) [[unlikely]]
@@ -2357,9 +2367,22 @@ public:
         return !free_dense_.empty();
     }
 
+    // 过滤遍历能否以 versions_[i]!=0 作权威判活:
+    //   需 versions_ 与 dense_ 全量同步, 且从未有 version 0 的活槽 (否则死槽判活会漏判)
+    [[nodiscard]] bool can_filter_by_version() const noexcept
+    {
+        return !has_zero_version_live_ && versions_.size() >= dense_.size();
+    }
+
     // dense 槽位是否存活, i 须在 [0, dense_.size()) 内
+    // 优先按槽直读 versions_ (无 dense_[i]→sparse_[eid] 依赖 load 链);
+    // 存在 version 0 活槽或 versions_ 未同步时回退 sparse 权威查找
     [[nodiscard]] bool is_dense_slot_live(size_t i) const noexcept
     {
+        if (can_filter_by_version()) [[likely]]
+        {
+            return versions_[i] != 0;
+        }
         return sparse_[dense_[i]].dense == i;
     }
 
@@ -2421,6 +2444,7 @@ public:
     , batch_order_tmp_(std::move(other.batch_order_tmp_))
     , dense_(std::move(other.dense_))
     , versions_(std::move(other.versions_))
+    , has_zero_version_live_(other.has_zero_version_live_)
     , live_count_(other.live_count_)
     , type_id_(other.type_id_)
     , typed_pool_(other.typed_pool_)
@@ -2449,6 +2473,7 @@ public:
     {
         position_epoch_ = other.position_epoch_;
         other.deferred_capacity_ = 0;
+        other.has_zero_version_live_ = false;
         other.sparse_ = nullptr;
         other.sparse_cap_ = 0;
         other.sparse_size_ = 0;
@@ -2496,6 +2521,7 @@ public:
             position_epoch_ = other.position_epoch_;
             dense_ = std::move(other.dense_);
             versions_ = std::move(other.versions_);
+            has_zero_version_live_ = other.has_zero_version_live_;
             live_count_ = other.live_count_;
             typed_pool_ = other.typed_pool_;
             typed_pool_data_ = other.typed_pool_data_;
@@ -2522,6 +2548,7 @@ public:
             deferred_ = std::move(other.deferred_);
             deferred_capacity_ = other.deferred_capacity_;
             other.deferred_capacity_ = 0;
+            other.has_zero_version_live_ = false;
 
             other.sparse_ = nullptr;
             other.sparse_cap_ = 0;

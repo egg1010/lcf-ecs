@@ -1,4 +1,4 @@
-﻿// test_highlevel_single_class_set.cpp - 高层封装测试: single_class_set
+// test_highlevel_single_class_set.cpp - 高层封装测试: single_class_set
 #include "test_common.hpp"
 #include "include/ecs/storage/single_class_set.hpp"
 #include "include/ecs/entity/entity.hpp"
@@ -140,6 +140,70 @@ int main()
         operating_message error = set.add_batch(entities, components);
         t_check("空批处理成功", static_cast<bool>(error));
         t_check("空批处理不改变容量", set.size() == 0);
+    }
+
+    t_section(9, "version 0 活槽过滤判活边界");
+    {
+        single_class_set set;
+        ecs::entity e1(0, 1);
+        ecs::entity e0(5, 0); // index!=0 → is_valid 真, 独立使用时 version 0 合法
+        set.add(e1, pos{1.0f, 1.0f});
+        set.add(e0, pos{2.0f, 2.0f});
+        // 存在 version 0 活槽 → versions_[i]!=0 不再是权威判活依据
+        t_check("version0 活槽使 can_filter_by_version 失效", !set.can_filter_by_version());
+        t_check("versions_[1] 确为 0", set.get_entity_versions()[1] == 0);
+        t_check("version0 活槽仍判活 (槽1)", set.is_dense_slot_live(1));
+        t_check("version1 活槽判活 (槽0)", set.is_dense_slot_live(0));
+        // 软删除 version1 槽 → 死槽; version0 槽必须仍判活 (回退 sparse 权威)
+        set.soft_remove(e1);
+        t_check("软删除后槽0判死", !set.is_dense_slot_live(0));
+        t_check("软删除后 version0 槽1仍判活", set.is_dense_slot_live(1));
+        t_check("死槽 versions_[0] 归零", set.get_entity_versions()[0] == 0);
+    }
+
+    t_section(10, "死槽 versions_ 归零与标志粘性");
+    {
+        single_class_set set;
+        ecs::entity e1(0, 1);
+        ecs::entity e2(1, 1);
+        set.add(e1, pos{1.0f, 1.0f});
+        set.add(e2, pos{2.0f, 2.0f});
+        t_check("无 version0 时 can_filter_by_version 成立", set.can_filter_by_version());
+        set.soft_remove(e1);
+        t_check("死槽 versions_[0]==0", set.get_entity_versions()[0] == 0);
+        t_check("死槽判死 (直读 versions_)", !set.is_dense_slot_live(0));
+        t_check("活槽判活 (直读 versions_)", set.is_dense_slot_live(1));
+        t_check("软删除后仍可 version 过滤", set.can_filter_by_version());
+
+        // 加入 version0 活实体 → 标志置位; 移除后标志仍粘性 (保守安全)
+        ecs::entity e0(7, 0);
+        set.add(e0, pos{3.0f, 3.0f});
+        t_check("加入 version0 后过滤失效", !set.can_filter_by_version());
+        set.soft_remove(e0);
+        t_check("version0 实体移除后标志仍粘性", !set.can_filter_by_version());
+
+        // clear 复位标志
+        set.clear();
+        t_check("clear 复位标志后可 version 过滤", set.can_filter_by_version());
+        t_check("clear 后为空", set.empty());
+    }
+
+    t_section(11, "move 转移 version 0 标志");
+    {
+        single_class_set source;
+        source.add(ecs::entity(3, 0), pos{1.0f, 1.0f}); // version0 活槽
+        t_check("源含 version0 过滤失效", !source.can_filter_by_version());
+
+        single_class_set moved(std::move(source));
+        t_check("移动构造转移 version0 标志", !moved.can_filter_by_version());
+        t_check("移动构造后 version0 槽仍判活", moved.is_dense_slot_live(0));
+
+        single_class_set assigned;
+        assigned.add(ecs::entity(0, 1), pos{9.0f, 9.0f});
+        t_check("赋值前目标可 version 过滤", assigned.can_filter_by_version());
+        assigned = std::move(moved);
+        t_check("移动赋值转移 version0 标志", !assigned.can_filter_by_version());
+        t_check("移动赋值后 version0 槽仍判活", assigned.is_dense_slot_live(0));
     }
 
     return t_end("single_class_set ");

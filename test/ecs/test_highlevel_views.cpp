@@ -1,4 +1,4 @@
-﻿// test_highlevel_views.cpp - 高层封装测试: 视图系统
+// test_highlevel_views.cpp - 高层封装测试: 视图系统
 #include "test_common.hpp"
 #include "include/ecs/manager.hpp"
 #include "include/ecs/entity/entity.hpp"
@@ -202,6 +202,88 @@ int main()
         runtime.for_each([&](ecs::entity) { ++runtime_count; });
         t_check("扩容后 single_view 仍可遍历", sum == 4.0f);
         t_check("扩容后 runtime_view 仍可遍历", runtime_count == 1);
+    }
+
+    t_section(8, "软删除墓碑过滤遍历");
+    {
+        ecs::manager mgr;
+        ecs::entity es[8];
+        for (int i = 0; i < 8; ++i)
+        {
+            es[i] = mgr.create_entity();
+            mgr.add(es[i], position{static_cast<float>(i + 1), 0.0f});
+        }
+        // 软删除偶数下标实体制造墓碑, 活槽为 1/3/5/7 (dense 槽序不变)
+        mgr.soft_remove<position>(es[0]);
+        mgr.soft_remove<position>(es[2]);
+        mgr.soft_remove<position>(es[4]);
+        mgr.soft_remove<position>(es[6]);
+
+        // (T&) 分支: 仅活实体被访问, 数值正确, 槽序保持
+        int cnt = 0;
+        float sum = 0.0f;
+        float last = 0.0f;
+        bool ordered = true;
+        mgr.view<position>().for_each([&](position& p) {
+            ++cnt;
+            sum += p.x;
+            if (p.x < last) { ordered = false; }
+            last = p.x;
+        });
+        t_check("墓碑过滤 (T&) 仅活实体计数", cnt == 4);
+        t_check("墓碑过滤 (T&) 数值正确", sum == 2.0f + 4.0f + 6.0f + 8.0f);
+        t_check("墓碑过滤 (T&) 槽序保持", ordered);
+
+        // (entity,T&) 分支: 活实体索引/版本/数据配对正确, 死槽跳过, 顺序一致
+        int ecnt = 0;
+        bool pair_correct = true;
+        bool seq_correct = true;
+        const ecs::entity expect[4] = { es[1], es[3], es[5], es[7] };
+        const float expect_x[4] = { 2.0f, 4.0f, 6.0f, 8.0f };
+        mgr.view<position>().for_each([&](ecs::entity e, position& p) {
+            if (ecnt < 4)
+            {
+                if (e != expect[ecnt]) { seq_correct = false; }
+                if (p.x != expect_x[ecnt]) { pair_correct = false; }
+            }
+            else
+            {
+                seq_correct = false;
+            }
+            ++ecnt;
+        });
+        t_check("墓碑过滤 (entity) 仅活实体计数", ecnt == 4);
+        t_check("墓碑过滤 (entity) 索引/版本序列正确", seq_correct);
+        t_check("墓碑过滤 (entity) 数据配对正确", pair_correct);
+    }
+
+    t_section(9, "墓碑过滤迭代期延迟变更安全");
+    {
+        ecs::manager mgr;
+        ecs::entity es[6];
+        for (int i = 0; i < 6; ++i)
+        {
+            es[i] = mgr.create_entity();
+            mgr.add(es[i], position{static_cast<float>(i + 1), 0.0f});
+        }
+        mgr.soft_remove<position>(es[1]);
+        mgr.soft_remove<position>(es[4]);
+
+        // 遍历中再软删除一个活实体: 变更延迟到遍历结束, 本次快照稳定
+        int cnt = 0;
+        float sum = 0.0f;
+        mgr.view<position>().for_each([&](ecs::entity e, position& p) {
+            ++cnt;
+            sum += p.x;
+            if (e == es[0]) { mgr.soft_remove<position>(es[0]); }
+        });
+        t_check("迭代期变更本次快照计数稳定", cnt == 4);
+        t_check("迭代期变更本次快照数值稳定", sum == 1.0f + 3.0f + 4.0f + 6.0f);
+
+        // 延迟变更在遍历结束后生效: es[0] 现已被软删除
+        int after = 0;
+        mgr.view<position>().for_each([&](position& p) { (void)p; ++after; });
+        t_check("延迟软删除遍历后生效", after == 3);
     }
 
     return t_end("views ");

@@ -285,27 +285,59 @@
         }
     }
 
-        // 逐槽判活的过滤遍历: 单次加载 sparse 条目合并判活与取 version
+        // 逐槽判活的过滤遍历: versions_ 全量同步且无 version 0 活槽时,
+        // 按槽直读 versions_[i] 判活 (entity 分支一次加载兼取 version),
+        // 消除 dense_[i]→sparse_[eid] 依赖 load 链; 否则回退 sparse 权威查找
         template <typename Func>
         void for_each_filtered_(Func&& func, dense<T>* pool) noexcept
         {
             auto& indices = set_->get_entity_indices();
             const size_t n = indices.size();
+            const bool ver_filter = set_->can_filter_by_version();
             if constexpr (std::is_invocable_v<Func, entity, T&>)
             {
-                for (size_t i = 0; i < n; ++i)
+                if (ver_filter) [[likely]]
                 {
-                    const auto& se = set_->dense_slot_entry(i);
-                    if (se.dense != i) [[unlikely]] continue;
-                    func(entity(indices[i], se.version), (*pool)[i]);
+                    const uint32_t* idx_data = indices.data();
+                    const uint32_t* ver_data = set_->get_entity_versions().data();
+                    T* data = pool->data();
+                    // 朴素循环: 手动展开会抑制编译器对归约型 func 的 SLP 向量化
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const uint32_t ver = ver_data[i];
+                        if (ver == 0) [[unlikely]] continue;
+                        func(entity(idx_data[i], ver), data[i]);
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const auto& se = set_->dense_slot_entry(i);
+                        if (se.dense != i) [[unlikely]] continue;
+                        func(entity(indices[i], se.version), (*pool)[i]);
+                    }
                 }
             }
             else
             {
-                for (size_t i = 0; i < n; ++i)
+                if (ver_filter) [[likely]]
                 {
-                    if (!set_->is_dense_slot_live(i)) [[unlikely]] continue;
-                    func((*pool)[i]);
+                    const uint32_t* ver_data = set_->get_entity_versions().data();
+                    T* data = pool->data();
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        if (ver_data[i] == 0) [[unlikely]] continue;
+                        func(data[i]);
+                    }
+                }
+                else
+                {
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        if (!set_->is_dense_slot_live(i)) [[unlikely]] continue;
+                        func((*pool)[i]);
+                    }
                 }
             }
         }
