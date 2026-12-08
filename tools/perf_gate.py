@@ -228,6 +228,11 @@ def main():
             failures.append("%s exited with %s" % (stem, format_rc(rc)))
             if err.strip():
                 log("  stderr (tail): %s" % "\n  ".join(err.strip().splitlines()[-5:]))
+            if rc is None and out.strip():
+                # timed out: show what was captured so the hanging section can be located
+                log("  stdout (tail):")
+                for line in out.splitlines()[-12:]:
+                    log("    " + line)
         if not parsed:
             failures.append("%s produced no parseable Mops/s or ns/op readings" % stem)
             log("  ERROR: no readings parsed; stdout (tail):")

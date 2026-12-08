@@ -31,12 +31,21 @@ namespace {
 // 巨量请求: 远超任何可提交内存, nothrow new 确定性失败; 不触发容器溢出 TRAP
 constexpr size_t HUGE_REQ = static_cast<size_t>(1) << 62;
 
-// AddressSanitizer 检测: MSVC/GCC 定义 __SANITIZE_ADDRESS__, clang 用 __has_feature
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
-constexpr bool k_address_sanitizer = true;
+// AddressSanitizer 检测: MSVC/GCC 定义 __SANITIZE_ADDRESS__, clang 用 __has_feature。
+// GCC 15 之前没有 __has_feature, 不能在同一表达式中与 defined() 短路, 必须嵌套判断。
+#if defined(__SANITIZE_ADDRESS__)
+#define LCF_TEST_ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LCF_TEST_ADDRESS_SANITIZER 1
 #else
-constexpr bool k_address_sanitizer = false;
+#define LCF_TEST_ADDRESS_SANITIZER 0
 #endif
+#else
+#define LCF_TEST_ADDRESS_SANITIZER 0
+#endif
+// 非 Windows 平台不编译致命场景表, 该常量可能未被引用
+[[maybe_unused]] constexpr bool k_address_sanitizer = LCF_TEST_ADDRESS_SANITIZER != 0;
 
 // ==== 进程内可恢复测试用计数钩子 ====
 int g_calls = 0;
