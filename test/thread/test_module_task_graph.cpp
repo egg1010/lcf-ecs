@@ -77,7 +77,6 @@ std::atomic<int> g_any_done{0};
 std::atomic<thread::task_id> g_any_first{thread::invalid_task};
 std::atomic<int> g_body_a{0};
 std::atomic<int> g_body_b{0};
-std::atomic<int> g_det_worker{0x7FFFFFFF};
 std::atomic<int> g_timeout_seen{0};
 std::atomic<int> g_det_workers[4] = {-1, -1, -1, -1};
 
@@ -780,7 +779,6 @@ int main()
             thread::priority::normal, thread::task_worker_none);
         thread::parent_word parent_word =
             thread::parent_word::make(parent.index_, 1, thread::parent_word::flag_join_counted);
-        operating_message child_error;
         const thread::task_id child =
             graph.declare_full("p.child", thread::task_body{}, route, parent_word,
                                thread::invalid_order_key, 0);

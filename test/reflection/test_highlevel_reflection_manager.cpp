@@ -143,7 +143,7 @@ struct reflect_access<sealed>
 
 class priv_base
 {
-    int a_ = 1;
+    [[maybe_unused]] int a_ = 1;
 };
 
 class priv_derived : private priv_base
