@@ -1219,7 +1219,7 @@ struct manager
         if (worker < owner->workers_.size())
         {
             thread::worker* target = owner->workers_[worker];
-            if (target != nullptr && target->is_parked())
+            if (target != nullptr)
             {
                 target->unpark();
             }
@@ -1398,10 +1398,14 @@ struct manager
             return;
         }
         worker* w = workers_[index];
-        if (w != nullptr && w->is_parked())
+        if (w != nullptr)
         {
+            // 唤醒字无条件写入（系统调用仅对停靠者发出）：对方处于“查无工作→停靠”间隙时不能被跳过
+            if (w->is_parked())
+            {
+                stats_.wakes_.fetch_add(1, std::memory_order_relaxed);
+            }
             w->unpark();
-            stats_.wakes_.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -1418,9 +1422,14 @@ struct manager
         for (std::size_t k = 0; k < count; ++k)
         {
             worker* w = workers_[(start + k) % count];
-            if (w != nullptr && w->is_parked())
+            if (w == nullptr)
             {
-                w->unpark();
+                continue;
+            }
+            const bool parked = w->is_parked();
+            w->unpark();
+            if (parked)
+            {
                 stats_.wakes_.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
@@ -1439,10 +1448,13 @@ struct manager
             if (bound < workers_.size())
             {
                 worker* w = workers_[bound];
-                if (w != nullptr && w->is_parked())
+                if (w != nullptr)
                 {
+                    if (w->is_parked())
+                    {
+                        stats_.wakes_.fetch_add(1, std::memory_order_relaxed);
+                    }
                     w->unpark();
-                    stats_.wakes_.fetch_add(1, std::memory_order_relaxed);
                 }
             }
             return;

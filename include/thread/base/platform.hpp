@@ -31,6 +31,7 @@
 #if defined(__linux__)
 #include <linux/futex.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 #else
 #include <chrono>
@@ -143,21 +144,29 @@ inline void platform_wake_all(volatile void* address) noexcept
 #elif defined(__linux__)
 
 inline int futex_syscall(volatile std::uint32_t* address, int operation,
-                         std::uint32_t value) noexcept
+                         std::uint32_t value, const struct timespec* timeout = nullptr) noexcept
 {
     auto* p = const_cast<std::uint32_t*>(address);
     return static_cast<int>(::syscall(SYS_futex, p,
-                                      operation, value, nullptr, nullptr, 0));
+                                      operation, value, timeout, nullptr, 0));
 }
 
 inline void platform_wait(volatile void* address, const void* compare, std::size_t size,
                           std::uint32_t timeout_ms) noexcept
 {
-
-    if (size == sizeof(std::uint32_t) && timeout_ms == infinite_park_ms)
+    if (size == sizeof(std::uint32_t))
     {
+        // FUTEX_WAIT 的超时为相对时长；有限预算必须传入，否则一次丢失的唤醒会成为永久休眠
+        struct timespec span{};
+        const struct timespec* timeout = nullptr;
+        if (timeout_ms != infinite_park_ms)
+        {
+            span.tv_sec = static_cast<time_t>(timeout_ms / 1000u);
+            span.tv_nsec = static_cast<long>(timeout_ms % 1000u) * 1000000L;
+            timeout = &span;
+        }
         (void)futex_syscall(static_cast<volatile std::uint32_t*>(address), FUTEX_WAIT_PRIVATE,
-                            *static_cast<const std::uint32_t*>(compare));
+                            *static_cast<const std::uint32_t*>(compare), timeout);
         return;
     }
 

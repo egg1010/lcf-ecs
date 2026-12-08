@@ -442,9 +442,11 @@ struct worker
             {
                 continue;
             }
-            if (peer->is_parked())
+            // 唤醒字必须无条件写入：对方若正处于“查无工作→停靠”间隙，仅凭停靠计数会被跳过而永久睡过
+            const bool parked = peer->is_parked();
+            peer->unpark();
+            if (parked)
             {
-                peer->unpark();
                 return;
             }
         }
