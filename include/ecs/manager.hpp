@@ -210,6 +210,84 @@ private:
     void (*single_destroyed_fn_)(entity, void*) noexcept{nullptr};
     void* single_destroyed_data_{nullptr};
 
+    // ===== 迭代期实体级延迟队列: 迭代中 delete_entity/clear_entity/clear_component_type 录入, 迭代结束应用 =====
+    // 组件级变更由 single_class_set 自延迟; 实体销毁须 manager 级延迟 (立即销毁会 bump 版本+索引复用→数据丢失)
+    uint32_t iteration_depth_{0};
+    struct deferred_entity_op
+    {
+        uint8_t kind{0}; // 0 destroy_entity 1 clear_entity 2 clear_component_type_by_id
+        entity e{};
+        int tid{0};
+    };
+    dense<deferred_entity_op> deferred_entity_ops_;
+
+    void flush_deferred_entity_ops_() noexcept
+    {
+        if (deferred_entity_ops_.empty())
+        {
+            return;
+        }
+        dense<deferred_entity_op> local = std::move(deferred_entity_ops_);
+        deferred_entity_ops_.clear();
+        for (size_t k = 0; k < local.size(); ++k)
+        {
+            const deferred_entity_op& op = local[k];
+            if (op.kind == 0)
+            {
+                (void)delete_entity(op.e);
+            }
+            else if (op.kind == 1)
+            {
+                (void)clear_entity(op.e);
+            }
+            else
+            {
+                clear_component_type_by_id_(op.tid);
+            }
+        }
+    }
+
+    // set flush 时经此 thunk 补掩码/日志/信号同步 (op: 0 add 1 remove 2 modify 3 soft_remove)
+    static void owner_commit_thunk_(void* self, entity e, int tid, uint8_t op,
+                                    uint32_t dense_index, single_class_set& set) noexcept
+    {
+        auto* mgr = static_cast<manager*>(self);
+        if (op == 0)
+        {
+            mgr->commit_add(e, tid, dense_index, set);
+        }
+        else if (op == 1)
+        {
+            mgr->commit_remove(e, tid, set);
+        }
+        else if (op == 2)
+        {
+            mgr->commit_modify(e, tid, dense_index);
+        }
+        else
+        {
+            mgr->commit_soft_remove(e, tid);
+        }
+    }
+
+    static void owner_flush_thunk_(void* self) noexcept
+    {
+        static_cast<manager*>(self)->flush_deferred_entity_ops_();
+    }
+
+    void bind_set_owner_(single_class_set& set) noexcept
+    {
+        set.bind_owner_(this, &iteration_depth_, &owner_flush_thunk_, &owner_commit_thunk_);
+    }
+
+    void rebind_set_owners_() noexcept
+    {
+        for (size_t i = 0; i < components_c_.size(); ++i)
+        {
+            bind_set_owner_(components_c_[i]);
+        }
+    }
+
     static void dispatch_entity_created(entity e, void* self) noexcept
     {
         auto* mgr = static_cast<manager*>(self);
@@ -291,6 +369,7 @@ private:
                 {
                     new_set.increase_capacity(default_component_capacity_);
                 }
+                bind_set_owner_(new_set);
             }
         }
         if (type_id >= static_cast<int>(component_metas_.size())) [[unlikely]]
@@ -616,9 +695,20 @@ public:
         current_frame_ = 0;
     }
 
-    manager(manager&&) noexcept = default;
+    // move 经 swap 实现: 交换后重绑定 set owner 指针 (memberwise move 会使 owner_mgr_ 悬空)
+    manager(manager&& other) noexcept
+    {
+        swap(other);
+    }
     manager(manager const&) = delete;
-    manager& operator=(manager&&) noexcept = default;
+    manager& operator=(manager&& other) noexcept
+    {
+        if (this != &other)
+        {
+            swap(other);
+        }
+        return *this;
+    }
     manager& operator=(manager const&) = delete;
 
     template <typename T>
@@ -667,6 +757,31 @@ public:
         int type_id = type_id::get_type_id<DecayedT>();
         register_component_meta<DecayedT>();
         ensure_type_exists(type_id);
+
+        // 迭代期逐项延迟 (批量 add 会 realloc 池→UAF); add_impl 自延迟并跳过 commit
+        if (components_c_[type_id].get_iteration_depth() > 0)
+        {
+            operating_message first_error;
+            bool has_error = false;
+            for (size_t i = 0; i < entities.size(); ++i)
+            {
+                operating_message item_error;
+                if (!add_impl(entities[i], components[i], item_error))
+                {
+                    if (!has_error)
+                    {
+                        first_error = item_error;
+                        has_error = true;
+                    }
+                }
+            }
+            if (has_error)
+            {
+                error = first_error;
+                return false;
+            }
+            return true;
+        }
 
         bool all_alive = true;
         for (const entity e : entities)
@@ -896,7 +1011,11 @@ public:
         {
             return false;
         }
-        commit_soft_remove(entitys, type_id::get_type_id<T>());
+        // 迭代期延迟时由 set flush thunk 补掩码同步, 此处跳过立即 commit
+        if (set->get_iteration_depth() == 0)
+        {
+            commit_soft_remove(entitys, type_id::get_type_id<T>());
+        }
         return true;
     }
 
@@ -914,10 +1033,17 @@ public:
         {
             return false;
         }
-        commit_remove(entitys, type_id, *set);
+        // 迭代期延迟时由 set flush thunk 补掩码同步, 此处跳过立即 commit
+        if (set->get_iteration_depth() == 0)
+        {
+            commit_remove(entitys, type_id, *set);
+        }
         return true;
     }
 
+    // D-1 逃生口警告: 直调返回的 set 做 add/remove 在迭代期会经 owner thunk 延迟并同步掩码,
+    //   但迭代外直调绕过 manager 的掩码/change_log/信号同步 → 状态发散。
+    //   常规增删请用 manager::add/remove/delete_entity, 仅在确需底层访问时用此口。
     template <typename T>
     [[nodiscard]] single_class_set* get_single_class_set() noexcept
     {
@@ -1190,6 +1316,9 @@ public:
         return 1ULL << type_id::mask_offset_of(tid);
     }
 
+    // D-1 逃生口警告: 直调 entity_manager 的 create/destroy 绕过 manager 的组件清理与掩码同步,
+    //   迭代期实体销毁不会自动延迟 → 可能与正在迭代的组件存储发散。
+    //   常规销毁请用 manager::delete_entity/clear_entity。
     [[nodiscard]] entity_manager& get_entity_manager() noexcept
     {
         return entity_manager_;
@@ -1391,25 +1520,35 @@ public:
         return {};
     }
 
-    template <typename T>
-    operating_message clear_component_type() noexcept
+    // 非模板实现供延迟队列回放; 迭代期入队, 迭代结束统一清掩码+清存储 (避免掩码/存储发散)
+    void clear_component_type_by_id_(int tid) noexcept
     {
-        using DecayedT = std::decay_t<T>;
-        int type_id = type_id::get_type_id<DecayedT>();
-        if (type_id < static_cast<int>(components_c_.size())) [[likely]]
+        if (iteration_depth_ > 0)
         {
-            single_class_set& set = components_c_[type_id];
+            deferred_entity_ops_.emplace_back(deferred_entity_op{2, entity{}, tid});
+            return;
+        }
+        if (tid < static_cast<int>(components_c_.size())) [[likely]]
+        {
+            single_class_set& set = components_c_[tid];
             auto& indices = set.get_entity_indices();
             for (size_t i = 0; i < indices.size(); ++i)
             {
                 if (set.is_dense_slot_live(i))
                 {
                     const uint32_t eid = indices[i];
-                    clear_entity_mask_for_type(entity(eid, set.get_version_unchecked(eid)), type_id);
+                    clear_entity_mask_for_type(entity(eid, set.get_version_unchecked(eid)), tid);
                 }
             }
             set.clear();
         }
+    }
+
+    template <typename T>
+    operating_message clear_component_type() noexcept
+    {
+        using DecayedT = std::decay_t<T>;
+        clear_component_type_by_id_(type_id::get_type_id<DecayedT>());
         return {};
     }
 
@@ -1420,6 +1559,11 @@ public:
             operating_message error;
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
+        }
+        if (iteration_depth_ > 0)
+        {
+            deferred_entity_ops_.emplace_back(deferred_entity_op{0, entitys, 0});
+            return {};
         }
         remove_all_components_(entitys);
         entity_manager_.destroy_entity(entitys);
@@ -1485,6 +1629,11 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
+        if (iteration_depth_ > 0)
+        {
+            deferred_entity_ops_.emplace_back(deferred_entity_op{1, entitys, 0});
+            return {};
+        }
         remove_all_components_(entitys);
         return {};
     }
@@ -1547,6 +1696,26 @@ public:
         const int type = type_id::get_type_id<DecayedT>();
         register_component_meta<DecayedT>();
         ensure_type_exists(type);
+
+        // 迭代期逐项延迟 (批量 add 会 realloc 池→UAF); add_impl 自延迟并跳过 commit
+        if (components_c_[type].get_iteration_depth() > 0)
+        {
+            operating_message first_error;
+            bool has_error = false;
+            for (const entity e : entities)
+            {
+                operating_message item_error;
+                if (!add_impl(e, component, item_error))
+                {
+                    if (!has_error)
+                    {
+                        first_error = item_error;
+                        has_error = true;
+                    }
+                }
+            }
+            return first_error;
+        }
 
         bool all_alive = true;
         for (const entity e : entities)
@@ -2475,7 +2644,8 @@ public:
             return false;
         }
         const uint32_t dense_idx = set.sparse_dense_at(entitys.index());
-        if (dense_idx != single_class_set::dense_invalid)
+        // 迭代期延迟时由 set flush thunk 补 commit, 此处跳过 (避免覆盖既有组件时过早发 modify)
+        if (dense_idx != single_class_set::dense_invalid && set.get_iteration_depth() == 0)
         {
             if (had_component)
             {
@@ -2544,7 +2714,10 @@ public:
         {
             return false;
         }
-        commit_remove(entitys, def_id, *set);
+        if (set->get_iteration_depth() == 0)
+        {
+            commit_remove(entitys, def_id, *set);
+        }
         return true;
     }
 
@@ -2577,7 +2750,10 @@ public:
         {
             return false;
         }
-        commit_soft_remove(entitys, def_id);
+        if (set->get_iteration_depth() == 0)
+        {
+            commit_soft_remove(entitys, def_id);
+        }
         return true;
     }
 
@@ -2814,8 +2990,13 @@ public:
         swap(single_created_data_, other.single_created_data_);
         swap(single_destroyed_fn_, other.single_destroyed_fn_);
         swap(single_destroyed_data_, other.single_destroyed_data_);
+        swap(iteration_depth_, other.iteration_depth_);
+        swap(deferred_entity_ops_, other.deferred_entity_ops_);
         refresh_entity_callbacks_();
         other.refresh_entity_callbacks_();
+        // set 的 owner 指针随 manager 地址变化, 交换后须重绑定两侧
+        rebind_set_owners_();
+        other.rebind_set_owners_();
     }
 
     operating_message merge(manager&& other) noexcept

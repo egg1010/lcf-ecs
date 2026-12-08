@@ -1,4 +1,4 @@
-﻿// composite_views.hpp —— manager 类内片段,由 component.hpp 在 manager 类内部 include
+// composite_views.hpp —— manager 类内片段,由 component.hpp 在 manager 类内部 include
 // 不要单独 include 此文件
     template <typename T, typename... ExcludeTypes>
     class single_view_without
@@ -107,6 +107,13 @@
             auto& indices = set_->get_entity_indices();
             const size_t n = indices.size();
 
+            // 迭代期延迟结构变更(含排除集) → pool/indices 稳定
+            iteration_guard guard(set_);
+            for (auto* es : exclude_sets_)
+            {
+                guard.add(es);
+            }
+
             if constexpr (std::is_invocable_v<Func, entity, T&>)
             {
                 for (size_t i = 0; i < n; ++i)
@@ -213,6 +220,15 @@
             if (!pool) [[unlikely]] return;
             auto& indices = set_->get_entity_indices();
             const size_t n = indices.size();
+            // 迭代期延迟结构变更(主集+附加读取集) → pool 稳定
+            iteration_guard guard(set_);
+            if constexpr (sizeof...(GetTypes) > 0)
+            {
+                if (mgr_)
+                {
+                    (guard.add(mgr_->template get_single_class_set<GetTypes>()), ...);
+                }
+            }
             for (size_t i = 0; i < n; ++i)
             {
                 if (i + 32 < n) [[likely]]
@@ -326,6 +342,8 @@
         template <typename Func, bool TombA, bool TombB>
         void for_each_impl_(Func&& func) noexcept
         {
+            // 迭代期延迟两侧结构变更 → pool_a/pool_b 稳定
+            iteration_guard guard(set_a_, set_b_);
             if (set_a_)
             {
                 auto* pool_a = set_a_->template get_typed_pool_ptr<A>();
@@ -464,6 +482,8 @@
         {
             size_t max_idx = max_entity_index();
             if (max_idx == 0) return;
+            // 迭代期延迟所有集结构变更 → indices/visited 稳定
+            iteration_guard guard(sets_);
             dense<uint64_t> visited;
             visited.resize_fill((max_idx >> 6) + 1, 0);
 
@@ -533,11 +553,13 @@
         manager*       mgr_;
         Pred           pred_;
         dense<size_t> filtered_;
+        uint64_t last_pool_version_{0};
 
         void rebuild_impl() noexcept
         {
             auto* set = mgr_->template get_single_class_set<T>();
             if (!set) return;
+            last_pool_version_ = set->get_pool_version();
             auto* pool = set->template get_typed_pool_ptr<T>();
             if (!pool) return;
             size_t pool_size = pool->size();
@@ -621,9 +643,17 @@
         {
             auto* set = mgr_->template get_single_class_set<T>();
             if (!set) return;
+            // B5: pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引/幽灵
+            if (set->get_pool_version() != last_pool_version_)
+            {
+                rebuild_impl();
+            }
             auto* pool = set->template get_typed_pool_ptr<T>();
+            if (!pool) return;
             auto& indices = set->get_entity_indices();
             size_t n = filtered_.size();
+            if (n == 0) return;
+            iteration_guard guard(set);
             size_t* filtered_data = filtered_.data();
 
             for (size_t i = 0; i < n; ++i)
@@ -658,6 +688,8 @@
         manager*       mgr_;
         Pred           pred_;
         dense<uint64_t> filtered_;
+        uint64_t last_pool_version_a_{0};
+        uint64_t last_pool_version_b_{0};
 
         void rebuild_impl() noexcept
         {
@@ -665,6 +697,8 @@
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
             if (!set_a || !set_b) return;
+            last_pool_version_a_ = set_a->get_pool_version();
+            last_pool_version_b_ = set_b->get_pool_version();
             auto* pool_a = set_a->template get_typed_pool_ptr<T>();
             auto* pool_b = set_b->template get_typed_pool_ptr<B>();
             if (!pool_a || !pool_b) return;
@@ -755,10 +789,18 @@
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
             if (!set_a || !set_b) return;
+            // B5: 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
+            if (set_a->get_pool_version() != last_pool_version_a_ ||
+                set_b->get_pool_version() != last_pool_version_b_)
+            {
+                rebuild_impl();
+            }
             auto* pool_a = set_a->template get_typed_pool_ptr<T>();
             auto* pool_b = set_b->template get_typed_pool_ptr<B>();
             if (!pool_a || !pool_b) return;
             auto& indices = set_a->get_entity_indices();
+            if (filtered_.empty()) return;
+            iteration_guard guard(set_a, set_b);
 
             for (size_t i = 0; i < filtered_.size(); ++i)
             {
@@ -787,6 +829,8 @@
         Pred           pred_;
         dense<uint64_t> filtered_;
         dense<size_t> filtered_b_;
+        uint64_t last_pool_version_a_{0};
+        uint64_t last_pool_version_b_{0};
 
         void rebuild_impl() noexcept
         {
@@ -795,6 +839,8 @@
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
             if (!set_a) return;
+            last_pool_version_a_ = set_a->get_pool_version();
+            last_pool_version_b_ = set_b ? set_b->get_pool_version() : 0;
             auto* pool_a = set_a->template get_typed_pool_ptr<T>();
             if (!pool_a) return;
             auto& indices = set_a->get_entity_indices();
@@ -900,6 +946,14 @@
         {
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
+            // B5: 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
+            if (set_a &&
+                (set_a->get_pool_version() != last_pool_version_a_ ||
+                 (set_b ? set_b->get_pool_version() : 0) != last_pool_version_b_))
+            {
+                rebuild_impl();
+            }
+            iteration_guard guard(set_a, set_b);
 
             if (set_a && !filtered_.empty())
             {

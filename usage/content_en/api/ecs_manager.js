@@ -629,7 +629,7 @@ mgr.preallocate_mask_blocks(2);
 | Wrong approach | Problem | Correct approach |
 |---------|------|---------|
 | Copying \`manager\` | Copying is prohibited; internal resource ownership becomes ambiguous | Use move semantics or pass by reference |
-| Adding or removing components while iterating a View | Iterator invalidation or data races | Collect the changes first, then batch them after the iteration |
+| Adding or removing components inside a \`for_each\` callback | Safe: structural changes are deferred and applied uniformly after the current iteration ends, so traversal stays stable | Add/remove directly inside the callback; use \`command_buffer\` for deferred batch operations across views or across frames |
 | Continuing to use a deleted entity's handle | The handle version is stale, \`is_entity_valid\` returns false | Discard the handle after deletion, or create a new entity |
 | Forgetting \`preallocate_entities\` | Every entity creation may trigger growth | Estimate the entity count at startup and preallocate |
 | Assuming \`size()\` decreases after \`soft_remove\` | Soft removal does not reduce \`size()\` | Use \`live_count()\` for the live count, or iterate through a View (iteration filters soft removals automatically) |

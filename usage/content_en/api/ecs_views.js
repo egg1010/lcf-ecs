@@ -4,7 +4,7 @@ window.DOCS_DATA_EN['views'] = {
   title: "View system",
   content: `## 5. View system
 
-Provides efficient component traversal, automatically choosing the smallest set as the primary set to iterate. Components that are soft-deleted (\`soft_remove\`) are invisible to all view traversals (single_view / multi_view / composite views / runtime_view all filter them uniformly), and the traversal count is the live count.
+Provides efficient component traversal, automatically choosing the smallest set as the primary set to iterate. Components that are soft-deleted (\`soft_remove\`) are invisible to all view traversals (single_view / multi_view / composite views / runtime_view all filter them uniformly), and the traversal count is the live count. All \`for_each\` overloads (single_view / multi_view / group / runtime_view / composite views) natively support structural changes during iteration: adding/removing components, reordering, clearing, and destroying entities inside the callback are deferred and applied uniformly after the current iteration ends, so traversal stays stable.
 
 ### 5.1 single_view\\<T> — Single-component view
 
@@ -13,8 +13,7 @@ Provides efficient component traversal, automatically choosing the smallest set 
 | \`size()\` | Number of component slots (soft-deleted entries counted) |
 | \`empty()\` | Whether it is empty |
 | \`contains(entity)\` | Whether the component of the specified entity is contained |
-| \`for_each(func)\` | Traverse components (auto-detects the entity parameter: \`func(T&)\` or \`func(entity, T&)\`) |
-| \`for_each_safe(func)\` | Traverse components; the callback may safely call \`hard_remove\` to delete the current entity (auto-detects the entity parameter) |
+| \`for_each(func)\` | Traverse components (auto-detects the entity parameter: \`func(T&)\` or \`func(entity, T&)\`); the callback may safely add/remove components or call \`hard_remove\` to delete the current entity — changes are deferred and applied after the iteration ends |
 | \`begin()\` / \`end()\` | Entity iterators (soft-deleted entries skipped) |
 | \`component_begin()\` / \`component_end()\` | Component iterators (\`T*\`) |
 | \`get_component_for_entity(entity)\` | Get the component reference of the specified entity (nullptr if absent) |
@@ -43,8 +42,8 @@ for (auto it = view.component_begin(); it != view.component_end(); ++it) {
 // Shorthand
 mgr.view<Position>().for_each([](Position& p) { /* ... */ });
 
-// Safe removal during iteration: hard_remove the current entity inside the callback
-mgr.view<Health>().for_each_safe([](ecs::entity e, Health& h) {
+// Safe removal during iteration: hard_remove the current entity inside the callback (applied after the iteration ends)
+mgr.view<Health>().for_each([](ecs::entity e, Health& h) {
     if (h.hp <= 0) mgr.hard_remove<Health>(e);
 });
 \`\`\`
@@ -617,8 +616,8 @@ ev2.for_each([](Position& p, Health& h) {
 
 | Bad practice | Problem | Correct approach |
 |---------|------|---------|
-| Adding or removing components inside a \`for_each\` callback | Iterators are invalidated, possibly causing crashes or missed processing | Use \`for_each_safe\` for safe removal, or collect the changed entities first and batch-operate after the traversal |
-| Calling \`swap_dense_and_pool\` / \`reorder_dense_by_indices\` / \`clear\` inside a \`for_each_safe\` callback | Breaks the dense layout and triggers \`std::abort\` | Perform reordering/clearing only after the iteration |
+| Adding or removing components inside a \`for_each\` callback | Safe — no crashes or missed processing: changes are deferred and applied uniformly after the current iteration ends | Add/remove directly inside the callback; use \`command_buffer\` for deferred batch operations across views or across frames |
+| Calling \`swap_dense_and_pool\` / \`reorder_dense_by_indices\` / \`clear\` inside a \`for_each\` callback | These operations are deferred until after the iteration ends; the layout stays stable during iteration | Call them directly inside the callback; they take effect after the iteration ends |
 | Forgetting \`rebuild()\` after the \`filter_view\` filter condition changes | Stale filtered results still return old data | Call \`rebuild()\` after component data changes |
 | Using \`exactly_one()\` when the live entity count is not 1 | Aborts (\`LCF_TRAP\`) | Check \`live_count() == 1\` first (\`size()\` includes soft-deleted entries), or use \`find_one()\` |
 | Relying on \`filter_changed\` to detect \`get_ptr()\` modifications | Direct memory modification does not trigger change detection | Trigger changes via an \`add()\` overwrite, or use \`track_changes\` |

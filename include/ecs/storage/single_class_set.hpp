@@ -1,5 +1,6 @@
 #pragma once
 #include <span>
+#include <array>
 #include <new>
 #include <cassert>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include "part/tiered_sort.hpp"
 #include "part/radix_sort_helper.hpp"
 #include "part/memory/memory_pool.hpp"
+#include "part/type/void_any.hpp"
 // PREFETCH_R 宏: 集中定义于 part/force_inline.hpp
 
 
@@ -31,6 +33,10 @@ struct sparse_entry
 
 // 迭代期安全迭代器前置声明
 class safe_iterator;
+// 迭代守卫前置声明 (视图 for_each / range-for 进入退出时增减迭代深度)
+class iteration_guard;
+// runtime_view 前置声明 (其 iterator 需访问 enter/leave_iteration_)
+class runtime_view;
 
 // add 结果: 覆盖既有组件还是新增, 以及实际 dense 索引
 struct add_result
@@ -337,6 +343,193 @@ private:
     // 惰性校验: hard_remove 搬运会令旧条目过期, 弹出时重验 (活条目 sparse 回指自身槽位)
     dense<uint32_t> free_dense_;
 
+    // ===== 延迟变更: 迭代期 (iteration_depth_>0) 一切结构变更录入队列, 迭代结束统一应用 =====
+    // 迭代期间 n/data/indices/sparse 完全稳定, 8x 展开快速路径零额外开销
+    // owner (manager) 绑定: 掩码同步随 remove/add 一并延迟; owner 迭代深度由视图 guard 同步增减
+    void* owner_mgr_{nullptr};
+    uint32_t* owner_iteration_depth_{nullptr};
+    void (*owner_flush_fn_)(void*) noexcept{nullptr};
+    void (*owner_commit_fn_)(void*, entity, int, uint8_t, uint32_t, single_class_set&) noexcept{nullptr};
+
+    // 延迟变更条目: kind 0 hard_remove 1 soft_remove 2 add 3 add_def 4 swap 5 compact 6 clear 7 reorder
+    struct deferred_mutation
+    {
+        uint8_t kind{0};
+        entity e{};
+        uint32_t i{0};
+        uint32_t j{0};
+        int def_id{0};
+        const type_def* def{nullptr};
+        void_any payload{};
+        dense<uint8_t> def_bytes{};
+        dense<size_t> indices{};
+        void (*apply)(single_class_set&, deferred_mutation&) noexcept{nullptr};
+    };
+    dense<deferred_mutation> deferred_;
+    // 迭代期延迟的容量扩张 (避免池重分配使已缓存指针悬垂)
+    size_t deferred_capacity_{0};
+
+    // 绑定 owner (manager 在 ensure_type_exists 安装); 直调逃生口经此同步掩码/实体级延迟
+    void bind_owner_(void* mgr, uint32_t* depth,
+                     void (*flush)(void*) noexcept,
+                     void (*commit)(void*, entity, int, uint8_t, uint32_t, single_class_set&) noexcept) noexcept
+    {
+        owner_mgr_ = mgr;
+        owner_iteration_depth_ = depth;
+        owner_flush_fn_ = flush;
+        owner_commit_fn_ = commit;
+    }
+
+    // 进入迭代: 本 set 深度 +1, 同步 owner 深度 +1 (实体级延迟随之激活)
+    void enter_iteration_() noexcept
+    {
+        ++iteration_depth_;
+        if (owner_iteration_depth_)
+        {
+            ++(*owner_iteration_depth_);
+        }
+    }
+
+    // 退出迭代: 深度回 0 时 flush 本 set 队列, 再减 owner 深度 (回 0 时 flush 实体级队列)
+    void leave_iteration_() noexcept
+    {
+        if (iteration_depth_ > 0)
+        {
+            --iteration_depth_;
+        }
+        if (iteration_depth_ == 0)
+        {
+            flush_deferred_();
+        }
+        if (owner_iteration_depth_)
+        {
+            if (*owner_iteration_depth_ > 0)
+            {
+                --(*owner_iteration_depth_);
+            }
+            if (*owner_iteration_depth_ == 0 && owner_flush_fn_)
+            {
+                owner_flush_fn_(owner_mgr_);
+            }
+        }
+    }
+
+    // 应用延迟队列: 移入局部容器后逐条回放 (depth 已 0, 各 _impl 立即执行)
+    // 回放期回调若开启新迭代, 新变更入 deferred_ 由该迭代结束时 flush
+    void flush_deferred_() noexcept
+    {
+        if (!deferred_.empty())
+        {
+            dense<deferred_mutation> local = std::move(deferred_);
+            deferred_.clear();
+            for (size_t k = 0; k < local.size(); ++k)
+            {
+                if (local[k].apply)
+                {
+                    local[k].apply(*this, local[k]);
+                }
+            }
+        }
+        // 迭代期延迟的容量扩张在回放后应用 (池可能刚由延迟 add 创建)
+        if (deferred_capacity_ > 0)
+        {
+            size_t cap = deferred_capacity_;
+            deferred_capacity_ = 0;
+            increase_capacity(cap);
+        }
+    }
+
+    // 通知 owner 补发掩码/信号同步 (op: 0 add 1 remove 2 modify 3 soft_remove)
+    void notify_owner_commit_(entity e, uint8_t op, uint32_t dense_index) noexcept
+    {
+        if (owner_commit_fn_)
+        {
+            owner_commit_fn_(owner_mgr_, e, type_id_, op, dense_index, *this);
+        }
+    }
+
+    static void apply_deferred_remove_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        operating_message err;
+        if (m.kind == 0)
+        {
+            if (s.hard_remove_impl(m.e, err))
+            {
+                s.notify_owner_commit_(m.e, 1, 0);
+            }
+        }
+        else
+        {
+            if (s.soft_remove_impl(m.e, err))
+            {
+                s.notify_owner_commit_(m.e, 3, 0);
+            }
+        }
+    }
+
+    template <typename T>
+    static void apply_deferred_add_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        T* p = m.payload.fast_get_ptr<T>();
+        if (!p)
+        {
+            return;
+        }
+        add_result r{};
+        operating_message err;
+        if (s.add_impl<T>(m.e, std::move(*p), err, &r))
+        {
+            if (r.dense_index != dense_invalid)
+            {
+                s.notify_owner_commit_(m.e, r.overwrote ? 2 : 0, r.dense_index);
+            }
+        }
+    }
+
+    static void apply_deferred_add_def_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        if (!m.def)
+        {
+            return;
+        }
+        operating_message err;
+        const bool had = s.sparse_version_at(m.e.index()) == m.e.version();
+        if (s.add_def_impl(m.e, m.def_id, *m.def, m.def_bytes.data(), err))
+        {
+            const uint32_t d = s.sparse_dense_at(m.e.index());
+            if (d != dense_invalid)
+            {
+                s.notify_owner_commit_(m.e, had ? 2 : 0, d);
+            }
+        }
+    }
+
+    static void apply_deferred_swap_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        if (m.i < s.dense_.size() && m.j < s.dense_.size())
+        {
+            s.swap_dense_and_pool(m.i, m.j);
+        }
+    }
+
+    static void apply_deferred_compact_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        (void)m;
+        s.compact_impl_();
+    }
+
+    static void apply_deferred_clear_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        (void)m;
+        s.clear();
+    }
+
+    template <typename T>
+    static void apply_deferred_reorder_(single_class_set& s, deferred_mutation& m) noexcept
+    {
+        s.reorder_dense_by_indices<T>(m.indices);
+    }
+
     [[nodiscard]] dense<entity>* acquire_overflow_buffer_() noexcept
     {
         if (!overflow_in_use_) [[likely]]
@@ -487,6 +680,8 @@ private:
     friend class ecs::manager;
     template <typename> friend class ecs::query_context;
     friend class safe_iterator;
+    friend class iteration_guard;
+    friend class runtime_view;
 
     [[nodiscard]] uint32_t sparse_dense_at_unchecked(uint32_t idx) const noexcept
     {
@@ -993,6 +1188,31 @@ private:
         {
             return true;
         }
+        // 迭代期逐项延迟 (批量 add 会 realloc 池→UAF)
+        if (iteration_depth_ > 0)
+        {
+            operating_message first_error;
+            bool has_error = false;
+            for (size_t i = 0; i < count; ++i)
+            {
+                operating_message item_error;
+                std::decay_t<T> value = get_component(i);
+                if (!add_impl<T>(entities[i], std::move(value), item_error))
+                {
+                    if (!has_error)
+                    {
+                        first_error = item_error;
+                        has_error = true;
+                    }
+                }
+            }
+            if (has_error)
+            {
+                error = first_error;
+                return false;
+            }
+            return true;
+        }
         operating_message result;
         using DT = std::decay_t<T>;
         const int tid = type_id::get_type_id<DT>();
@@ -1278,8 +1498,15 @@ private:
 public:
     void clear() noexcept
     {
-        // 迭代期禁止清空: 会破坏迭代器位置
-        if (iteration_depth_ > 0) [[unlikely]] std::abort();
+        // 迭代期清空延迟到迭代结束, 保证迭代器位置稳定
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 6;
+            m.apply = &apply_deferred_clear_;
+            deferred_.emplace_back(std::move(m));
+            return;
+        }
         deallocate_all_pages_();
         hot_set_clear_();
         dense_.clear();
@@ -1336,6 +1563,23 @@ public:
             {
                 error = result;
                 return false;
+            }
+            return true;
+        }
+
+        // 迭代期 add 延迟: 避免 realloc 致迭代器悬空; dense_index=dense_invalid 令 manager 跳过即时 commit
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 2;
+            m.e = e;
+            m.payload = void_any(std::forward<T>(object));
+            m.apply = &apply_deferred_add_<DT>;
+            deferred_.emplace_back(std::move(m));
+            if (out)
+            {
+                out->overwrote = false;
+                out->dense_index = dense_invalid;
             }
             return true;
         }
@@ -1546,6 +1790,20 @@ public:
                 error = result;
                 return false;
             }
+            return true;
+        }
+
+        // 迭代期 add_def 延迟: 拷字节入队, 迭代结束应用
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 3;
+            m.e = e;
+            m.def_id = def_id;
+            m.def = &def;
+            m.def_bytes.append_bulk(static_cast<const uint8_t*>(data), def.size);
+            m.apply = &apply_deferred_add_def_;
+            deferred_.emplace_back(std::move(m));
             return true;
         }
 
@@ -2027,6 +2285,17 @@ public:
             return true;
         }
 
+        // 迭代期 soft_remove 延迟: 掩码同步由 flush thunk 补发
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 1;
+            m.e = e;
+            m.apply = &apply_deferred_remove_;
+            deferred_.emplace_back(std::move(m));
+            return true;
+        }
+
         // 登记死槽供 add 复用; 墓碑的物理移除延迟到 compact (组件数据暂留)
         const uint32_t slot = se->dense;
         --live_count_;
@@ -2058,12 +2327,11 @@ public:
         operating_message result;
         if (iteration_depth_ > 0) [[unlikely]]
         {
-            result.write(false, om_err_unsupported_operation, "single_class_set::compact(): forbidden during iteration", msg::warn, msg::here());
-            if (!result)
-            {
-                error = result;
-                return false;
-            }
+            // 迭代期 compact 延迟到迭代结束
+            deferred_mutation m;
+            m.kind = 5;
+            m.apply = &apply_deferred_compact_;
+            deferred_.emplace_back(std::move(m));
             return true;
         }
         const size_t before = dense_.size();
@@ -2166,8 +2434,15 @@ public:
     , on_modify_(other.on_modify_)
     , on_modify_data_(other.on_modify_data_)
     , free_dense_(std::move(other.free_dense_))
+    , owner_mgr_(other.owner_mgr_)
+    , owner_iteration_depth_(other.owner_iteration_depth_)
+    , owner_flush_fn_(other.owner_flush_fn_)
+    , owner_commit_fn_(other.owner_commit_fn_)
+    , deferred_(std::move(other.deferred_))
+    , deferred_capacity_(other.deferred_capacity_)
     {
         position_epoch_ = other.position_epoch_;
+        other.deferred_capacity_ = 0;
         other.sparse_ = nullptr;
         other.sparse_cap_ = 0;
         other.sparse_size_ = 0;
@@ -2188,6 +2463,10 @@ public:
         other.on_remove_data_ = nullptr;
         other.on_modify_ = nullptr;
         other.on_modify_data_ = nullptr;
+        other.owner_mgr_ = nullptr;
+        other.owner_iteration_depth_ = nullptr;
+        other.owner_flush_fn_ = nullptr;
+        other.owner_commit_fn_ = nullptr;
     }
 
     single_class_set& operator=(single_class_set&& other) noexcept
@@ -2230,6 +2509,13 @@ public:
             on_remove_data_ = other.on_remove_data_;
             on_modify_ = other.on_modify_;
             on_modify_data_ = other.on_modify_data_;
+            owner_mgr_ = other.owner_mgr_;
+            owner_iteration_depth_ = other.owner_iteration_depth_;
+            owner_flush_fn_ = other.owner_flush_fn_;
+            owner_commit_fn_ = other.owner_commit_fn_;
+            deferred_ = std::move(other.deferred_);
+            deferred_capacity_ = other.deferred_capacity_;
+            other.deferred_capacity_ = 0;
 
             other.sparse_ = nullptr;
             other.sparse_cap_ = 0;
@@ -2251,6 +2537,10 @@ public:
             other.on_remove_data_ = nullptr;
             other.on_modify_ = nullptr;
             other.on_modify_data_ = nullptr;
+            other.owner_mgr_ = nullptr;
+            other.owner_iteration_depth_ = nullptr;
+            other.owner_flush_fn_ = nullptr;
+            other.owner_commit_fn_ = nullptr;
         }
         return *this;
     }
@@ -2275,6 +2565,15 @@ public:
 
     void increase_capacity(size_t capacity) noexcept
     {
+        // 迭代期延迟扩容, 避免重分配使 for_each 已捕获的 n/data/indices 悬垂
+        if (iteration_depth_ > 0)
+        {
+            if (capacity > deferred_capacity_)
+            {
+                deferred_capacity_ = capacity;
+            }
+            return;
+        }
         dense_.increase_capacity(capacity);
         versions_.increase_capacity(capacity);
         entity_change_tracking_.increase_capacity(capacity);
@@ -2349,8 +2648,17 @@ public:
 
     void swap_dense_and_pool(size_t i, size_t j) noexcept
     {
-        // 迭代期禁止交换: 会破坏迭代器位置
-        if (iteration_depth_ > 0) [[unlikely]] std::abort();
+        // 迭代期交换延迟到迭代结束, 保证迭代器位置稳定
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 4;
+            m.i = static_cast<uint32_t>(i);
+            m.j = static_cast<uint32_t>(j);
+            m.apply = &apply_deferred_swap_;
+            deferred_.emplace_back(std::move(m));
+            return;
+        }
         if (i == j) [[unlikely]] return;
         const uint32_t a = dense_[i];
         const uint32_t b = dense_[j];
@@ -2416,8 +2724,20 @@ public:
     template <typename T>
     void reorder_dense_by_indices(const dense<size_t>& sorted_indices) noexcept
     {
-        // 迭代期禁止重排: 会破坏迭代器位置
-        if (iteration_depth_ > 0) [[unlikely]] std::abort();
+        // 迭代期重排延迟到迭代结束, 保证迭代器位置稳定
+        if (iteration_depth_ > 0) [[unlikely]]
+        {
+            deferred_mutation m;
+            m.kind = 7;
+            m.indices.increase_capacity(sorted_indices.size());
+            for (size_t k = 0; k < sorted_indices.size(); ++k)
+            {
+                m.indices.emplace_back(sorted_indices[k]);
+            }
+            m.apply = &apply_deferred_reorder_<T>;
+            deferred_.emplace_back(std::move(m));
+            return;
+        }
         const size_t n = dense_.size();
         if (n <= 1 || sorted_indices.size() < n) [[unlikely]] return;
 
@@ -2599,7 +2919,7 @@ public:
     {
         prev_iterator_ = set_->active_iterator_;
         set_->active_iterator_ = this;
-        ++set_->iteration_depth_;
+        set_->enter_iteration_();
     }
 
     struct end_tag {};
@@ -2613,7 +2933,7 @@ public:
         if (prev_iterator_ != nullptr || set_->active_iterator_ == this)
         {
             set_->active_iterator_ = prev_iterator_;
-            --set_->iteration_depth_;
+            set_->leave_iteration_();
         }
         if (pending_overflow_)
         {
@@ -2730,6 +3050,57 @@ inline single_class_set::single_class_set(entity e, T&& object, size_t r_size) n
     (void)add(e, std::forward<T>(object), error);
 }
 
+// 迭代守卫: 构造 enter_iteration_, 析构 leave_iteration_ (深度回 0 flush 延迟变更)
+// 栈数组 16 + 溢出 dense, for_each 热路径零堆分配; 禁拷贝; 析构逆序退出 (owner 实体级 flush 最后)
+class iteration_guard
+{
+public:
+    iteration_guard() noexcept = default;
+    explicit iteration_guard(single_class_set* s) noexcept { add(s); }
+    iteration_guard(single_class_set* a, single_class_set* b) noexcept { add(a); add(b); }
+    template <size_t N>
+    explicit iteration_guard(const std::array<single_class_set*, N>& sets) noexcept
+    {
+        for (size_t i = 0; i < N; ++i)
+        {
+            add(sets[i]);
+        }
+    }
+    iteration_guard(const iteration_guard&) = delete;
+    iteration_guard& operator=(const iteration_guard&) = delete;
+    ~iteration_guard() noexcept
+    {
+        for (size_t i = overflow_.size(); i > 0; --i)
+        {
+            overflow_[i - 1]->leave_iteration_();
+        }
+        for (size_t i = n_; i > 0; --i)
+        {
+            stack_[i - 1]->leave_iteration_();
+        }
+    }
+    void add(single_class_set* s) noexcept
+    {
+        if (!s)
+        {
+            return;
+        }
+        if (n_ < 16)
+        {
+            stack_[n_++] = s;
+        }
+        else
+        {
+            overflow_.emplace_back(s);
+        }
+        s->enter_iteration_();
+    }
+private:
+    single_class_set* stack_[16]{};
+    size_t n_{0};
+    dense<single_class_set*> overflow_;
+};
+
 inline bool single_class_set::hard_remove_impl(entity e, operating_message& error) noexcept
 {
     operating_message result;
@@ -2752,6 +3123,17 @@ inline bool single_class_set::hard_remove_impl(entity e, operating_message& erro
             error = result;
             return false;
         }
+        return true;
+    }
+
+    // 迭代期 hard_remove 延迟: 掩码/信号同步由 flush thunk 补发
+    if (iteration_depth_ > 0) [[unlikely]]
+    {
+        deferred_mutation m;
+        m.kind = 0;
+        m.e = e;
+        m.apply = &apply_deferred_remove_;
+        deferred_.emplace_back(std::move(m));
         return true;
     }
 

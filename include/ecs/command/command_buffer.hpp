@@ -376,6 +376,10 @@ public:
             }
         });
         commands_.clear();
+        // C-1: 重置局部 id, 使 resolved_ 槽位跨 flush 复用 (容量受单批最大占位数约束),
+        //   修复 next_local_id_ 单调递增导致 resolved_ 无界增长;
+        //   保留 resolved_/buffer_id 以维持 flush 后 resolve 占位实体的原有契约。
+        next_local_id_ = 0;
         return first_error;
     }
 

@@ -185,21 +185,106 @@ private:
     //   非空时 advance_to_valid 直接索引, 跳过 check_blocks + sparse_entry 查找
     const cached_hit* hits_{nullptr};
     size_t hits_size_{0};
+    // range-for 迭代守卫: counted_ 标记本迭代器是否持有迭代深度
+    bool counted_{false};
     void advance_to_valid() noexcept;
+    void enter_guard_() noexcept;
+    void leave_guard_() noexcept;
 
 public:
+    struct end_tag {};
     iterator() noexcept = default;
     iterator(const runtime_query& query, manager* mgr, size_t idx) noexcept
-        : query_(&query), mgr_(mgr), index_(idx)
+        : query_(&query), mgr_(mgr), index_(idx), counted_(true)
     {
+        enter_guard_();
         advance_to_valid();
     }
 
     // cached_hits 快速路径构造: 直接遍历预过滤的命中实体
-    iterator(const dense<cached_hit>& hits, size_t idx) noexcept
-        : index_(idx), hits_(hits.data()), hits_size_(hits.size())
+    iterator(const dense<cached_hit>& hits, const runtime_query& query, manager* mgr, size_t idx) noexcept
+        : query_(&query), mgr_(mgr), index_(idx), hits_(hits.data()), hits_size_(hits.size()), counted_(true)
     {
+        enter_guard_();
         advance_to_valid();
+    }
+
+    // end 哨兵: 不持有迭代深度
+    iterator(const runtime_query& query, manager* mgr, size_t idx, end_tag) noexcept
+        : query_(&query), mgr_(mgr), index_(idx)
+    {
+    }
+    iterator(const dense<cached_hit>& hits, const runtime_query& query, manager* mgr, size_t idx, end_tag) noexcept
+        : query_(&query), mgr_(mgr), index_(idx), hits_(hits.data()), hits_size_(hits.size())
+    {
+    }
+
+    iterator(const iterator& o) noexcept
+        : query_(o.query_), mgr_(o.mgr_), index_(o.index_), current_(o.current_),
+          hits_(o.hits_), hits_size_(o.hits_size_), counted_(o.counted_)
+    {
+        if (counted_)
+        {
+            enter_guard_();
+        }
+    }
+
+    iterator(iterator&& o) noexcept
+        : query_(o.query_), mgr_(o.mgr_), index_(o.index_), current_(o.current_),
+          hits_(o.hits_), hits_size_(o.hits_size_), counted_(o.counted_)
+    {
+        o.counted_ = false;
+    }
+
+    iterator& operator=(const iterator& o) noexcept
+    {
+        if (this != &o)
+        {
+            if (counted_)
+            {
+                leave_guard_();
+            }
+            query_ = o.query_;
+            mgr_ = o.mgr_;
+            index_ = o.index_;
+            current_ = o.current_;
+            hits_ = o.hits_;
+            hits_size_ = o.hits_size_;
+            counted_ = o.counted_;
+            if (counted_)
+            {
+                enter_guard_();
+            }
+        }
+        return *this;
+    }
+
+    iterator& operator=(iterator&& o) noexcept
+    {
+        if (this != &o)
+        {
+            if (counted_)
+            {
+                leave_guard_();
+            }
+            query_ = o.query_;
+            mgr_ = o.mgr_;
+            index_ = o.index_;
+            current_ = o.current_;
+            hits_ = o.hits_;
+            hits_size_ = o.hits_size_;
+            counted_ = o.counted_;
+            o.counted_ = false;
+        }
+        return *this;
+    }
+
+    ~iterator() noexcept
+    {
+        if (counted_)
+        {
+            leave_guard_();
+        }
     }
 
     [[nodiscard]] entity operator*() const noexcept

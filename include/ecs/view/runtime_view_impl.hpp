@@ -33,6 +33,9 @@ inline T* get_component_ptr_from_set(single_class_set* set,
 
 // 使用缓存的 dense 索引直接访问组件, 跳过稀疏表查找
 // 调用方保证 dense_idx 来自 build_cached_hits 时缓存的 primary_dense
+// #4 状态统一: 迭代期结构变更经 iteration_guard 延迟 → primary_dense 稳定;
+//   迭代外变更由 ensure_hits_fresh/versions_changed 在查询边界按 pool_version 重建缓存覆盖,
+//   故无需逐元素版本重验(保快路径零开销)。
 template <typename T>
 inline T* get_component_ptr_cached(single_class_set* set,
                                     uint32_t dense_idx) noexcept
@@ -41,6 +44,27 @@ inline T* get_component_ptr_cached(single_class_set* set,
     auto* pool = set->template get_typed_pool_ptr<T>();
     if (!pool || dense_idx >= pool->size()) return nullptr;
     return &(*pool)[dense_idx];
+}
+
+// 把查询涉及的所有集加入迭代守卫 → 迭代期结构变更延迟, indices/sparse/mask/pool 稳定
+inline void guard_query_sets(iteration_guard& g, const runtime_query& q) noexcept
+{
+    for (auto* s : q.req_sets_)
+    {
+        g.add(s);
+    }
+    for (auto* s : q.exc_sets_)
+    {
+        g.add(s);
+    }
+    for (auto* s : q.or_sets_)
+    {
+        g.add(s);
+    }
+    for (auto* s : q.opt_sets_)
+    {
+        g.add(s);
+    }
 }
 } // namespace detail
 
@@ -629,6 +653,8 @@ template <typename Func>
 inline void runtime_view::for_each(Func&& func) noexcept
 {
     ensure_fresh();
+    iteration_guard guard;
+    detail::guard_query_sets(guard, query_);
     for_each_hit_impl([&](entity e, size_t) {
         if constexpr (std::is_invocable_v<Func, entity>)
         {
@@ -647,6 +673,8 @@ inline void runtime_view::for_each_typed(Func&& func) noexcept
     ensure_hits_fresh();
     if (query_.primary_set_ == nullptr || cached_hits_.empty()) [[unlikely]] return;
 
+    iteration_guard guard;
+    detail::guard_query_sets(guard, query_);
     for_each_typed_impl<Ts...>(std::forward<Func>(func), std::index_sequence_for<Ts...>{});
 }
 
@@ -700,6 +728,8 @@ template <typename Func>
 inline void runtime_view::for_each_paged(size_t offset, size_t limit, Func&& func) noexcept
 {
     ensure_hits_fresh();
+    iteration_guard guard;
+    detail::guard_query_sets(guard, query_);
     if (query_.primary_set_ == nullptr)
     {
         const size_t total = cached_hits_.size();
@@ -856,6 +886,78 @@ inline size_t runtime_view::count() noexcept
     return cached_hits_.size();
 }
 
+inline void runtime_view::iterator::enter_guard_() noexcept
+{
+    if (!query_)
+    {
+        return;
+    }
+    for (auto* s : query_->req_sets_)
+    {
+        if (s)
+        {
+            s->enter_iteration_();
+        }
+    }
+    for (auto* s : query_->exc_sets_)
+    {
+        if (s)
+        {
+            s->enter_iteration_();
+        }
+    }
+    for (auto* s : query_->or_sets_)
+    {
+        if (s)
+        {
+            s->enter_iteration_();
+        }
+    }
+    for (auto* s : query_->opt_sets_)
+    {
+        if (s)
+        {
+            s->enter_iteration_();
+        }
+    }
+}
+
+inline void runtime_view::iterator::leave_guard_() noexcept
+{
+    if (!query_)
+    {
+        return;
+    }
+    for (auto* s : query_->req_sets_)
+    {
+        if (s)
+        {
+            s->leave_iteration_();
+        }
+    }
+    for (auto* s : query_->exc_sets_)
+    {
+        if (s)
+        {
+            s->leave_iteration_();
+        }
+    }
+    for (auto* s : query_->or_sets_)
+    {
+        if (s)
+        {
+            s->leave_iteration_();
+        }
+    }
+    for (auto* s : query_->opt_sets_)
+    {
+        if (s)
+        {
+            s->leave_iteration_();
+        }
+    }
+}
+
 inline void runtime_view::iterator::advance_to_valid() noexcept
 {
     // cached_hits_ 快速路径: 已预过滤, 直接索引 O(1)
@@ -955,7 +1057,7 @@ inline runtime_view::iterator runtime_view::begin() noexcept
     ensure_hits_fresh();
     if (!cached_hits_.empty()) [[likely]]
     {
-        return iterator(cached_hits_, 0);
+        return iterator(cached_hits_, query_, mgr_, 0);
     }
     return iterator(query_, mgr_, 0);
 }
@@ -965,11 +1067,11 @@ inline runtime_view::iterator runtime_view::end() noexcept
     ensure_hits_fresh();
     if (!cached_hits_.empty()) [[likely]]
     {
-        return iterator(cached_hits_, cached_hits_.size());
+        return iterator(cached_hits_, query_, mgr_, cached_hits_.size(), iterator::end_tag{});
     }
     size_t n = query_.primary_set_ ? query_.primary_set_->get_entity_indices().size() : 0;
-    // end 迭代器: mgr_ 为 nullptr, advance_to_valid 直接返回
-    return iterator(query_, nullptr, n);
+    // end 哨兵: 不持有迭代深度
+    return iterator(query_, nullptr, n, iterator::end_tag{});
 }
 
 inline size_t runtime_view::size() noexcept

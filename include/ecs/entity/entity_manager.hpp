@@ -186,7 +186,13 @@ public:
         if(!is_entity_alive(entitys)) [[unlikely]] return;
         alive_[entitys.index()] = 0;
         --alive_count_;
-        version_v_[entitys.index()]++;
+        // 版本递增; 回绕跳过 0 (0 不作为有效版本发放, 与 resource_cache 一致)
+        uint32_t next_version = version_v_[entitys.index()] + 1u;
+        if (next_version == 0u) [[unlikely]]
+        {
+            next_version = 1u;
+        }
+        version_v_[entitys.index()] = next_version;
         notify_destroyed(entitys);
         id_manager_.free_id(entitys.index());
         masks_.clear_entity(entitys.index());
@@ -312,7 +318,8 @@ public:
     void set_version_at(uint32_t entity_index, uint32_t version) noexcept
     {
         ensure_version_capacity(entity_index);
-        version_v_[entity_index] = version;
+        // 0 保留给「从未分配/无效」语义, 归一化为 1: 存储版本永不为 0
+        version_v_[entity_index] = version == 0u ? 1u : version;
     }
 
     template <typename Func>

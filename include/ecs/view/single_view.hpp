@@ -21,6 +21,7 @@
             single_view view_;
             size_t index_;
             bool tomb_;
+            bool counted_; // 是否参与迭代深度计数 (end 哨兵不计)
 
             void advance_past_tombstones() noexcept
             {
@@ -36,8 +37,59 @@
             iterator(single_view view, size_t index) noexcept
                 : view_(view), index_(index)
                 , tomb_(view.set_ && view.set_->has_tombstones())
+                , counted_(true)
             {
+                if (view_.set_) view_.set_->enter_iteration_();
                 advance_past_tombstones();
+            }
+
+            // counted=false 用于 end 哨兵: 不进入迭代, 不触发 flush
+            iterator(single_view view, size_t index, bool counted) noexcept
+                : view_(view), index_(index)
+                , tomb_(view.set_ && view.set_->has_tombstones())
+                , counted_(counted)
+            {
+                if (counted_ && view_.set_) view_.set_->enter_iteration_();
+                advance_past_tombstones();
+            }
+
+            iterator(const iterator& other) noexcept
+                : view_(other.view_), index_(other.index_), tomb_(other.tomb_), counted_(other.counted_)
+            {
+                if (counted_ && view_.set_) view_.set_->enter_iteration_();
+            }
+
+            iterator(iterator&& other) noexcept
+                : view_(other.view_), index_(other.index_), tomb_(other.tomb_), counted_(other.counted_)
+            {
+                other.counted_ = false;
+            }
+
+            iterator& operator=(const iterator& other) noexcept
+            {
+                if (this != &other)
+                {
+                    if (counted_ && view_.set_) view_.set_->leave_iteration_();
+                    view_ = other.view_; index_ = other.index_; tomb_ = other.tomb_; counted_ = other.counted_;
+                    if (counted_ && view_.set_) view_.set_->enter_iteration_();
+                }
+                return *this;
+            }
+
+            iterator& operator=(iterator&& other) noexcept
+            {
+                if (this != &other)
+                {
+                    if (counted_ && view_.set_) view_.set_->leave_iteration_();
+                    view_ = other.view_; index_ = other.index_; tomb_ = other.tomb_; counted_ = other.counted_;
+                    other.counted_ = false;
+                }
+                return *this;
+            }
+
+            ~iterator() noexcept
+            {
+                if (counted_ && view_.set_) view_.set_->leave_iteration_();
             }
 
             [[nodiscard]] entity operator*() const noexcept
@@ -71,7 +123,7 @@
         }
 
         [[nodiscard]] iterator begin() noexcept { return iterator(*this, 0); }
-        [[nodiscard]] iterator end() noexcept { return iterator(*this, set_ ? set_->size() : 0); }
+        [[nodiscard]] iterator end() noexcept { return iterator(*this, set_ ? set_->size() : 0, false); }
 
         [[nodiscard]] size_t size() const noexcept { return set_ ? set_->size() : 0; }
         [[nodiscard]] bool empty() const noexcept { return set_ ? set_->empty() : true; }
@@ -167,6 +219,9 @@
             if (!set_) [[unlikely]] return;
             auto* pool = set_->template get_typed_pool_ptr<T>();
             if (!pool) [[unlikely]] return;
+
+            // 迭代守卫: 期间结构变更延迟到遍历结束, n/data/indices 稳定, 8x 快速路径零额外开销
+            iteration_guard guard(set_);
 
             // 有墓碑时改走过滤遍历
             if (set_->has_tombstones()) [[unlikely]]
@@ -287,40 +342,6 @@
                 {
                     if (!set_->is_dense_slot_live(i)) [[unlikely]] continue;
                     func((*pool)[i]);
-                }
-            }
-        }
-
-        // 迭代期可安全 hard_remove 的遍历: 回调内允许删除当前实体
-        template <typename Func>
-        void for_each_safe(Func&& func) noexcept
-        {
-            resolve_set();
-            if (!set_) [[unlikely]] return;
-            auto* pool = set_->template get_typed_pool_ptr<T>();
-            if (!pool) [[unlikely]] return;
-
-            // 构造时注册到 set_->active_iterator_, 析构时注销
-            safe_iterator it(set_);
-            safe_iterator end(set_, safe_iterator::end_tag{});
-
-            if constexpr (std::is_invocable_v<Func, entity, T&>)
-            {
-                for (; it != end; ++it)
-                {
-                    entity e = *it;
-                    // 位置可能已被 swap, 需重查
-                    T* p = set_->template get_ptr_fast<T>(e);
-                    if (p) [[likely]] func(e, *p);
-                }
-            }
-            else
-            {
-                for (; it != end; ++it)
-                {
-                    entity e = *it;
-                    T* p = set_->template get_ptr_fast<T>(e);
-                    if (p) [[likely]] func(*p);
                 }
             }
         }
@@ -499,6 +520,7 @@
                 ensure_fresh();
                 const size_t n = sorted_pool_copy_.size();
                 if (n == 0) return;
+                iteration_guard guard(base_.set_);
 
                 T* data = sorted_pool_copy_.data();
                 entity* ents = sorted_entities_.data();
@@ -630,6 +652,7 @@
                 ensure_fresh();
                 if (sorted_indices_.empty()) return;
 
+                iteration_guard guard(base_.set_);
                 T* data = base_.set_->template get_typed_pool_data_ptr<T>();
                 if (!data) [[unlikely]] return;
                 auto& indices = base_.set_->get_entity_indices();
@@ -685,6 +708,7 @@
                 ensure_fresh();
                 if (sorted_indices_.empty()) return;
 
+                iteration_guard guard(base_.set_);
                 for (size_t g = 0; g < group_starts_.size(); ++g)
                 {
                     size_t start = group_starts_[g];
@@ -768,6 +792,7 @@
                 needs_rebuild_ = true;
                 if (changed_count_ == 0) return;
 
+                iteration_guard guard(base_.set_);
                 T* data = base_.set_->template get_typed_pool_data_ptr<T>();
                 if (!data) [[unlikely]] return;
 
@@ -873,10 +898,13 @@
         {
         private:
             single_view base_;
-            dense<uint64_t> last_observed_versions_;
+            // D-2: 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
+            struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
+            dense<obs_entry> obs_by_entity_;
             dense<size_t> changed_indices_;
             bool needs_rebuild_{true};
             uint64_t last_pool_version_{0};
+            size_t tracked_live_count_{0};
 
             void rebuild() noexcept
             {
@@ -887,52 +915,44 @@
                 if (!pool) [[unlikely]] { needs_rebuild_ = false; return; }
 
                 const size_t n = pool->size();
-                // 快速路径: pool_version 未变 + 已追踪所有实体 → 无变化
-                //   避免每次 for_each 都 O(n) 扫描 entity_change_tracking_
-                if (base_.set_->get_pool_version() == last_pool_version_
-                    && last_observed_versions_.size() >= n) [[likely]]
+                const uint64_t pv = base_.set_->get_pool_version();
+                const size_t live = base_.set_->live_count();
+                // 快速路径: 无结构变更(pool_version+live 数不变) → 槽位稳定, 免重扫
+                if (pv == last_pool_version_ && tracked_live_count_ == live) [[likely]]
                 {
                     needs_rebuild_ = false;
                     return;
                 }
 
-                // 仅扩展，不覆盖已追踪的版本号
-                while (last_observed_versions_.size() < n)
-                    last_observed_versions_.emplace_back(0);
-
-                // entity_change_tracking_ 是 dense 数组, 顺序访问 + 预取
+                auto& indices = base_.set_->get_entity_indices();
+                auto& versions = base_.set_->get_entity_versions();
+                const bool ver_sync = versions.size() >= indices.size();
                 const auto* trk = base_.set_->get_entity_change_tracking_data();
-                uint64_t* obs = last_observed_versions_.data();
                 const bool tomb = base_.set_->has_tombstones();
                 changed_indices_.increase_capacity(n);
-                const size_t n8 = n & ~size_t{7};
-                size_t i = 0;
-                for (; i < n8; i += 8)
+                for (size_t ii = 0; ii < n; ++ii)
                 {
-                    if (i + 32 < n) [[likely]] LCF_PREFETCH_R(&trk[i + 32]);
-                    for (size_t k = 0; k < 8; ++k)
+                    if (tomb && !base_.set_->is_dense_slot_live(ii)) [[unlikely]] continue;
+                    const uint32_t eid = indices[ii];
+                    const uint32_t ver = ver_sync ? versions[ii] : base_.set_->sparse_version_at(eid);
+                    const uint64_t handle = (static_cast<uint64_t>(eid) << 32) | ver;
+                    while (obs_by_entity_.size() <= eid)
                     {
-                        size_t ii = i + k;
-                        if (tomb && !base_.set_->is_dense_slot_live(ii)) [[unlikely]] continue;
-                        uint64_t cur = trk[ii].change_version;
-                        if (cur != obs[ii])
-                        {
-                            obs[ii] = cur;
-                            changed_indices_.emplace_back(ii);
-                        }
+                        obs_by_entity_.emplace_back(obs_entry{});
                     }
-                }
-                for (; i < n; ++i)
-                {
-                    if (tomb && !base_.set_->is_dense_slot_live(i)) [[unlikely]] continue;
-                    uint64_t cur = trk[i].change_version;
-                    if (cur != obs[i])
+                    obs_entry& oe = obs_by_entity_[eid];
+                    // 身份匹配用旧观测; 新身份(新增/索引复用) prev=0 → 视为 changed
+                    const uint64_t prev = (oe.handle == handle) ? oe.observed : 0;
+                    const uint64_t cur = trk[ii].change_version;
+                    if (cur != prev)
                     {
-                        obs[i] = cur;
-                        changed_indices_.emplace_back(i);
+                        changed_indices_.emplace_back(ii);
                     }
+                    oe.handle = handle;
+                    oe.observed = cur;
                 }
-                last_pool_version_ = base_.set_->get_pool_version();
+                tracked_live_count_ = live;
+                last_pool_version_ = pv;
                 needs_rebuild_ = false;
             }
 
@@ -944,7 +964,8 @@
 
             void reset_tracking() noexcept
             {
-                last_observed_versions_.clear();
+                obs_by_entity_.clear();
+                tracked_live_count_ = 0;
                 changed_indices_.clear();
                 needs_rebuild_ = true;
             }
@@ -958,6 +979,7 @@
                 if (needs_rebuild_) rebuild();
                 needs_rebuild_ = true;
                 if (changed_indices_.empty()) return;
+                iteration_guard guard(base_.set_);
 
                 T* data = base_.set_->template get_typed_pool_data_ptr<T>();
                 if (!data) [[unlikely]] return;
@@ -1013,11 +1035,14 @@
         {
         private:
             single_view base_;
-            dense<uint64_t> last_observed_added_;
+            // D-2: 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
+            struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
+            dense<obs_entry> obs_by_entity_;
             dense<size_t> added_indices_;
             bool needs_rebuild_{true};
             uint64_t last_pool_version_{0};
             uint64_t baseline_added_counter_{0};
+            size_t tracked_live_count_{0};
 
             void rebuild() noexcept
             {
@@ -1028,56 +1053,47 @@
                 if (!pool) [[unlikely]] { needs_rebuild_ = false; return; }
 
                 const size_t n = pool->size();
-                // 快速路径: pool_version 未变 + 已追踪所有实体 → 无新增
-                if (base_.set_->get_pool_version() == last_pool_version_
-                    && last_observed_added_.size() >= n) [[likely]]
+                const uint64_t pv = base_.set_->get_pool_version();
+                const size_t live = base_.set_->live_count();
+                // 快速路径: 无结构变更(pool_version+live 数不变) → 槽位稳定, 免重扫
+                if (pv == last_pool_version_ && tracked_live_count_ == live) [[likely]]
                 {
                     needs_rebuild_ = false;
                     return;
                 }
 
-                while (last_observed_added_.size() < n)
-                    last_observed_added_.emplace_back(0);
-
-                // entity_change_tracking_ 顺序访问 + 预取
+                auto& indices = base_.set_->get_entity_indices();
+                auto& versions = base_.set_->get_entity_versions();
+                const bool ver_sync = versions.size() >= indices.size();
                 const auto* trk = base_.set_->get_entity_change_tracking_data();
-                uint64_t* obs = last_observed_added_.data();
                 const bool tomb = base_.set_->has_tombstones();
                 added_indices_.increase_capacity(n);
                 // 环回安全序数比较: added_version 为 32 位截断, 跨度 < 2^31 时判定正确
                 const uint32_t base32 = static_cast<uint32_t>(baseline_added_counter_);
-                const size_t n8 = n & ~size_t{7};
-                size_t i = 0;
-                for (; i < n8; i += 8)
+                for (size_t ii = 0; ii < n; ++ii)
                 {
-                    if (i + 32 < n) [[likely]] LCF_PREFETCH_R(&trk[i + 32]);
-                    for (size_t k = 0; k < 8; ++k)
+                    if (tomb && !base_.set_->is_dense_slot_live(ii)) [[unlikely]] continue;
+                    const uint32_t eid = indices[ii];
+                    const uint32_t ver = ver_sync ? versions[ii] : base_.set_->sparse_version_at(eid);
+                    const uint64_t handle = (static_cast<uint64_t>(eid) << 32) | ver;
+                    while (obs_by_entity_.size() <= eid)
                     {
-                        size_t ii = i + k;
-                        if (tomb && !base_.set_->is_dense_slot_live(ii)) [[unlikely]] continue;
-                        uint64_t cur = trk[ii].added_version;
-                        const bool added_after_base =
-                            static_cast<int32_t>(static_cast<uint32_t>(cur) - base32) > 0;
-                        if (added_after_base && cur != obs[ii])
-                        {
-                            obs[ii] = cur;
-                            added_indices_.emplace_back(ii);
-                        }
+                        obs_by_entity_.emplace_back(obs_entry{});
                     }
-                }
-                for (; i < n; ++i)
-                {
-                    if (tomb && !base_.set_->is_dense_slot_live(i)) [[unlikely]] continue;
-                    uint64_t cur = trk[i].added_version;
+                    obs_entry& oe = obs_by_entity_[eid];
+                    const uint64_t prev = (oe.handle == handle) ? oe.observed : 0;
+                    const uint64_t cur = trk[ii].added_version;
                     const bool added_after_base =
                         static_cast<int32_t>(static_cast<uint32_t>(cur) - base32) > 0;
-                    if (added_after_base && cur != obs[i])
+                    if (added_after_base && cur != prev)
                     {
-                        obs[i] = cur;
-                        added_indices_.emplace_back(i);
+                        added_indices_.emplace_back(ii);
                     }
+                    oe.handle = handle;
+                    oe.observed = cur;
                 }
-                last_pool_version_ = base_.set_->get_pool_version();
+                tracked_live_count_ = live;
+                last_pool_version_ = pv;
                 needs_rebuild_ = false;
             }
 
@@ -1095,7 +1111,8 @@
 
             void reset_tracking() noexcept
             {
-                last_observed_added_.clear();
+                obs_by_entity_.clear();
+                tracked_live_count_ = 0;
                 added_indices_.clear();
                 needs_rebuild_ = true;
                 baseline_added_counter_ = 0;
@@ -1110,6 +1127,7 @@
                 if (needs_rebuild_) rebuild();
                 needs_rebuild_ = true;
                 if (added_indices_.empty()) return;
+                iteration_guard guard(base_.set_);
 
                 T* data = base_.set_->template get_typed_pool_data_ptr<T>();
                 if (!data) [[unlikely]] return;

@@ -245,6 +245,9 @@
             const size_t n = indices.size();
             if (n == 0) return;
 
+            // 迭代期延迟所有结构变更 → n/data/mappings 稳定, 8x 快路径零开销
+            iteration_guard guard(sets_);
+
             // 提取原始 data 指针, 避免循环内 class_pool 对象二次解引用 (pool->data_ptr_)
             // 编译器别名分析可能不 hoist data_ptr_, 显式提取保证循环内仅 1 次访存
             auto data_ptrs = std::make_tuple(
@@ -742,6 +745,9 @@
             template <typename Func, size_t... OIs>
             void for_each_impl(Func&& func, std::index_sequence<OIs...>) noexcept
             {
+                // 可选组件集也纳入延迟守护, 迭代期结构变更统一延迟
+                iteration_guard opt_guard;
+                std::apply([&](auto*... sets) { (opt_guard.add(sets), ...); }, optional_sets_);
                 base_.for_each([&](entity e, auto&... comps) {
                     auto opt_ptrs = std::make_tuple(
                         std::get<OIs>(optional_sets_)->template get_ptr_fast<
@@ -980,6 +986,7 @@
                 ensure_fresh();
                 const size_t n = sorted_entities_.size();
                 if (n == 0) return;
+                iteration_guard guard(base_.sets_);
 
                 auto data_ptrs = std::make_tuple(std::get<Is>(sorted_pool_copies_).data()...);
                 entity* ents = sorted_entities_.data();
@@ -1134,6 +1141,9 @@
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
 
+                // 读活池经 sorted_indices_ → 迭代期延迟结构变更保稳定
+                iteration_guard guard(base_.sets_);
+
                 auto pools = std::make_tuple(
                     base_.sets_[Is]->template get_typed_pool_ptr<std::tuple_element_t<Is, AllTypes>>()...
                 );
@@ -1218,6 +1228,7 @@
             {
                 ensure_fresh();
                 if (sorted_indices_.empty()) return;
+                iteration_guard guard(base_.sets_);
 
                 for (size_t g = 0; g < group_starts_.size(); ++g)
                 {
@@ -1303,6 +1314,7 @@
                 ensure_fresh();
                 needs_rebuild_ = true;
                 if (changed_indices_.empty()) return;
+                iteration_guard guard(base_.sets_);
 
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
@@ -1368,7 +1380,9 @@
         {
         private:
             multi_view base_;
-            dense<uint64_t> last_observed_versions_;
+            // D-2: 观测值按实体身份(index+version)键控, 非 primary dense 槽位 → compaction 搬移后不误报
+            struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
+            dense<obs_entry> obs_by_entity_;
             dense<size_t> changed_indices_;
             bool needs_rebuild_{true};
 
@@ -1383,10 +1397,6 @@
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
                 const size_t n = indices.size();
-                // 仅扩展，不覆盖已追踪的版本号
-                while (last_observed_versions_.size() < n)
-                    last_observed_versions_.emplace_back(0);
-
                 auto* track_set = base_.sets_[TrackIdx];
 
                 for (size_t i = 0; i < n; ++i)
@@ -1398,16 +1408,22 @@
                     entity e(eid, ver);
                     if (!base_.contains_impl(e, std::index_sequence_for<First, Rest...>{})) continue;
 
-                    uint32_t dense_idx = track_set->sparse_dense_at(e.index());
+                    uint32_t dense_idx = track_set->sparse_dense_at(eid);
                     uint64_t cur = track_set->get_entity_change_version(dense_idx);
-                    if (i >= last_observed_versions_.size() || cur != last_observed_versions_[i])
+                    const uint64_t handle = (static_cast<uint64_t>(eid) << 32) | ver;
+                    while (obs_by_entity_.size() <= eid)
                     {
-                        if (i < last_observed_versions_.size())
-                            last_observed_versions_[i] = cur;
-                        else
-                            last_observed_versions_[i] = cur;
+                        obs_by_entity_.emplace_back(obs_entry{});
+                    }
+                    obs_entry& oe = obs_by_entity_[eid];
+                    // 身份匹配用旧观测; 新身份(新增/索引复用) prev=0 → 视为 changed
+                    const uint64_t prev = (oe.handle == handle) ? oe.observed : 0;
+                    if (cur != prev)
+                    {
                         changed_indices_.emplace_back(i);
                     }
+                    oe.handle = handle;
+                    oe.observed = cur;
                 }
                 needs_rebuild_ = false;
             }
@@ -1418,6 +1434,7 @@
                 if (needs_rebuild_) rebuild();
                 needs_rebuild_ = true;
                 if (changed_indices_.empty()) return;
+                iteration_guard guard(base_.sets_);
 
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
@@ -1451,7 +1468,7 @@
 
             void reset_tracking() noexcept
             {
-                last_observed_versions_.clear();
+                obs_by_entity_.clear();
                 changed_indices_.clear();
                 needs_rebuild_ = true;
             }
@@ -1481,7 +1498,9 @@
         {
         private:
             multi_view base_;
-            dense<uint64_t> last_observed_added_;
+            // D-2: 观测值按实体身份(index+version)键控, 非 primary dense 槽位 → compaction 搬移后不误报
+            struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
+            dense<obs_entry> obs_by_entity_;
             dense<size_t> added_indices_;
             bool needs_rebuild_{true};
             uint64_t baseline_added_counter_{0};
@@ -1497,10 +1516,8 @@
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
                 const size_t n = indices.size();
-                while (last_observed_added_.size() < n)
-                    last_observed_added_.emplace_back(0);
-
                 auto* track_set = base_.sets_[TrackIdx];
+                const uint32_t base32 = static_cast<uint32_t>(baseline_added_counter_);
 
                 for (size_t i = 0; i < n; ++i)
                 {
@@ -1511,20 +1528,24 @@
                     entity e(eid, ver);
                     if (!base_.contains_impl(e, std::index_sequence_for<First, Rest...>{})) continue;
 
-                    uint32_t dense_idx = track_set->sparse_dense_at(e.index());
+                    uint32_t dense_idx = track_set->sparse_dense_at(eid);
                     uint64_t cur = track_set->get_entity_added_version(dense_idx);
                     // 环回安全序数比较: added_version 为 32 位截断, 跨度 < 2^31 时判定正确
                     const bool added_after_base =
-                        static_cast<int32_t>(static_cast<uint32_t>(cur)
-                            - static_cast<uint32_t>(baseline_added_counter_)) > 0;
-                    if (added_after_base && (i >= last_observed_added_.size() || cur != last_observed_added_[i]))
+                        static_cast<int32_t>(static_cast<uint32_t>(cur) - base32) > 0;
+                    const uint64_t handle = (static_cast<uint64_t>(eid) << 32) | ver;
+                    while (obs_by_entity_.size() <= eid)
                     {
-                        if (i < last_observed_added_.size())
-                            last_observed_added_[i] = cur;
-                        else
-                            last_observed_added_[i] = cur;
+                        obs_by_entity_.emplace_back(obs_entry{});
+                    }
+                    obs_entry& oe = obs_by_entity_[eid];
+                    const uint64_t prev = (oe.handle == handle) ? oe.observed : 0;
+                    if (added_after_base && cur != prev)
+                    {
                         added_indices_.emplace_back(i);
                     }
+                    oe.handle = handle;
+                    oe.observed = cur;
                 }
                 needs_rebuild_ = false;
             }
@@ -1535,6 +1556,7 @@
                 if (needs_rebuild_) rebuild();
                 needs_rebuild_ = true;
                 if (added_indices_.empty()) return;
+                iteration_guard guard(base_.sets_);
 
                 auto* primary = base_.sets_[base_.primary_idx_];
                 auto& indices = primary->get_entity_indices();
@@ -1573,7 +1595,7 @@
 
             void reset_tracking() noexcept
             {
-                last_observed_added_.clear();
+                obs_by_entity_.clear();
                 added_indices_.clear();
                 needs_rebuild_ = true;
                 baseline_added_counter_ = 0;
@@ -1659,6 +1681,7 @@
             template <typename Func, size_t... Is>
             void for_each_impl(Func&& func, std::index_sequence<Is...>) noexcept
             {
+                iteration_guard guard(base_.sets_);
                 for (auto e : entities_)
                 {
                     if (!base_.contains_impl(e, std::index_sequence_for<First, Rest...>{})) continue;

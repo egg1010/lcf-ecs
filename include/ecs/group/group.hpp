@@ -443,6 +443,8 @@ public:
     void for_each(Func&& func) noexcept
     {
         ensure_fresh();
+        // 迭代期延迟所有集结构变更 → cached_/mappings/owned_size_/pool 稳定
+        iteration_guard guard(sets_);
         if constexpr (N == 2)
             for_each_impl_2(std::forward<Func>(func));
         else
@@ -469,6 +471,15 @@ private:
 
     void ensure_fresh() noexcept
     {
+        // 迭代期跳过物理重排: compact_primary 对 primary 做 swap, 延迟后会破坏 owned_size_ 计数;
+        //   延迟变更保证布局稳定, 旧缓存仍有效
+        for (size_t i = 0; i < N; ++i)
+        {
+            if (sets_[i] && sets_[i]->get_iteration_depth() > 0)
+            {
+                return;
+            }
+        }
         for (size_t i = 0; i < N; ++i)
         {
             if (sets_[i] && sets_[i]->get_pool_version() != cached_versions_[i])
@@ -520,23 +531,25 @@ private:
                     entity e1(eid1, primary->sparse_version_at(eid1));
                     entity e2(eid2, primary->sparse_version_at(eid2));
                     entity e3(eid3, primary->sparse_version_at(eid3));
-                    func(e0, pool0_data[i],     pool1_data[od0]);
-                    func(e1, pool0_data[i + 1], pool1_data[od1]);
-                    func(e2, pool0_data[i + 2], pool1_data[od2]);
-                    func(e3, pool0_data[i + 3], pool1_data[od3]);
+                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽 (修 B-1)
+                    if (od0 != single_class_set::dense_invalid) [[likely]] func(e0, pool0_data[i],     pool1_data[od0]);
+                    if (od1 != single_class_set::dense_invalid) [[likely]] func(e1, pool0_data[i + 1], pool1_data[od1]);
+                    if (od2 != single_class_set::dense_invalid) [[likely]] func(e2, pool0_data[i + 2], pool1_data[od2]);
+                    if (od3 != single_class_set::dense_invalid) [[likely]] func(e3, pool0_data[i + 3], pool1_data[od3]);
                 }
                 else
                 {
-                    func(pool0_data[i],     pool1_data[od0]);
-                    func(pool0_data[i + 1], pool1_data[od1]);
-                    func(pool0_data[i + 2], pool1_data[od2]);
-                    func(pool0_data[i + 3], pool1_data[od3]);
+                    if (od0 != single_class_set::dense_invalid) [[likely]] func(pool0_data[i],     pool1_data[od0]);
+                    if (od1 != single_class_set::dense_invalid) [[likely]] func(pool0_data[i + 1], pool1_data[od1]);
+                    if (od2 != single_class_set::dense_invalid) [[likely]] func(pool0_data[i + 2], pool1_data[od2]);
+                    if (od3 != single_class_set::dense_invalid) [[likely]] func(pool0_data[i + 3], pool1_data[od3]);
                 }
             }
             for (; i < owned_size_; ++i)
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
+                if (od == single_class_set::dense_invalid) [[unlikely]] continue;
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
                 {
                     uint32_t ver = primary->sparse_version_at(eid);
@@ -576,23 +589,25 @@ private:
                     entity e1(eid1, primary->sparse_version_at(eid1));
                     entity e2(eid2, primary->sparse_version_at(eid2));
                     entity e3(eid3, primary->sparse_version_at(eid3));
-                    func(e0, pool0_data[od0], pool1_data[i]);
-                    func(e1, pool0_data[od1], pool1_data[i + 1]);
-                    func(e2, pool0_data[od2], pool1_data[i + 2]);
-                    func(e3, pool0_data[od3], pool1_data[i + 3]);
+                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽 (修 B-1)
+                    if (od0 != single_class_set::dense_invalid) [[likely]] func(e0, pool0_data[od0], pool1_data[i]);
+                    if (od1 != single_class_set::dense_invalid) [[likely]] func(e1, pool0_data[od1], pool1_data[i + 1]);
+                    if (od2 != single_class_set::dense_invalid) [[likely]] func(e2, pool0_data[od2], pool1_data[i + 2]);
+                    if (od3 != single_class_set::dense_invalid) [[likely]] func(e3, pool0_data[od3], pool1_data[i + 3]);
                 }
                 else
                 {
-                    func(pool0_data[od0], pool1_data[i]);
-                    func(pool0_data[od1], pool1_data[i + 1]);
-                    func(pool0_data[od2], pool1_data[i + 2]);
-                    func(pool0_data[od3], pool1_data[i + 3]);
+                    if (od0 != single_class_set::dense_invalid) [[likely]] func(pool0_data[od0], pool1_data[i]);
+                    if (od1 != single_class_set::dense_invalid) [[likely]] func(pool0_data[od1], pool1_data[i + 1]);
+                    if (od2 != single_class_set::dense_invalid) [[likely]] func(pool0_data[od2], pool1_data[i + 2]);
+                    if (od3 != single_class_set::dense_invalid) [[likely]] func(pool0_data[od3], pool1_data[i + 3]);
                 }
             }
             for (; i < owned_size_; ++i)
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
+                if (od == single_class_set::dense_invalid) [[unlikely]] continue;
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
                 {
                     uint32_t ver = primary->sparse_version_at(eid);
@@ -638,6 +653,18 @@ private:
                     dense_idx[k] = sets_[k]->sparse_dense_at(eid);
                 }
             }
+
+            // 防御: 任一组件槽失效则跳过该实体 (修 B-1, 迭代期延迟变更下通常不触发)
+            bool all_valid = true;
+            for (size_t k = 0; k < N; ++k)
+            {
+                if (dense_idx[k] == single_class_set::dense_invalid)
+                {
+                    all_valid = false;
+                    break;
+                }
+            }
+            if (!all_valid) [[unlikely]] continue;
 
             auto comps = std::forward_as_tuple(
                 std::get<Is>(pools)[dense_idx[Is]]...
@@ -704,6 +731,8 @@ public:
     void for_each(Func&& func) noexcept
     {
         ensure_fresh();
+        // 迭代期延迟所有集结构变更 → cached_/mappings/owned_size_/pool 稳定
+        iteration_guard guard(sets_);
         if constexpr (N == 2)
             for_each_impl_2(std::forward<Func>(func));
         else

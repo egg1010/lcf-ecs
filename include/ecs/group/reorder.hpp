@@ -31,6 +31,8 @@ private:
     using typename Base::AllTypes;
     using Base::sets_;
     using Base::primary_idx_;
+    using Base::mgr_;
+    using Base::req_sets_;
     using Base::all_sets_valid;
     using Base::compact_primary;
     using Base::refresh_versions;
@@ -43,6 +45,14 @@ private:
 
     void ensure_fresh() noexcept
     {
+        // 迭代期跳过物理重排 (compact_primary 做 swap, 延迟后破坏 owned_size 计数); 延迟变更保证布局稳定
+        for (size_t i = 0; i < N; ++i)
+        {
+            if (sets_[i] && sets_[i]->get_iteration_depth() > 0)
+            {
+                return;
+            }
+        }
         auto* s = st();
         for (size_t i = 0; i < N; ++i)
         {
@@ -75,6 +85,8 @@ private:
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
+                // 防御: 跳过失效槽 (修 B-1, 迭代期延迟变更下通常不触发)
+                if (od == single_class_set::dense_invalid) [[unlikely]] continue;
 
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
                 {
@@ -94,6 +106,8 @@ private:
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
+                // 防御: 跳过失效槽 (修 B-1, 迭代期延迟变更下通常不触发)
+                if (od == single_class_set::dense_invalid) [[unlikely]] continue;
 
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
                 {
@@ -126,10 +140,27 @@ private:
         {
             uint32_t eid = indices[i];
 
+            std::array<uint32_t, N> dense_idx;
+            for (size_t k = 0; k < N; ++k)
+            {
+                dense_idx[k] = (k == primary_idx_)
+                    ? static_cast<uint32_t>(i)
+                    : sets_[k]->sparse_dense_at(eid);
+            }
+            // 防御: 任一组件槽失效则跳过该实体 (修 B-1)
+            bool all_valid = true;
+            for (size_t k = 0; k < N; ++k)
+            {
+                if (dense_idx[k] == single_class_set::dense_invalid)
+                {
+                    all_valid = false;
+                    break;
+                }
+            }
+            if (!all_valid) [[unlikely]] continue;
+
             auto comps = std::forward_as_tuple(
-                (Is == primary_idx_)
-                    ? std::get<Is>(pools)[i]
-                    : std::get<Is>(pools)[sets_[Is]->sparse_dense_at(eid)]...
+                std::get<Is>(pools)[dense_idx[Is]]...
             );
 
             std::apply([&](auto&... refs) {
@@ -154,7 +185,12 @@ public:
 
     void share_with(reorder_group& other) noexcept
     {
+        // D-3: 共享 state 必须连同存储(sets_/req_sets_/primary)一起共享,
+        //   否则版本键与 owned_size 对应不同存储 → 混用发散
         shared_ = other.st();
+        mgr_ = other.mgr_;
+        sets_ = other.sets_;
+        req_sets_ = other.req_sets_;
         primary_idx_ = other.primary_idx_;
     }
 
@@ -207,6 +243,8 @@ public:
     void for_each(Func&& func) noexcept
     {
         ensure_fresh();
+        // 迭代期延迟所有集结构变更 → owned_size/pool 稳定
+        iteration_guard guard(sets_);
         if constexpr (N == 2)
             for_each_impl_2(std::forward<Func>(func));
         else

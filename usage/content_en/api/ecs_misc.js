@@ -651,7 +651,7 @@ window.DOCS_DATA_EN['command_buffer'] = {
 
 Structural changes such as adding/removing components and destroying entities are staged and applied to the manager all at once on \`flush\`. Suitable for batch submission at frame end and deferred execution in the main loop.
 
-> For deletion during iteration inside a single \`view\`, you can use \`for_each_safe\` directly and do not need \`command_buffer\`. \`command_buffer\` is meant for deferred batch operations across views or across frames.
+> For deletion during iteration inside a single \`view\`, you can use \`for_each\` directly (it natively supports adding/removing components and destroying entities during iteration; changes are applied after the iteration ends) and do not need \`command_buffer\`. \`command_buffer\` is meant for deferred batch operations across views or across frames.
 
 ### Usage
 
@@ -775,7 +775,7 @@ Velocity* v = rg.get<Velocity>(e1);
 | Wrong approach | Problem | Correct approach |
 |---------|------|---------|
 | Not calling \`rebuild\` after modifying component pools | Iterates stale data | Call \`rebuild()\` after adding or removing components |
-| Modifying component pool structure inside \`for_each\` | Iterator invalidation | Don't add or remove during iteration |
+| Modifying component pool structure inside \`for_each\` | Safe: structural changes are deferred and applied uniformly after the current iteration ends | Add/remove directly inside the callback; use \`command_buffer\` for deferred batch operations across views or across frames |
 | Calling \`rebuild\` independently after \`share_with\` | Shared state gets overwritten | The sharing party should not rebuild independently |
 `
 };

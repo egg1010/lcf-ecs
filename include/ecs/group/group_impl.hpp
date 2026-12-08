@@ -124,6 +124,14 @@ inline void owning_group<First, Rest...>::rebuild() noexcept
         owned_size_ = 0;
         return;
     }
+    // 迭代期跳过物理压缩: swap 被延迟会破坏 owned_size_ 计数, 延迟变更下旧布局仍有效
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (sets_[i]->get_iteration_depth() > 0)
+        {
+            return;
+        }
+    }
 
     owned_size_ = compact_primary();
     sets_[primary_idx_]->bump_pool_version();
@@ -145,6 +153,14 @@ inline void reorder_group<First, Rest...>::rebuild() noexcept
     {
         s->owned_size = 0;
         return;
+    }
+    // 迭代期跳过物理压缩: swap 被延迟会破坏 owned_size 计数, 延迟变更下旧布局仍有效
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (sets_[i]->get_iteration_depth() > 0)
+        {
+            return;
+        }
     }
 
     s->owned_size = compact_primary();
