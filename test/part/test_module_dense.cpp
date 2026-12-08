@@ -378,7 +378,7 @@ int main(int argc, char** argv)
         t_check("越界删除不改动", d.erase_unordered(5) == d.size());
     }
 
-    t_section(14, "回归: 空容器 pop_back 守卫 (D2)");
+    t_section(14, "回归: 空容器 pop_back 守卫");
     {
         dense<int> d;
         d.pop_back();
@@ -398,7 +398,7 @@ int main(int argc, char** argv)
         t_check("非平凡 pop 到空后再 pop", n.size() == 0 && nt_item::alive == 0);
     }
 
-    t_section(15, "回归: fill_bulk 越过高水位间隙 (D3)");
+    t_section(15, "回归: fill_bulk 越过高水位间隙");
     {
         {
             dense<nt_item> d;

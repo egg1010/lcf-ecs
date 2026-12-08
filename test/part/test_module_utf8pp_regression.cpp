@@ -40,7 +40,7 @@ static int case_done()
     return g_case_failures == 0 ? 0 : 10;
 }
 
-// ---- 用例: getline 堆溢出 (缺陷1) ----
+// ---- 用例: getline 堆溢出 ----
 // 自定义 streambuf: 首块 50B 无分隔符, 次块 1MiB 末尾带 '\n'
 // 修复前: want=1MiB 未随预留封顶, sgetn 写出小缓冲之外 → 0xC0000005/0xC0000374
 static constexpr size_t k_getline_big = 1024 * 1024;
@@ -92,7 +92,7 @@ static int case_getline_blocks()
     return case_done();
 }
 
-// ---- 用例: 非法 UTF-8 除零 (缺陷2) ----
+// ---- 用例: 非法 UTF-8 除零 ----
 // "\x80\x80" 全是 continuation 字节 → cp_count_==0, 修复前 byte_size_/cp_count_ 除零
 static int case_divzero()
 {
@@ -113,7 +113,7 @@ static int case_divzero()
     return case_done();
 }
 
-// ---- 用例: display_width 死循环 (缺陷3) ----
+// ---- 用例: display_width 死循环 ----
 // 非法 lead 0x80 表值 0, 修复前 p+=0 死循环; 父进程以超时 kill 判定
 static int case_hang_width()
 {
@@ -128,7 +128,7 @@ static int case_hang_width()
     return case_done();
 }
 
-// ---- 用例: 大小写重建陈旧 uniform (缺陷4) ----
+// ---- 用例: 大小写重建陈旧 uniform ----
 // ı(U+0131, 2字节) → I(1字节): 重建路径, 修复前 uniform_byte_len_ 残留 2 → 越界读
 static int case_case_rebuild()
 {
@@ -160,7 +160,7 @@ static int case_case_rebuild()
     return case_done();
 }
 
-// ---- 用例: rebuild 容量守卫 (缺陷5) ----
+// ---- 用例: rebuild 容量守卫 ----
 // 修复前: 无容量检查直接写 data_[new_byte_size] → 越界写; 修复后: 受控 abort
 static int case_rebuild_abort()
 {

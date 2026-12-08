@@ -1,8 +1,8 @@
 // test_module_ecs_iter_safety.cpp - 迭代期结构变更安全 (延迟变更设计) 功能测试
 //   覆盖: for_each/range-for 迭代期删除/新增/销毁/swap/clear 延迟到迭代结束;
 //         嵌套迭代仅最外层 flush; owning/group/runtime 配对稳定;
-//         filter_view 自动重建(B5); command_buffer flush 重置(C-1);
-//         filter_changed 实体身份键控(D-2); reorder share_with 一致(D-3)。
+//         filter_view 自动重建; command_buffer flush 重置;
+//         filter_changed 实体身份键控; reorder share_with 一致。
 #include "test_common.hpp"
 #include "include/ecs/manager.hpp"
 #include "include/ecs/entity/entity.hpp"
@@ -33,7 +33,7 @@ int main()
 {
     t_begin("test_module_ecs_iter_safety — 迭代期结构变更安全");
 
-    t_section(1, "single_view for_each 迭代期删除当前 (B2)");
+    t_section(1, "single_view for_each 迭代期删除当前");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 16> es{};
@@ -51,7 +51,7 @@ int main()
         t_check("迭代后全部删除", mgr.view<pos>().size() == 0);
     }
 
-    t_section(2, "single_view for_each 迭代期删除他者 (B1)");
+    t_section(2, "single_view for_each 迭代期删除他者");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 16> es{};
@@ -181,7 +181,7 @@ int main()
         t_check("存活数正确", mgr.alive_count() == 3);
     }
 
-    t_section(7, "owning_group 迭代期删除非主组件 (B3)");
+    t_section(7, "owning_group 迭代期删除非主组件");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 8> es{};
@@ -232,7 +232,7 @@ int main()
         t_check("迭代后删除生效", mgr.get_ptr<vel>(es[2]) == nullptr);
     }
 
-    t_section(9, "runtime_view for_each_typed 迭代期删除 (B4)");
+    t_section(9, "runtime_view for_each_typed 迭代期删除");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 4> es{};
@@ -259,7 +259,7 @@ int main()
         t_check("迭代后删除生效", mgr.get_ptr<pos>(es[2]) == nullptr);
     }
 
-    t_section(10, "filter_view 迭代外删除后自动重建 (B5)");
+    t_section(10, "filter_view 迭代外删除后自动重建");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 4> es{};
@@ -281,7 +281,7 @@ int main()
         t_check("无谓词违反/幽灵", !violation);
     }
 
-    t_section(11, "command_buffer flush 重置局部 id, 占位增长有界 (C-1)");
+    t_section(11, "command_buffer flush 重置局部 id, 占位增长有界");
     {
         ecs::manager mgr;
         ecs::command_buffer cb(&mgr);
@@ -321,7 +321,7 @@ int main()
                 && mgr.get_ptr<pos>(last)->x == 1999.0f);
     }
 
-    t_section(12, "filter_changed 实体身份键控 (D-2)");
+    t_section(12, "filter_changed 实体身份键控");
     {
         ecs::manager mgr;
         mgr.preallocate_entities(4);
@@ -339,7 +339,7 @@ int main()
         t_check("compaction 后未修改实体不误报", reported.empty());
     }
 
-    t_section(13, "reorder share_with 存储一致 (D-3)");
+    t_section(13, "reorder share_with 存储一致");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 4> es{};
@@ -429,7 +429,7 @@ int main()
         t_check("扩容后数据完整", mgr.view<pos>().size() == 8);
     }
 
-    t_section(16, "迭代期直调 set 删除经 owner 同步掩码 (D-1)");
+    t_section(16, "迭代期直调 set 删除经 owner 同步掩码");
     {
         ecs::manager mgr;
         std::array<ecs::entity, 4> es{};

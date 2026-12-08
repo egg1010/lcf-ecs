@@ -29,7 +29,7 @@ int main()
 
     const protobuf_codec codec;
 
-    t_section(1, "matches 负例: 非 protobuf 数据拒绝 (C4)");
+    t_section(1, "matches 负例: 非 protobuf 数据拒绝");
     {
         t_check("json 对象拒绝", !codec.matches(R"({"a":1,"b":2})"));
         t_check("json 数组拒绝", !codec.matches("[1,2,3]"));

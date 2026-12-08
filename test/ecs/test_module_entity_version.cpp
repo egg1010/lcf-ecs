@@ -1,4 +1,4 @@
-// test_module_entity_version.cpp - 功能测试: entity 版本回绕防护 (审查 C-2)
+// test_module_entity_version.cpp - 功能测试: entity 版本回绕防护
 #include "test_common.hpp"
 #include "include/ecs/entity/entity_manager.hpp"
 #include <cstdint>

@@ -56,7 +56,7 @@ int main()
         t_check("重新构造为零值", arr[11] == 0);
     }
 
-    t_section(5, "ensure 极大 count 溢出拒绝 (B7)");
+    t_section(5, "ensure 极大 count 溢出拒绝");
     {
         stable_array<int, 16> arr;
         t_check("ensure(SIZE_MAX) false", !arr.ensure(static_cast<size_t>(-1)));

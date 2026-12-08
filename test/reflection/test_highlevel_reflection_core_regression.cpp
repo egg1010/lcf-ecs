@@ -1,4 +1,4 @@
-// test_highlevel_reflection_core_regression.cpp - 核心层修复回归 (RC-01..RC-20 / RO-05,08,11)
+// test_highlevel_reflection_core_regression.cpp - 核心层修复回归
 // 崩溃类修复用子进程探针验证: 期望清晰 abort (退出码 3 / 0xC0000409), 拒绝访问违例/栈溢出
 #include "test_common.hpp"
 #include "include/reflection/manager.hpp"
@@ -315,7 +315,7 @@ int main(int argc, char** argv)
         return run_probe(argv[2]);
     }
 
-    t_begin("反射核心层修复回归 (RC-01..RC-20 / RO-05,08,11)");
+    t_begin("反射核心层修复回归");
 
 #if defined(_WIN32)
     wchar_t exe[MAX_PATH]{};
@@ -323,8 +323,8 @@ int main(int argc, char** argv)
     const bool have_exe = (exe_len != 0 && exe_len < MAX_PATH);
 #endif
 
-    // ==== [1] RC-01 rank>4 数组越界 ====
-    t_section(1, "RC-01 rank>4 数组守卫");
+    // ==== [1] rank>4 数组越界 ====
+    t_section(1, "rank>4 数组守卫");
     static_assert(reflect::detail::array_field_type<int[2][2][2][2]>);
     static_assert(!reflect::detail::array_field_type<int[2][2][2][2][2]>);
     {
@@ -342,8 +342,8 @@ int main(int argc, char** argv)
         t_check("rank5 非数组(无越界读)", !q5.is_array(0));
     }
 
-    // ==== [2] RC-02 数组查询越界守卫 ====
-    t_section(2, "RC-02 数组查询 i>=field_count 守卫");
+    // ==== [2] 数组查询越界守卫 ====
+    t_section(2, "数组查询 i>=field_count 守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_arr4>("rc_arr4");
@@ -358,8 +358,8 @@ int main(int argc, char** argv)
         t_check_eq("合法 extent(0,0)=2", q.array_extent(0, 0), uint32_t(2));
     }
 
-    // ==== [3] RC-03 by_name/路径空对象守卫 ====
-    t_section(3, "RC-03 空对象守卫");
+    // ==== [3] by_name/路径空对象守卫 ====
+    t_section(3, "空对象守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_arr4>("rc_arr4");
@@ -377,8 +377,8 @@ int main(int argc, char** argv)
         t_check("合法 get_ptr 非空", q.get_ptr(&obj, "m") != nullptr);
     }
 
-    // ==== [4] RC-04 空名字守卫 ====
-    t_section(4, "RC-04 空名字守卫");
+    // ==== [4] 空名字守卫 ====
+    t_section(4, "空名字守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_calc>("rc_calc");
@@ -398,8 +398,8 @@ int main(int argc, char** argv)
         t_check("try_invoke 空名空结果", !v.has_value());
     }
 
-    // ==== [5] RC-05 field_view/method_view operator[] 守卫 (探针) ====
-    t_section(5, "RC-05 视图 operator[] 清晰 abort (子进程)");
+    // ==== [5] field_view/method_view operator[] 守卫 (探针) ====
+    t_section(5, "视图 operator[] 清晰 abort (子进程)");
 #if defined(_WIN32)
     if (have_exe)
     {
@@ -425,8 +425,8 @@ int main(int argc, char** argv)
         t_check_eq("fv.size", fv.size(), size_t(1));
     }
 
-    // ==== [6] RC-06 枚举值名空守卫 ====
-    t_section(6, "RC-06 枚举值名空守卫");
+    // ==== [6] 枚举值名空守卫 ====
+    t_section(6, "枚举值名空守卫");
     {
         reflect::manager m;
         operating_message e = m.add_enum<rc_color>("rc_color", {{rc_color::red, nullptr}});
@@ -444,8 +444,8 @@ int main(int argc, char** argv)
     }
 #endif
 
-    // ==== [7] RC-07 偏移截断守卫 ====
-    t_section(7, "RC-07 uint32 偏移截断守卫");
+    // ==== [7] 偏移截断守卫 ====
+    t_section(7, "uint32 偏移截断守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_point>("rc_point");
@@ -464,8 +464,8 @@ int main(int argc, char** argv)
         t_check_eq("rebind 拒绝后偏移不变", m.get<rc_point>().field_by_name("x")->offset, uint32_t(0));
     }
 
-    // ==== [8] RC-08 retired 槽位追加守卫 ====
-    t_section(8, "RC-08 retired 槽位拒绝追加");
+    // ==== [8] retired 槽位追加守卫 ====
+    t_section(8, "retired 槽位拒绝追加");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_base>("rc_base");
@@ -484,8 +484,8 @@ int main(int argc, char** argv)
     }
 #endif
 
-    // ==== [9] RC-09 purge_type frozen 守卫 ====
-    t_section(9, "RC-09 purge_type frozen 拒绝");
+    // ==== [9] purge_type frozen 守卫 ====
+    t_section(9, "purge_type frozen 拒绝");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_frozen>("rc_frozen");
@@ -498,8 +498,8 @@ int main(int argc, char** argv)
         t_check("purge 后不可见", !m.has<rc_frozen>());
     }
 
-    // ==== [10] RC-10 rename_type def 反查 ====
-    t_section(10, "RC-10 rename_type 补 bind_def_name");
+    // ==== [10] rename_type def 反查 ====
+    t_section(10, "rename_type 补 bind_def_name");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_rename>("rc_old_name");
@@ -510,8 +510,8 @@ int main(int argc, char** argv)
         t_check("旧名 find 失效", !m.find("rc_old_name").valid());
     }
 
-    // ==== [11] RC-11 非默认构造类型注册 ====
-    t_section(11, "RC-11 非默认构造/引用聚合优雅跳过");
+    // ==== [11] 非默认构造类型注册 ====
+    t_section(11, "非默认构造/引用聚合优雅跳过");
     {
         reflect::manager m;
         t_check("非默认构造 add_type_as", m.add_type_as<rc_nc>("rc_nc").ok());
@@ -522,8 +522,8 @@ int main(int argc, char** argv)
         t_check_eq("普通聚合 field_count=2", m.get<rc_point>().field_count(), size_t(2));
     }
 
-    // ==== [12] RC-12 私有析构注册 ====
-    t_section(12, "RC-12 私有析构可注册 + 工厂路径");
+    // ==== [12] 私有析构注册 ====
+    t_section(12, "私有析构可注册 + 工厂路径");
     {
         reflect::manager m;
         t_check("私有析构 add_type_as", m.add_type_as<rc_private_dtor>("rc_private_dtor").ok());
@@ -542,8 +542,8 @@ int main(int argc, char** argv)
         rc_private_dtor::destroy(obj);
     }
 
-    // ==== [13] RC-13 ub_access 尺寸守卫 ====
-    t_section(13, "RC-13 ub_access 行为不变 (MinGW 8B 安全)");
+    // ==== [13] ub_access 尺寸守卫 ====
+    t_section(13, "ub_access 行为不变 (MinGW 8B 安全)");
     {
         rc_point p{3, 4};
         int& rx = reflect::detail::ub_access<rc_point, int>(p, offsetof(rc_point, x));
@@ -553,8 +553,8 @@ int main(int argc, char** argv)
         t_check_eq("ub_access 读字段", ry, 4);
     }
 
-    // ==== [14] RC-14 256 参数截断守卫 ====
-    t_section(14, "RC-14 arg_count>255 拒绝");
+    // ==== [14] 256 参数截断守卫 ====
+    t_section(14, "arg_count>255 拒绝");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_big>("rc_big");
@@ -567,8 +567,8 @@ int main(int argc, char** argv)
         t_check("正常方法仍可注册", m.add_method<&rc_calc::add>("add").ok());
     }
 
-    // ==== [15] RC-15 get_by_path 深度守卫 ====
-    t_section(15, "RC-15 路径环/深度守卫");
+    // ==== [15] get_by_path 深度守卫 ====
+    t_section(15, "路径环/深度守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_inner>("rc_inner");
@@ -600,8 +600,8 @@ int main(int argc, char** argv)
     }
 #endif
 
-    // ==== [16] RC-16 方法/基类查重 ====
-    t_section(16, "RC-16 方法/基类查重 (保留同名重载)");
+    // ==== [16] 方法/基类查重 ====
+    t_section(16, "方法/基类查重 (保留同名重载)");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_calc>("rc_calc");
@@ -624,8 +624,8 @@ int main(int argc, char** argv)
         t_check("offset 基类重复 duplicate", !e4 && e4.is_code(om_err_reflect_duplicate));
     }
 
-    // ==== [17] RC-17 私有标志 (设计保留) ====
-    t_section(17, "RC-17 显式注册私有标志设计保留");
+    // ==== [17] 私有标志 (设计保留) ====
+    t_section(17, "显式注册私有标志设计保留");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_point>("rc_point");
@@ -636,8 +636,8 @@ int main(int argc, char** argv)
         t_check("清除后 is_private=false", !m.get<rc_point>().field_by_name("x")->is_private());
     }
 
-    // ==== [18] RC-18 名字冲突上报 ====
-    t_section(18, "RC-18 名字冲突不静默");
+    // ==== [18] 名字冲突上报 ====
+    t_section(18, "名字冲突不静默");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_na>("shared_name");
@@ -653,8 +653,8 @@ int main(int argc, char** argv)
     }
 #endif
 
-    // ==== [19] RC-19 重复 retire 语义 ====
-    t_section(19, "RC-19 重复 retire 报 busy");
+    // ==== [19] 重复 retire 语义 ====
+    t_section(19, "重复 retire 报 busy");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_ret>("rc_ret");
@@ -665,8 +665,8 @@ int main(int argc, char** argv)
         t_check("未注册 retire type_not_found", !e2 && e2.is_code(om_err_reflect_type_not_found));
     }
 
-    // ==== [20] RC-20 retired 重注册错误码 ====
-    t_section(20, "RC-20 retired 重注册报 busy 非 OOM");
+    // ==== [20] retired 重注册错误码 ====
+    t_section(20, "retired 重注册报 busy 非 OOM");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_rereg>("rc_rereg");
@@ -680,8 +680,8 @@ int main(int argc, char** argv)
         t_check("purge 后可重注册", m.add_type_as<rc_rereg>("rc_rereg").ok());
     }
 
-    // ==== [21] RO-05 invoke 空对象 ====
-    t_section(21, "RO-05 非静态方法空对象守卫");
+    // ==== [21] invoke 空对象 ====
+    t_section(21, "非静态方法空对象守卫");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_calc>("rc_calc");
@@ -704,8 +704,8 @@ int main(int argc, char** argv)
     }
 #endif
 
-    // ==== [22] RO-08 rebind 补字段 ops ====
-    t_section(22, "RO-08 rebind_field_at 补 ensure_field_ops");
+    // ==== [22] rebind 补字段 ops ====
+    t_section(22, "rebind_field_at 补 ensure_field_ops");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_holder>("rc_holder");
@@ -719,8 +719,8 @@ int main(int argc, char** argv)
         t_check("rebind 后 ops 存在", reflect::detail::global_ops().get(tid_nt) != nullptr);
     }
 
-    // ==== [23] RO-11 基类环检测 ====
-    t_section(23, "RO-11 基类环/自环拒绝");
+    // ==== [23] 基类环检测 ====
+    t_section(23, "基类环/自环拒绝");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_cyc_a>("rc_cyc_a");

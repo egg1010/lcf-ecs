@@ -281,7 +281,7 @@ void test_double_buffered()
 
 void test_record_capacity_guard()
 {
-    t_section(10, "记账表容量守卫 (F3)");
+    t_section(10, "记账表容量守卫");
     // 1MB 字节容量远大于记账表上限 RECORD_CAPACITY=1024:
     // 小分配应先在记账表满处被守卫拒绝, 而非 noexcept 内越界扩容
     arena_allocator arena(1u << 20);

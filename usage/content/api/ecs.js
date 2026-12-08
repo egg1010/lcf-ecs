@@ -878,7 +878,7 @@ mgr.preallocate_mask_blocks(2);
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|
 | 拷贝 \`manager\` | 禁止拷贝，内部资源所有权混乱 | 使用移动语义或引用传递 |
-| 在 \`for_each\` 回调中增删组件 | 安全：结构变更延迟到本次迭代结束后统一应用，遍历稳定 | 直接在回调内增删；跨 view 或跨帧的延迟批量操作用 \`command_buffer\` |
+| 在 \`for_each\` 回调中增删组件 | 安全：结构变更延迟到本次迭代结束后统一应用，遍历稳定 | 直接在回调内增删；迭代中批量删除或跨 view/跨帧变更推荐用 \`command_buffer\` 延迟提交，保证迭代性能 |
 | 删除实体后继续使用其句柄 | 句柄版本号失效，\`is_entity_valid\` 返回 false | 删除后丢弃句柄，或重新创建 |
 | 忘记 \`preallocate_entities\` | 每个实体创建都可能触发扩容 | 启动时预估实体数量并预分配 |
 | 在 \`soft_remove\` 后假设 \`size()\` 减少 | 软删除不减少 \`size()\` | 用 \`live_count()\` 获取存活数，或通过 View 遍历（遍历自动过滤软删除） |
@@ -897,7 +897,7 @@ window.DOCS_DATA['views'] = {
   order: 5,
   content: `## 5. View系统
 
-提供高效的组件遍历，自动选择最小集作为主集迭代。软删除（\`soft_remove\`）的组件对所有视图遍历均不可见（single_view / multi_view / 复合视图 / runtime_view 统一过滤），遍历计数即为存活数。所有 \`for_each\` 重载（single_view / multi_view / group / runtime_view / 复合视图）原生支持迭代期结构变更：回调内增删组件、重排、清空、销毁实体等变更会延迟到本次迭代结束后统一应用，迭代过程遍历稳定。
+提供高效的组件遍历，自动选择最小集作为主集迭代。软删除（\`soft_remove\`）的组件对所有视图遍历均不可见（single_view / multi_view / 复合视图 / runtime_view 统一过滤），遍历计数即为存活数。所有 \`for_each\` 重载（single_view / multi_view / group / runtime_view / 复合视图）原生支持迭代期结构变更：回调内增删组件、重排、清空、销毁实体等变更会延迟到本次迭代结束后统一应用，迭代过程遍历稳定。迭代中如需批量删除或跨视图变更，推荐用 [command_buffer](#/command_buffer) 延迟提交，以保证迭代性能。
 
 ### 5.1 single_view\\<T> — 单组件视图
 
@@ -1509,7 +1509,7 @@ ev2.for_each([](Position& p, Health& h) {
 
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|
-| 在 \`for_each\` 回调中增删组件 | 安全，不会崩溃/漏访：变更延迟到本次迭代结束后统一应用 | 直接在回调内增删；跨 view 或跨帧的延迟批量操作用 \`command_buffer\` |
+| 在 \`for_each\` 回调中增删组件 | 安全，不会崩溃/漏访：变更延迟到本次迭代结束后统一应用 | 直接在回调内增删；迭代中批量删除或跨 view/跨帧变更推荐用 \`command_buffer\` 延迟提交，保证迭代性能 |
 | 在 \`for_each\` 回调中调用 \`swap_dense_and_pool\` / \`reorder_dense_by_indices\` / \`clear\` | 这些操作会被延迟到迭代结束后执行，迭代期布局稳定 | 可直接在回调内调用，迭代结束后生效 |
 | \`filter_view\` 过滤条件变化后忘记 \`rebuild()\` | 过滤结果过期，仍返回旧数据 | 组件数据变化后调用 \`rebuild()\` |
 | \`exactly_one()\` 在活实体数不为 1 时使用 | 终止（\`LCF_TRAP\`） | 先检查 \`live_count() == 1\`（\`size()\` 含软删除条目），或使用 \`find_one()\` |
@@ -2335,7 +2335,7 @@ window.DOCS_DATA['command_buffer'] = {
 
 将组件添加、移除、实体销毁等结构变更操作暂存，在 \`flush\` 时一次性应用到 manager。适用于帧末批量提交、主循环延迟执行等场景。
 
-> 单个 \`view\` 内的迭代期删除可直接使用 \`for_each\`（原生支持迭代期增删组件与销毁实体，变更在迭代结束后应用），无需 \`command_buffer\`。\`command_buffer\` 适用于跨 view 或跨帧的延迟批量操作。
+> 单个 \`view\` 内的迭代期删除可直接使用 \`for_each\`（原生支持迭代期增删组件与销毁实体，变更在迭代结束后应用），无需 \`command_buffer\`。迭代中如需批量删除或跨 view 变更，推荐用 \`command_buffer\` 延迟提交，以保证迭代性能；跨帧的延迟批量操作同样适用。
 
 ### 使用
 
@@ -2463,7 +2463,7 @@ Velocity* v = rg.get<Velocity>(e1);
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|
 | 组件池修改后未调用 \`rebuild\` | 遍历旧数据 | 组件增删后调用 \`rebuild()\` |
-| \`for_each\` 中修改组件池结构 | 安全：结构变更延迟到本次迭代结束后统一应用 | 直接在回调内增删；跨 view 或跨帧的延迟批量操作用 \`command_buffer\` |
+| \`for_each\` 中修改组件池结构 | 安全：结构变更延迟到本次迭代结束后统一应用 | 直接在回调内增删；迭代中批量删除或跨 view/跨帧变更推荐用 \`command_buffer\` 延迟提交，保证迭代性能 |
 | \`share_with\` 后独立 \`rebuild\` | 共享状态被覆盖 | 共享方不要独立 rebuild |
 `
 };

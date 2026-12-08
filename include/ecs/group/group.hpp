@@ -531,7 +531,7 @@ private:
                     entity e1(eid1, primary->sparse_version_at(eid1));
                     entity e2(eid2, primary->sparse_version_at(eid2));
                     entity e3(eid3, primary->sparse_version_at(eid3));
-                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽 (修 B-1)
+                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽
                     if (od0 != single_class_set::dense_invalid) [[likely]] func(e0, pool0_data[i],     pool1_data[od0]);
                     if (od1 != single_class_set::dense_invalid) [[likely]] func(e1, pool0_data[i + 1], pool1_data[od1]);
                     if (od2 != single_class_set::dense_invalid) [[likely]] func(e2, pool0_data[i + 2], pool1_data[od2]);
@@ -589,7 +589,7 @@ private:
                     entity e1(eid1, primary->sparse_version_at(eid1));
                     entity e2(eid2, primary->sparse_version_at(eid2));
                     entity e3(eid3, primary->sparse_version_at(eid3));
-                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽 (修 B-1)
+                    // 防御: 迭代期延迟变更保证 od 有效, 此处双保险跳过失效槽
                     if (od0 != single_class_set::dense_invalid) [[likely]] func(e0, pool0_data[od0], pool1_data[i]);
                     if (od1 != single_class_set::dense_invalid) [[likely]] func(e1, pool0_data[od1], pool1_data[i + 1]);
                     if (od2 != single_class_set::dense_invalid) [[likely]] func(e2, pool0_data[od2], pool1_data[i + 2]);
@@ -654,7 +654,7 @@ private:
                 }
             }
 
-            // 防御: 任一组件槽失效则跳过该实体 (修 B-1, 迭代期延迟变更下通常不触发)
+            // 防御: 任一组件槽失效则跳过该实体 (迭代期延迟变更下通常不触发)
             bool all_valid = true;
             for (size_t k = 0; k < N; ++k)
             {

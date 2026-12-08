@@ -228,7 +228,7 @@ void test_stats()
 
 void test_alignment_getter()
 {
-    t_section(8, "对齐 getter (F6)");
+    t_section(8, "对齐 getter");
     slab_allocator a(64, 64);
     t_check_eq("显式对齐 64", a.alignment(), static_cast<size_t>(64));
     slab_allocator b(64);
@@ -241,7 +241,7 @@ void test_alignment_getter()
 
 void test_chunk_table_guard()
 {
-    t_section(9, "块表容量守卫 (F3)");
+    t_section(9, "块表容量守卫");
     // 每 chunk 仅 1 块: 存活分配数即 chunk 数, 块表上限 CHUNK_TABLE_CAPACITY=1024
     slab_allocator pool(16, 16, 1);
     size_t count = 0;

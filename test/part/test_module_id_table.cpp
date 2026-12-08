@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         t_check("清空后可重新插入", table.ensure(7, entry{7, 71}));
     }
 
-    t_section(6, "set_max_id 上限拒绝 (B6)");
+    t_section(6, "set_max_id 上限拒绝");
     {
         id_table<entry> table;
         table.set_max_id(100);

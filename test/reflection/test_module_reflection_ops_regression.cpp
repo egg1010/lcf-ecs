@@ -1,7 +1,7 @@
-// test_module_reflection_ops_regression.cpp - 反射 ops 层确认缺陷回归 (RO-01..RO-12 + 规范)
+// test_module_reflection_ops_regression.cpp - 反射 ops 层缺陷回归
 // 覆盖: aggregate.hpp / invoke.hpp / type_ops.hpp / views.hpp 的加法守卫与修复。
-// 崩溃类 (RO-08 abort / RO-11 环状继承) 用自 spawn 子进程探针 + 超时 kill 验证。
-// RO-04 引用返回为编译期诊断守卫, 由独立编译失败探针验证 (见回报), 本文件不含其触发实例。
+// 崩溃类 (缺 ops abort / 环状继承) 用自 spawn 子进程探针 + 超时 kill 验证。
+// 引用返回为编译期诊断守卫, 由独立编译失败探针验证, 本文件不含其触发实例。
 #include "test_common.hpp"
 #include "include/reflection/manager.hpp"
 #include "include/reflection/ops/views.hpp"
@@ -122,14 +122,14 @@ struct ro_attr
     int x;
 };
 
-// RO-11 环状继承探针类型
+// 环状继承探针类型
 struct ro_cyc
 {
     int x;
 };
 
 // ==== 子进程探针: 崩溃类行为 ====
-// RO-08: 非平凡字段缺失 ops 时 destroy_fields 应 abort (而非静默跳过致泄漏)
+// 非平凡字段缺失 ops 时 destroy_fields 应 abort (而非静默跳过致泄漏)
 static int probe_ro08()
 {
     reflect::type_meta m{};
@@ -156,7 +156,7 @@ static int probe_ro08()
     return 0;                     // 修复生效时不可达
 }
 
-// RO-11: 自指环 + 不可达目标 -> 深度上限终止 (而非栈溢出)
+// 自指环 + 不可达目标 -> 深度上限终止 (而非栈溢出)
 static int probe_ro11()
 {
     reflect::global().register_type_only<ro_cyc>("ro_cyc");
@@ -249,7 +249,7 @@ int main(int argc, char** argv)
     reflect::global().register_member_runtime<ro_attr>("ro_attr", "x", &ro_attr::x);
     reflect::detail::global_ops().register_sequential<dense<int>>();
 
-    t_section(1, "RO-01/RO-02 聚合守卫探测器 (裸数组/位域)");
+    t_section(1, "聚合守卫探测器 (裸数组/位域)");
     {
         t_check("ro_agg3 无裸数组", !reflect::detail::has_raw_array_member_v<ro_agg3>);
         t_check("ro_agg3 无位域", !reflect::detail::has_bitfield_v<ro_agg3>);
@@ -273,7 +273,7 @@ int main(int argc, char** argv)
         t_check("for_each_member ro_nested 遍历2", cnt2 == 2);
     }
 
-    t_section(2, "RO-03 移动语义 (右值引用/仅移动按值/可拷贝按值)");
+    t_section(2, "移动语义 (右值引用/仅移动按值/可拷贝按值)");
     {
         ro_tracked::copies = 0;
         ro_tracked::moves = 0;
@@ -300,7 +300,7 @@ int main(int argc, char** argv)
         t_check("可拷贝按值形参保留拷贝 r3==42", r3 == 42 && ro_tracked::copies >= 1);
     }
 
-    t_section(3, "RO-05 空对象守卫 + 静态方法不受影响");
+    t_section(3, "空对象守卫 + 静态方法不受影响");
     {
         int x = 5;
         const void* args[1] = {&x};
@@ -325,7 +325,7 @@ int main(int argc, char** argv)
         t_check("静态方法空对象仍调用 rs==12", rs == 12);
     }
 
-    t_section(4, "RO-06 自赋值守卫 (type_ops 兜底 + compare_view)");
+    t_section(4, "自赋值守卫 (type_ops 兜底 + compare_view)");
     {
         ro_selfassign s{"hello", 7};
         reflect::detail::type_ops<ro_selfassign>::copy_assign(&s, &s);
@@ -338,7 +338,7 @@ int main(int argc, char** argv)
         t_check("compare_view 自赋值不损坏 x", o.x == 3);
     }
 
-    t_section(5, "RO-07 空 key/name 守卫 (attribute_view)");
+    t_section(5, "空 key/name 守卫 (attribute_view)");
     {
         reflect::attribute_view av = reflect::get_attributes<ro_attr>();
         t_check("has_attr(idx,nullptr)==false", av.has_attr(static_cast<size_t>(0), nullptr) == false);
@@ -355,22 +355,22 @@ int main(int argc, char** argv)
         t_check("for_each_attr 正常不崩溃", visited == 0);
     }
 
-    t_section(6, "RO-09/RO-10 容器 push_back 指针重载 + get_as 类型守卫");
+    t_section(6, "容器 push_back 指针重载 + get_as 类型守卫");
     {
         dense<int> d;
         reflect::container_view cv = reflect::as_container(&d, type_id::get_type_id<dense<int>>());
         t_check("容器视图有效", cv.valid());
         int v = 42;
         cv.push_back(&v);                 // int* -> 走 const void* 重载, 推入值 42
-        t_check("RO-09 push_back(&v) 推入值42", d.size() == 1 && d[0] == 42);
+        t_check("push_back(&v) 推入值42", d.size() == 1 && d[0] == 42);
         cv.push_back(7);                  // int -> 模板值语义
-        t_check("RO-09 push_back(7) 值语义保留", d.size() == 2 && d[1] == 7);
-        t_check("RO-10 get_as<double> 跨类型==null", cv.get_as<double>(0) == nullptr);
+        t_check("push_back(7) 值语义保留", d.size() == 2 && d[1] == 7);
+        t_check("get_as<double> 跨类型==null", cv.get_as<double>(0) == nullptr);
         const int* gi = cv.get_as<int>(0);
-        t_check("RO-10 get_as<int> 同类型有效", gi != nullptr && *gi == 42);
+        t_check("get_as<int> 同类型有效", gi != nullptr && *gi == 42);
     }
 
-    t_section(7, "RO-12 逐元素指针算术 size_t 提升 (数组字段功能等价)");
+    t_section(7, "逐元素指针算术 size_t 提升 (数组字段功能等价)");
     {
         reflect::type_meta m{};
         m.name = "ro12_manual";
@@ -394,33 +394,33 @@ int main(int argc, char** argv)
         int b[4] = {1, 2, 3, 4};
         int c[4] = {0, 0, 0, 0};
         reflect::compare_view cv(&m);
-        t_check("RO-12 数组 equal 相等", cv.equal(a, b));
+        t_check("数组 equal 相等", cv.equal(a, b));
         b[3] = 5;
-        t_check("RO-12 数组 equal 不等", !cv.equal(a, b));
+        t_check("数组 equal 不等", !cv.equal(a, b));
         cv.clone(a, c);
-        t_check("RO-12 数组 clone 逐元素正确", c[0] == 1 && c[1] == 2 && c[2] == 3 && c[3] == 4);
+        t_check("数组 clone 逐元素正确", c[0] == 1 && c[1] == 2 && c[2] == 3 && c[3] == 4);
         reflect::hash_view hv(&m);
         int e[4] = {1, 2, 3, 4};
-        t_check("RO-12 数组 hash 相等一致", hv.hash(a) == hv.hash(e));
+        t_check("数组 hash 相等一致", hv.hash(a) == hv.hash(e));
     }
 
-    t_section(8, "RO-08 非平凡字段缺 ops -> destroy_fields abort (子进程)");
+    t_section(8, "非平凡字段缺 ops -> destroy_fields abort (子进程)");
     {
 #if defined(_WIN32)
         const long code = spawn_probe("ro08", 15000);
-        t_check("RO-08 子进程 abort (退出码非0)", code != 0 && code != 999);
+        t_check("子进程 abort (退出码非0)", code != 0 && code != 999);
 #else
-        t_check("RO-08 子进程探针 (非Windows跳过)", true);
+        t_check("子进程探针 (非Windows跳过)", true);
 #endif
     }
 
-    t_section(9, "RO-11 环状继承深度上限终止 (子进程)");
+    t_section(9, "环状继承深度上限终止 (子进程)");
     {
 #if defined(_WIN32)
         const long code = spawn_probe("ro11", 15000);
-        t_check("RO-11 子进程正常终止 (退出码0)", code == 0);
+        t_check("子进程正常终止 (退出码0)", code == 0);
 #else
-        t_check("RO-11 子进程探针 (非Windows跳过)", true);
+        t_check("子进程探针 (非Windows跳过)", true);
 #endif
     }
 
@@ -431,7 +431,7 @@ int main(int argc, char** argv)
         t_check("register_type_ops 返回类型可检查", ok.code() == 0);
     }
 
-    t_section(11, "RO-01 圆括号计数探测: 探测可靠的编译器精确判定, 不可靠的编译器停用判定");
+    t_section(11, "圆括号计数探测: 探测可靠的编译器精确判定, 不可靠的编译器停用判定");
     {
         // MSVC 的圆括号聚合初始化不接受需要用户定义转换的聚合元素 (不符合 P0960), 计数少计, 判定停用
         constexpr bool supported = reflect::detail::paren_init_supported_v;

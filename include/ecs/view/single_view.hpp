@@ -898,7 +898,7 @@
         {
         private:
             single_view base_;
-            // D-2: 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
+            // 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
             struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
             dense<obs_entry> obs_by_entity_;
             dense<size_t> changed_indices_;
@@ -1035,7 +1035,7 @@
         {
         private:
             single_view base_;
-            // D-2: 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
+            // 观测值按实体身份(index+version)键控, 非 dense 槽位 → compaction 搬移后不误报
             struct obs_entry { uint64_t handle{0}; uint64_t observed{0}; };
             dense<obs_entry> obs_by_entity_;
             dense<size_t> added_indices_;

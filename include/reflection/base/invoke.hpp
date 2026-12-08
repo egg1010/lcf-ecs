@@ -106,7 +106,7 @@ struct mfn_traits<R(*)(Args...) noexcept> {
     static constexpr bool is_noexcept = true;
 };
 
-// 按方法形参类型转发实参 (RO-03):
+// 按方法形参类型转发实参:
 //   右值引用形参 T&& -> std::move (使 Tracked&& 等可注册);
 //   左值引用形参 T&  -> 左值;
 //   仅移动按值形参 (unique_ptr 等, 拷贝已删除) -> std::move;

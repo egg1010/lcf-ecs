@@ -1,5 +1,5 @@
 // test_highlevel_serialization_regression.cpp - 序列化缺陷修复独立回归
-// 覆盖: SA-01..SA-14 / R1..R8 危险路径与边界 (每项至少一条断言)
+// 覆盖: 危险路径与边界 (每项至少一条断言)
 #include "test_common.hpp"
 #include "include/serialization/manager.hpp"
 #include "include/reflection/manager.hpp"
@@ -25,7 +25,7 @@ struct ser_dup_a { int v; };
 struct ser_dup_b { int v; };
 struct ser_dup_c { int v; };
 
-// 用户 JSON: from_json 返回 bool, 仅接受 x==7 (SA-05)
+// 用户 JSON: from_json 返回 bool, 仅接受 x==7
 struct ser_jbad
 {
     int x;
@@ -60,7 +60,7 @@ struct ser_jbad
     }
 };
 
-// 非平凡 / 非反射 / 无用户 JSON: 保存不支持 (SA-12)
+// 非平凡 / 非反射 / 无用户 JSON: 保存不支持
 struct ser_opaque { std::string value; };
 
 void register_reflection()
@@ -142,7 +142,7 @@ bool first_value(ecs::manager& mgr, T& out)
     return found;
 }
 
-// 交换 components 内两个完整块 (键 + 数组值), 仅适用于无字符串括号的简单组件 (SA-02)
+// 交换 components 内两个完整块 (键 + 数组值), 仅适用于无字符串括号的简单组件
 bool swap_blocks(std::string& data, const std::string& a, const std::string& b)
 {
     const std::string marker = "\"components\":{";
@@ -200,7 +200,7 @@ bool swap_blocks(std::string& data, const std::string& a, const std::string& b)
     return true;
 }
 
-// R6 压缩对称: 前缀信封
+// 压缩对称: 前缀信封
 std::string g_prefix;
 std::string compress_prefix(const std::string& s) noexcept { return g_prefix + s; }
 std::string decompress_prefix(const std::string& s) noexcept
@@ -214,7 +214,7 @@ int main()
     t_begin("test_serialization_regression — 序列化缺陷修复回归");
     register_reflection();
 
-    t_section(1, "R1/R2 空指针入口拒绝且进程存活");
+    t_section(1, "空指针入口拒绝且进程存活");
     {
         ecs::manager world;
         serialize::manager m(world);
@@ -230,7 +230,7 @@ int main()
         t_check("register_type_name 空名不崩溃", true);
     }
 
-    t_section(2, "SA-03 空 metadata 键拒绝 + 正常往返");
+    t_section(2, "空 metadata 键拒绝 + 正常往返");
     {
         ecs::manager world;
         serialize::manager m(world);
@@ -254,7 +254,7 @@ int main()
         t_check("metadata 值还原", got != nullptr && *got == "val");
     }
 
-    t_section(3, "R7 同名异 id 冲突可观测");
+    t_section(3, "同名异 id 冲突可观测");
     {
         const operating_message ok = serialize::register_type_name_checked<ser_dup_a>("ser_dup_name");
         t_check("首次注册成功", ok);
@@ -264,7 +264,7 @@ int main()
         t_check("同名同 id 幂等成功", again);
     }
 
-    t_section(4, "R8 register_entity_field 类型校验");
+    t_section(4, "register_entity_field 类型校验");
     {
         const operating_message null = serialize::register_entity_field<ser_ref>(nullptr);
         t_check("空字段名拒绝", !null && null.is_code(om_err_null_pointer));
@@ -293,7 +293,7 @@ int main()
         t_check("count 未被当作引用破坏", first_value(target, out) && out.count == 42);
     }
 
-    t_section(5, "SA-01 replace 失败保留原世界");
+    t_section(5, "replace 失败保留原世界");
     {
         ecs::manager target;
         const auto e = target.create_entity();
@@ -319,7 +319,7 @@ int main()
                 && first_value(target, out) && out.hp == 77);
     }
 
-    t_section(6, "SA-02 组件块乱序按名分派");
+    t_section(6, "组件块乱序按名分派");
     {
         ecs::manager src;
         const auto e = src.create_entity();
@@ -341,7 +341,7 @@ int main()
                 && a.value == 111 && b.value == 222);
     }
 
-    t_section(7, "SA-04 入口尺寸门 (world + array)");
+    t_section(7, "入口尺寸门 (world + array)");
     {
         const std::string data = make_health_archive(7);
         t_check("尺寸门存档足够大", data.size() > 64);
@@ -364,7 +364,7 @@ int main()
         t_check("load_array 超限拒绝", !ra && ra.is_code(om_err_capacity_exceeded));
     }
 
-    t_section(8, "SA-05 用户 from_json 失败可观测");
+    t_section(8, "用户 from_json 失败可观测");
     {
         serialize::manager objects;
         objects.set_checksum(false).set_format(serialize::archive_format::json);
@@ -395,7 +395,7 @@ int main()
                 && effort_target.component_count<ser_jbad>() == 0);
     }
 
-    t_section(9, "SA-06 strict 未知实体拒载 (对齐 def_block)");
+    t_section(9, "strict 未知实体拒载 (对齐 def_block)");
     {
         ecs::manager src;
         const auto e = src.create_entity();
@@ -424,7 +424,7 @@ int main()
         t_check("best_effort 跳过未知实体", er && effort_reader.last_stats().skipped_count == 1);
     }
 
-    t_section(10, "SA-08 组件数组容量门");
+    t_section(10, "组件数组容量门");
     {
         ecs::manager src;
         const auto e1 = src.create_entity();
@@ -444,7 +444,7 @@ int main()
         t_check("超容量组件数组拒绝", !r && r.is_code(om_err_capacity_exceeded));
     }
 
-    t_section(11, "R3 窄整型越界拒载 + 正常往返");
+    t_section(11, "窄整型越界拒载 + 正常往返");
     {
         serialize::manager objects;
         objects.set_checksum(false).set_format(serialize::archive_format::json);
@@ -473,7 +473,7 @@ int main()
                 && out.a == 30000 && out.b == 200 && out.c == -100 && out.d == 60000);
     }
 
-    t_section(12, "R4 字面名 f1 与编号别名冲突");
+    t_section(12, "字面名 f1 与编号别名冲突");
     {
         serialize::manager objects;
         objects.set_checksum(false).set_format(serialize::archive_format::json);
@@ -487,7 +487,7 @@ int main()
                 && !serialize::field_codec::field_number_matches("f01", 1));
     }
 
-    t_section(13, "R6 压缩对称 (ZZZZ/LCE1/LCCS 前缀)");
+    t_section(13, "压缩对称 (ZZZZ/LCE1/LCCS 前缀)");
     {
         const char* prefixes[] = {"ZZZZ", "LCE1", "LCCS"};
         for (size_t i = 0; i < 3; ++i)
@@ -505,7 +505,7 @@ int main()
         }
     }
 
-    t_section(14, "SA-10 字段名清洗去重");
+    t_section(14, "字段名清洗去重");
     {
         const std::string proto = serialize::schema_export::to_proto<ser_dedup>();
         t_check("清洗碰撞字段名互异",
@@ -513,7 +513,7 @@ int main()
                 && proto.find("a_b_2 =") != std::string::npos);
     }
 
-    t_section(15, "SA-11 FlatBuffer 标量宽度");
+    t_section(15, "FlatBuffer 标量宽度");
     {
         const std::string fbs = serialize::schema_export::to_fbs<ser_widths>();
         t_check("uint8 -> ubyte", fbs.find("b:ubyte;") != std::string::npos);
@@ -521,7 +521,7 @@ int main()
         t_check("uint32 -> uint", fbs.find("w:uint;") != std::string::npos);
     }
 
-    t_section(16, "SA-12 失败 save 清空统计");
+    t_section(16, "失败 save 清空统计");
     {
         ecs::manager src;
         const auto e = src.create_entity();
@@ -536,7 +536,7 @@ int main()
                 && w.last_stats().total_bytes == 0 && w.last_stats().per_type.empty());
     }
 
-    t_section(17, "SA-13 per_type.bytes 累计");
+    t_section(17, "per_type.bytes 累计");
     {
         ecs::manager src;
         const auto e1 = src.create_entity();
@@ -576,7 +576,7 @@ int main()
         t_check("读侧 per_type.bytes 累计", load_count == 2 && load_bytes > 0);
     }
 
-    t_section(18, "R5 失败加载 archive_version 归零");
+    t_section(18, "失败加载 archive_version 归零");
     {
         std::string data = make_health_archive(7);
         const std::string needle = "\"version\":1";
@@ -597,7 +597,7 @@ int main()
                 && reader.last_stats().archive_version == 1);
     }
 
-    t_section(19, "SA-14 未反射类型稳定名兜底");
+    t_section(19, "未反射类型稳定名兜底");
     {
         // 未反射类型仍可注册并往返 (保留 typeid 兜底, 跨平台名不稳定仅文档注记)
         ecs::manager src;

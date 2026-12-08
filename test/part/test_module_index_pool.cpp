@@ -85,7 +85,7 @@ int main()
                                      index_pool::none);
     }
 
-    t_section(6, "pack(none) generation 不进位 (B8)");
+    t_section(6, "pack(none) generation 不进位");
     {
         const std::uint64_t h = index_pool::pack(index_pool::none, 5);
         t_check("none 哨兵往返", index_pool::next_of(h) == index_pool::none);

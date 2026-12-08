@@ -94,7 +94,7 @@ int main()
         t_check("空输入 enter 失败", !r.enter_object());
     }
 
-    t_section(7, "非法数字拒绝 (C1)");
+    t_section(7, "非法数字拒绝");
     {
         json_reader r1("[1e]");
         (void)r1.enter_array();
@@ -126,7 +126,7 @@ int main()
         t_check("合法整数仍可读", r4.read_int32() == 42 && !r4.has_error());
     }
 
-    t_section(8, "缺逗号/尾随逗号拒绝 (C2)");
+    t_section(8, "缺逗号/尾随逗号拒绝");
     {
         json_reader r1("[1 2]");
         t_check("[1 2] skip 拒绝", !r1.skip_value());
@@ -150,7 +150,7 @@ int main()
         t_check("合法嵌套通过", ok2.skip_value() && !ok2.has_error());
     }
 
-    t_section(9, "关键字边界拒绝 (C3)");
+    t_section(9, "关键字边界拒绝");
     {
         json_reader r1("[trueX]");
         t_check("[trueX] 拒绝", !r1.skip_value());

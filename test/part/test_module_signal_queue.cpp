@@ -146,7 +146,7 @@ int main()
         t_check("全部 30 事件最终被消费", consumed == 30);
     }
 
-    t_section(8, "handler 内 clear: 不下溢 (B9)");
+    t_section(8, "handler 内 clear: 不下溢");
     {
         signal_queue<ev, 2> q;
         for (uint32_t i = 0; i < 10; ++i)
@@ -170,7 +170,7 @@ int main()
         t_check("新事件不丢", got == 100 && q.pending_count() == 0);
     }
 
-    t_section(9, "handler 内 clear 后立即 push 零丢失 (B9)");
+    t_section(9, "handler 内 clear 后立即 push 零丢失");
     {
         signal_queue<ev, 1> q;
         for (uint32_t i = 0; i < 6; ++i)
@@ -200,7 +200,7 @@ int main()
         t_check("pending_count 正常", q.pending_count() == 0);
     }
 
-    t_section(10, "clear 不解除重入守卫 (B9)");
+    t_section(10, "clear 不解除重入守卫");
     {
         signal_queue<ev, 2> q;
         q.push(ev{0, 1});

@@ -109,7 +109,7 @@ void test_layered_peak()
 // F4 回归: 跨池 swap 传播分配器, 析构释放归属正确, 双池 live 归零
 void test_stl_cross_pool_swap()
 {
-    t_section(5, "STL 跨池 swap 记账归属 (F4)");
+    t_section(5, "STL 跨池 swap 记账归属");
     using alloc = memory::stl_allocator<char, memory::memory_pool>;
     using pool_string = std::basic_string<char, std::char_traits<char>, alloc>;
 

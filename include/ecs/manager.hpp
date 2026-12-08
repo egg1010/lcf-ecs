@@ -1041,7 +1041,7 @@ public:
         return true;
     }
 
-    // D-1 逃生口警告: 直调返回的 set 做 add/remove 在迭代期会经 owner thunk 延迟并同步掩码,
+    // 逃生口警告: 直调返回的 set 做 add/remove 在迭代期会经 owner thunk 延迟并同步掩码,
     //   但迭代外直调绕过 manager 的掩码/change_log/信号同步 → 状态发散。
     //   常规增删请用 manager::add/remove/delete_entity, 仅在确需底层访问时用此口。
     template <typename T>
@@ -1316,7 +1316,7 @@ public:
         return 1ULL << type_id::mask_offset_of(tid);
     }
 
-    // D-1 逃生口警告: 直调 entity_manager 的 create/destroy 绕过 manager 的组件清理与掩码同步,
+    // 逃生口警告: 直调 entity_manager 的 create/destroy 绕过 manager 的组件清理与掩码同步,
     //   迭代期实体销毁不会自动延迟 → 可能与正在迭代的组件存储发散。
     //   常规销毁请用 manager::delete_entity/clear_entity。
     [[nodiscard]] entity_manager& get_entity_manager() noexcept

@@ -485,7 +485,7 @@ void counting_oom_hook(size_t requested_bytes, const char*) noexcept
 // F1 回归: 注册钩子后真实 OOM 不 abort, 返回 nullptr 并写错误码
 void test_oom_recoverable()
 {
-    t_section(15, "真实 OOM 可恢复 (F1)");
+    t_section(15, "真实 OOM 可恢复");
     memory_pool pool;
     g_oom_calls = 0;
     g_oom_bytes = 0;

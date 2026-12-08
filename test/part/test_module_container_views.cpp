@@ -43,7 +43,7 @@ int main()
 {
     t_begin("test_module_container_views — 模块功能测试: 步进视图");
 
-    t_section(1, "回归: strided_for_each step==0 no-op (D7)");
+    t_section(1, "回归: strided_for_each step==0 no-op");
     {
         dense<int> d{0, 1, 2, 3, 4, 5};
         int calls = 0;
@@ -65,7 +65,7 @@ int main()
         t_check("const sparse step0 零调用", calls == 0);
     }
 
-    t_section(2, "回归: start>=size no-op (D9)");
+    t_section(2, "回归: start>=size no-op");
     {
         dense<int> d{0, 1, 2, 3};
         int calls = 0;
@@ -120,7 +120,7 @@ int main()
         t_check("const sparse 步进跳洞", n == 2 && seq[0] == 10 && seq[1] == 70);
     }
 
-    t_section(5, "strided_span 迭代与索引哨兵 (D8)");
+    t_section(5, "strided_span 迭代与索引哨兵");
     {
         dense<int> d{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
         auto sp = strided_span_view(d, 0, 4, 3);
@@ -155,7 +155,7 @@ int main()
         t_check("稀疏 span for_each 跳洞", n == 4 && seq[0] == 0 && seq[1] == 20 && seq[2] == 60 && seq[3] == 80);
     }
 
-    t_section(6, "回归: strided_span end() 不越守卫页 (D8)");
+    t_section(6, "回归: strided_span end() 不越守卫页");
     {
 #if defined(_WIN32)
         SYSTEM_INFO si{};

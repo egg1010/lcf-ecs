@@ -1013,7 +1013,7 @@ private:
     }
 
 private:
-    // replace 失败保护: 校验世界全部组件可序列化, 不可序列化则前置拒绝 (SA-01)
+    // replace 失败保护: 校验世界全部组件可序列化, 不可序列化则前置拒绝
     [[nodiscard]] bool world_serializable() const noexcept
     {
         bool all_ok = true;
@@ -1040,7 +1040,7 @@ private:
         return all_ok;
     }
 
-    // replace 失败后从快照恢复原世界 (SA-01)
+    // replace 失败后从快照恢复原世界
     [[nodiscard]] operating_message restore_replace(const std::string& snapshot) noexcept
     {
         full_archive helper(mgr_);
@@ -1095,7 +1095,7 @@ private:
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
             return error;
         }
-        // json_reader 空键不消费 '}', 提前停且 !at_end() 即拒非法空键存档 (SA-03)
+        // json_reader 空键不消费 '}', 提前停且 !at_end() 即拒非法空键存档
         std::string_view mk;
         while (!(mk = mr.next_key()).empty())
         {
@@ -1147,7 +1147,7 @@ private:
         bool have_snapshot = false;
         if (load_mode_ == load_mode::replace)
         {
-            // 两阶段提交: clear 前快照原世界, 失败可恢复 (SA-01)
+            // 两阶段提交: clear 前快照原世界, 失败可恢复
             if (protect_replace_)
             {
                 if (!world_serializable())
@@ -1203,7 +1203,7 @@ private:
         ctx.stats = &stats_;
         ctx.limits = &limits_;
 
-        // 分派目标按写出序构建: 注册类型(有加载器) 然后 def 类型 (SA-02)
+        // 分派目标按写出序构建: 注册类型(有加载器) 然后 def 类型
         struct block_target
         {
             const detail::type_factory_entry* entry;
@@ -1221,7 +1221,7 @@ private:
         });
         const size_t total = targets.size();
 
-        // 组件块按键名查注册表分派, 未知/重复键按策略处置 (SA-02)
+        // 组件块按键名查注册表分派, 未知/重复键按策略处置
         bool ok = true;
         size_t processed = 0;
         dense<std::string> seen_blocks;
@@ -1348,7 +1348,7 @@ private:
                     return restore;
                 }
             }
-            // 优先回传特定错误码 (SA-08): failure 非 ok 即已记录特定错误
+            // 优先回传特定错误码: failure 非 ok 即已记录特定错误
             if (!ctx.failure)
             {
                 return ctx.failure;

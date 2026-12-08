@@ -643,7 +643,7 @@
         {
             auto* set = mgr_->template get_single_class_set<T>();
             if (!set) return;
-            // B5: pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引/幽灵
+            // pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引/幽灵
             if (set->get_pool_version() != last_pool_version_)
             {
                 rebuild_impl();
@@ -789,7 +789,7 @@
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
             if (!set_a || !set_b) return;
-            // B5: 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
+            // 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
             if (set_a->get_pool_version() != last_pool_version_a_ ||
                 set_b->get_pool_version() != last_pool_version_b_)
             {
@@ -946,7 +946,7 @@
         {
             auto* set_a = mgr_->template get_single_class_set<T>();
             auto* set_b = mgr_->template get_single_class_set<B>();
-            // B5: 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
+            // 任一 set pool_version 变化自动重建, 避免 compaction 后陈旧 dense 索引
             if (set_a &&
                 (set_a->get_pool_version() != last_pool_version_a_ ||
                  (set_b ? set_b->get_pool_version() : 0) != last_pool_version_b_))

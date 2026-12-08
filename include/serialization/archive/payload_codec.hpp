@@ -127,7 +127,7 @@ bool read_object_value(archive_reader& r, T& v) noexcept
         {
             return false;
         }
-        // from_json 返回可转 bool 时检查其结果, 失败可观测 (SA-05)
+        // from_json 返回可转 bool 时检查其结果, 失败可观测
         if constexpr (requires { { v.from_json(text) } -> std::convertible_to<bool>; })
         {
             return static_cast<bool>(v.from_json(text));
@@ -165,7 +165,7 @@ bool read_object_value(archive_reader& r, T& v) noexcept
 
 } // namespace detail
 
-// 无类型标签: 按调用方模板类型重解释, 类型一致性由调用方保证 (SA-09 设计取舍)
+// 无类型标签: 按调用方模板类型重解释, 类型一致性由调用方保证 (设计取舍)
 class object_archive
 {
     template<typename T>
@@ -304,7 +304,7 @@ public:
     operating_message load_array(std::string_view data, dense<T>& out) noexcept
     {
         operating_message error;
-        // 入口尺寸门, 与 load_from_file 一致 (SA-04)
+        // 入口尺寸门, 与 load_from_file 一致
         if (data.size() > limits.max_file_size)
         {
             error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
@@ -442,7 +442,7 @@ struct load_context
     const detail::entity_remap* remap = nullptr;
     load_policy policy = load_policy::strict;
     serialize_stats* stats = nullptr;
-    const serialize_limits* limits = nullptr;   // 组件数组容量门 (SA-08)
+    const serialize_limits* limits = nullptr;   // 组件数组容量门
     operating_message failure;                  // 特定错误码回传, 缺省 decode_failed
 
     [[nodiscard]] bool skip_errors() const noexcept
@@ -548,7 +548,7 @@ bool construct_component(load_context& ctx, ecs::entity e, std::string_view data
             return false;
         }
         T comp{};
-        // from_json 返回可转 bool 时检查其结果, 失败按 strict/best_effort 处置 (SA-05)
+        // from_json 返回可转 bool 时检查其结果, 失败按 strict/best_effort 处置
         if constexpr (requires { { comp.from_json(data_str) } -> std::convertible_to<bool>; })
         {
             if (!static_cast<bool>(comp.from_json(data_str)))
@@ -652,7 +652,7 @@ bool load_typed_component(archive_reader& r, load_context& ctx, ecs::entity e, i
 template<typename T>
 bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noexcept
 {
-    // 块键名由调用方按名分派时消费 (SA-02)
+    // 块键名由调用方按名分派时消费
     if (!r.enter_array())
     {
         return false;
@@ -671,7 +671,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
 
     while (r.next_element())
     {
-        // 组件数组容量门 (SA-08)
+        // 组件数组容量门
         if (ctx.limits != nullptr && elem_count >= ctx.limits->max_array_elements)
         {
             ctx.failure.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
@@ -691,7 +691,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
         ecs::entity e{};
         if (!remap.find(idx, e) || !e.is_valid())
         {
-            // strict 未知实体拒载, 与 load_def_block 对齐 (SA-06)
+            // strict 未知实体拒载, 与 load_def_block 对齐
             if (!ctx.skip_errors())
             {
                 return false;
@@ -700,7 +700,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
             {
                 ++ctx.stats->skipped_count;
             }
-            // binary 无类型信息无法 skip_value, best_effort 遇未知值在 binary 下失败 (SA-07 契约)
+            // binary 无类型信息无法 skip_value, best_effort 遇未知值在 binary 下失败 (契约)
             r.skip_value();
             r.leave_object();
             r.end_element();
@@ -825,7 +825,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
 
     if (ctx.stats != nullptr)
     {
-        // 载荷字节: json 按文本累计, 其余按组件数据尺寸 (SA-13)
+        // 载荷字节: json 按文本累计, 其余按组件数据尺寸
         size_t type_bytes = json_bytes;
         if constexpr (!has_json_serialize<T>)
         {
@@ -859,7 +859,7 @@ void register_component() noexcept
     std::string_view name = detail::stable_type_name(tid);
     if (name.empty())
     {
-        // 未反射类型回退 typeid 名: 跨平台不稳定, 仅兜底; 建议注册稳定名 (SA-14)
+        // 未反射类型回退 typeid 名: 跨平台不稳定, 仅兜底; 建议注册稳定名
         static std::string fallback = typeid(T).name();
         name = fallback;
     }
@@ -925,7 +925,7 @@ inline bool write_components(archive_writer& w, ecs::manager& mgr,
                 w.key("i"); w.write_u32(sv.entity_index);
                 w.key("v"); w.write_u32(sv.entity_version);
                 w.key("d");
-                // 载荷字节按写出前后尺寸差累计 (SA-13)
+                // 载荷字节按写出前后尺寸差累计
                 const size_t payload_before = w.size();
                 if (!write_payload(w, entry, sv.data))
                 {
@@ -965,7 +965,7 @@ inline bool write_components(archive_writer& w, ecs::manager& mgr,
                 w.key("i"); w.write_u32(sv.entity_index);
                 w.key("v"); w.write_u32(sv.entity_version);
                 w.key("d");
-                // 载荷字节按写出前后尺寸差累计 (SA-13)
+                // 载荷字节按写出前后尺寸差累计
                 const size_t payload_before = w.size();
                 write_raw_payload(w, sv.data, size);
                 type_bytes += w.size() - payload_before;
@@ -986,7 +986,7 @@ inline bool load_def_block(archive_reader& r, ecs::manager& mgr, int tid,
                            const serialize_limits* limits = nullptr,
                            operating_message* error_out = nullptr) noexcept
 {
-    // 块键名由调用方按名分派时消费 (SA-02)
+    // 块键名由调用方按名分派时消费
     if (!r.enter_array())
     {
         return false;
@@ -999,7 +999,7 @@ inline bool load_def_block(archive_reader& r, ecs::manager& mgr, int tid,
     size_t elem_count = 0;
     while (r.next_element())
     {
-        // 组件数组容量门 (SA-08)
+        // 组件数组容量门
         if (limits != nullptr && elem_count >= limits->max_array_elements)
         {
             if (error_out != nullptr)

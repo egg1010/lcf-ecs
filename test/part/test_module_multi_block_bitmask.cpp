@@ -106,7 +106,7 @@ int main()
             && check[1] == (1ULL << 2) && check[2] == 0 && check[3] == 0);
     }
 
-    t_section(8, "bit_offset >= 64 拒绝 (B1)");
+    t_section(8, "bit_offset >= 64 拒绝");
     {
         multi_block_bitmask bm;
         bm.resize_entities(2);
@@ -131,7 +131,7 @@ int main()
         t_check("clear_bits_at 跳过 >=64", bm.get_block(1, 0) == 0);
     }
 
-    t_section(9, "find_next_set after_offset 边界 (B2)");
+    t_section(9, "find_next_set after_offset 边界");
     {
         multi_block_bitmask bm;
         bm.resize_entities(1);
@@ -154,7 +154,7 @@ int main()
         t_check("after=63 无 overflow 无结果", !bm2.find_next_set(0, 0, 63, ob, oo));
     }
 
-    t_section(10, "and_with 越界 overflow 槽清零 (B3)");
+    t_section(10, "and_with 越界 overflow 槽清零");
     {
         multi_block_bitmask a;
         multi_block_bitmask b;
@@ -188,7 +188,7 @@ int main()
         t_check("超出对端的 overflow 块清零", e.get_block(0, 1) == (1ULL << 1) && e.get_block(0, 2) == 0);
     }
 
-    t_section(11, "block_count_for_bits 极大值不回绕 (B4)");
+    t_section(11, "block_count_for_bits 极大值不回绕");
     {
         constexpr size_t mx = static_cast<size_t>(-1);
         t_check("0 位 → 0 块", multi_block_bitmask::block_count_for_bits(0) == 0);

@@ -73,7 +73,7 @@ int main()
         }
     }
 
-    t_section(2, "magic/截断/root 负例 (C9)");
+    t_section(2, "magic/截断/root 负例");
     {
         std::string bad_magic = valid;
         bad_magic[4] = 'X';
@@ -94,7 +94,7 @@ int main()
         codec.destroy_reader(r2);
     }
 
-    t_section(3, "混合宽度向量 (C6)");
+    t_section(3, "混合宽度向量");
     {
         flatbuffer_archive_writer w;
         w.begin_object();
@@ -210,7 +210,7 @@ int main()
         codec.destroy_reader(r2);
     }
 
-    t_section(5, "skip_value 真实跳过 (C8)");
+    t_section(5, "skip_value 真实跳过");
     {
         flatbuffer_archive_writer w;
         w.begin_object();

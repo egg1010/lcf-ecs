@@ -50,7 +50,7 @@ int main()
         t_check("默认 size_t 分配", a == 1);
     }
 
-    t_section(5, "free_id 非法与重复拒绝 (B5)");
+    t_section(5, "free_id 非法与重复拒绝");
     {
         id_allocation<uint32_t> ia;
         ia.free_id(0);

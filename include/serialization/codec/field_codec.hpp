@@ -247,7 +247,7 @@ inline bool write_as_int(archive_writer& w, const void* p, int int_tid) noexcept
     return true;
 }
 
-// 窄整型范围校验: 宽值须落在窄类型 [min,max] 内, 越界拒载防截断 (R3)
+// 窄整型范围校验: 宽值须落在窄类型 [min,max] 内, 越界拒载防截断
 template<typename Narrow, typename Wide>
 [[nodiscard]] inline bool narrow_fits(Wide v) noexcept
 {
@@ -597,7 +597,7 @@ inline bool read_field_meta(archive_reader& r, char* base, const reflect::field_
                                              std::string_view key, size_t hint) noexcept
 {
     const size_t n = qv.field_count();
-    // 先全字段精确名匹配, 字面名优先于 f 编号别名, 防冲突错配 (R4)
+    // 先全字段精确名匹配, 字面名优先于 f 编号别名, 防冲突错配
     for (size_t i = 0; i < n; ++i)
     {
         if (key == qv.field(i).name)

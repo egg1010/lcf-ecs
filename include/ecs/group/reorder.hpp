@@ -85,7 +85,7 @@ private:
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
-                // 防御: 跳过失效槽 (修 B-1, 迭代期延迟变更下通常不触发)
+                // 防御: 跳过失效槽 (迭代期延迟变更下通常不触发)
                 if (od == single_class_set::dense_invalid) [[unlikely]] continue;
 
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
@@ -106,7 +106,7 @@ private:
             {
                 uint32_t eid = indices[i];
                 uint32_t od = other_set->sparse_dense_at(eid);
-                // 防御: 跳过失效槽 (修 B-1, 迭代期延迟变更下通常不触发)
+                // 防御: 跳过失效槽 (迭代期延迟变更下通常不触发)
                 if (od == single_class_set::dense_invalid) [[unlikely]] continue;
 
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
@@ -147,7 +147,7 @@ private:
                     ? static_cast<uint32_t>(i)
                     : sets_[k]->sparse_dense_at(eid);
             }
-            // 防御: 任一组件槽失效则跳过该实体 (修 B-1)
+            // 防御: 任一组件槽失效则跳过该实体
             bool all_valid = true;
             for (size_t k = 0; k < N; ++k)
             {
@@ -185,7 +185,7 @@ public:
 
     void share_with(reorder_group& other) noexcept
     {
-        // D-3: 共享 state 必须连同存储(sets_/req_sets_/primary)一起共享,
+        // 共享 state 必须连同存储(sets_/req_sets_/primary)一起共享,
         //   否则版本键与 owned_size 对应不同存储 → 混用发散
         shared_ = other.st();
         mgr_ = other.mgr_;

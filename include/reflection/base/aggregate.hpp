@@ -904,7 +904,7 @@ template<typename T>
 inline constexpr size_t field_count_v =
     detect_field_count<std::remove_cv_t<T>, REFLECT_MAX_FIELDS>();
 
-// RO-01: 裸 C 数组成员检测
+// 裸 C 数组成员检测
 // 花括号初始化 T{a, b, c} 遇裸 C 数组成员发生花括号省略 (数组元素逐个吃掉初始化子句),
 // 使 field_count_v 大于真实成员数; 按膨胀计数取名做结构化绑定即报出难以理解的硬错误.
 // 圆括号聚合初始化 T(a, b, c) (C++20 P0960) 不发生花括号省略, 每个实参恰好初始化一个元素,
@@ -981,7 +981,7 @@ inline constexpr bool has_raw_array_member_v =
         REFLECT_REPEAT(i, REFLECT_CALL, f) \
     }
 
-// RO-02: 按值结构化绑定求成员 sizeof 之和 (位域可按值绑定, 引用绑定不可)
+// 按值结构化绑定求成员 sizeof 之和 (位域可按值绑定, 引用绑定不可)
 // (void) 引用各绑定名: decltype 不计为引用, 否则 MSVC /W4 报 C4189
 #define REFLECT_SIZE_USE(i, data) (void)REFLECT_CAT(m, i);
 #define REFLECT_SIZE_CALL(i, data) + sizeof(decltype(REFLECT_CAT(m, i)))
@@ -1006,7 +1006,7 @@ constexpr size_t member_size_sum() noexcept
 
 // 位域判定: 成员声明类型 sizeof 之和 > 对象 sizeof (位域打包共享存储)
 // 仅限可平凡复制且可默认构造聚合 (按值绑定安全, 不引入新的硬错误);
-// 裸数组已由 RO-01 排除, 避免 arity 错配。
+// 裸数组已排除, 避免 arity 错配。
 // 局限: [[no_unique_address]] 空成员/匿名 union 可能误判 (本库未使用)
 template<typename T>
 inline constexpr bool has_bitfield_v = []() constexpr -> bool

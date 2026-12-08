@@ -519,7 +519,7 @@ void test_wilderness_reuse()
 
     memory_stats s = pool.stats();
     t_check("live + reusable <= reserved", s.live_bytes + s.reusable_bytes <= s.reserved_bytes);
-    t_check("空闲大块计入 reusable (F5)", s.reusable_bytes >= block);
+    t_check("空闲大块计入 reusable", s.reusable_bytes >= block);
 
     void* big = pool.acquire(block);
     pool.hard_delete(big);
@@ -534,7 +534,7 @@ void test_wilderness_reuse()
 // F7 回归: 自由链槽校验失败时不弹链不扣账, 避免槽泄漏
 void test_slot_validation_no_leak()
 {
-    t_section(16, "槽校验失败不泄漏 (F7)");
+    t_section(16, "槽校验失败不泄漏");
     list_memory_pool pool;
 
     void* p = pool.acquire(16);
@@ -560,7 +560,7 @@ void test_slot_validation_no_leak()
 // F1 回归: 钩子注册后大块分配失败返回空不崩, 且不影响正常 wilderness 分配
 void test_big_oom_recoverable()
 {
-    t_section(17, "大块 OOM 可恢复 (F1)");
+    t_section(17, "大块 OOM 可恢复");
     list_memory_pool pool;
     pool.release_all();   // 清空缓存, 确保走真实分配而非复用 (失败注入经验)
 

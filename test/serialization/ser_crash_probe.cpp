@@ -1,4 +1,4 @@
-// 崩溃路径子进程探针: 验证 R1/R2/SA-04 修复后不崩且返回正确错误码
+// 崩溃路径子进程探针: 验证修复后不崩且返回正确错误码
 // 用法: ser_crash_probe.exe <r1|r2|sa04>; 正确返回 0, 否则非 0; 崩溃则为 NTSTATUS 负码
 #include "include/serialization/manager.hpp"
 #include "include/reflection/manager.hpp"
@@ -31,7 +31,7 @@ int main(int argc, char** argv)
 
     if (std::strcmp(mode, "r1") == 0)
     {
-        // R1: set_world_metadata(nullptr,...) 原 std::string(nullptr) noexcept terminate
+        // set_world_metadata(nullptr,...) 原 std::string(nullptr) noexcept terminate
         ecs::manager world;
         serialize::manager m(world);
         const operating_message r = m.set_world_metadata(nullptr, "v");
@@ -40,7 +40,7 @@ int main(int argc, char** argv)
     }
     if (std::strcmp(mode, "r2") == 0)
     {
-        // R2: register_type_name<T>(nullptr) 原 string_view strlen(nullptr) 段错误
+        // register_type_name<T>(nullptr) 原 string_view strlen(nullptr) 段错误
         serialize::register_type_name<probe_comp>(nullptr);
         const operating_message r = serialize::register_type_name_checked<probe_comp>(nullptr);
         std::printf("r2 code=%u expected=%u\n", r.code(), om_err_null_pointer.code);
@@ -48,7 +48,7 @@ int main(int argc, char** argv)
     }
     if (std::strcmp(mode, "sa04") == 0)
     {
-        // SA-04: 超尺寸载荷在构造 std::string 前被容量门拒绝
+        // 超尺寸载荷在构造 std::string 前被容量门拒绝
         ecs::manager world;
         serialize::full_archive fa(world);
         fa.register_components<probe_comp>();

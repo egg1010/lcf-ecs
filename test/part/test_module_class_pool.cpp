@@ -567,7 +567,7 @@ int main(int argc, char** argv)
         t_check("filter_indices_to 索引", idx.size() == 3 && idx[0] == 3 && idx[2] == 5);
     }
 
-    t_section(13, "回归: trivially-copyable 稀疏有序 erase (D4)");
+    t_section(13, "回归: trivially-copyable 稀疏有序 erase");
     {
         // 稀疏迭代器 ++ 跳洞, 用元素地址定位槽位
         auto slot_it = [](class_pool<int>& p, size_t k)
@@ -712,7 +712,7 @@ int main(int argc, char** argv)
         }
     }
 
-    t_section(14, "回归: get 稀疏洞回落 (D5)");
+    t_section(14, "回归: get 稀疏洞回落");
     {
         class_pool<int> p{1, 2, 3};
         p.soft_dense_delete(2, 3);
