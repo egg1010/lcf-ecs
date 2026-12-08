@@ -255,6 +255,8 @@ int run_probe(const char* name)
     return 90;
 }
 
+#if defined(_WIN32)
+// 子进程崩溃探针仅 Windows (CreateProcessW); 其余平台跳过, 与本套件其它测试一致
 struct probe_result
 {
     DWORD code;
@@ -302,6 +304,7 @@ bool is_crash(DWORD code)
 {
     return code == 0xC0000005u || code == 0xC00000FDu;
 }
+#endif
 
 } // namespace
 
@@ -314,9 +317,11 @@ int main(int argc, char** argv)
 
     t_begin("反射核心层修复回归 (RC-01..RC-20 / RO-05,08,11)");
 
+#if defined(_WIN32)
     wchar_t exe[MAX_PATH]{};
     const DWORD exe_len = GetModuleFileNameW(nullptr, exe, MAX_PATH);
     const bool have_exe = (exe_len != 0 && exe_len < MAX_PATH);
+#endif
 
     // ==== [1] RC-01 rank>4 数组越界 ====
     t_section(1, "RC-01 rank>4 数组守卫");
@@ -395,6 +400,7 @@ int main(int argc, char** argv)
 
     // ==== [5] RC-05 field_view/method_view operator[] 守卫 (探针) ====
     t_section(5, "RC-05 视图 operator[] 清晰 abort (子进程)");
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r1 = launch_probe(exe, "fv_empty");
@@ -409,6 +415,7 @@ int main(int argc, char** argv)
     {
         t_check("取得自身 exe 路径", false);
     }
+#endif
     {
         reflect::manager m;
         (void)m.add_type_as<rc_point>("rc_point");
@@ -429,11 +436,13 @@ int main(int argc, char** argv)
                 {{rc_color::red, "red"}, {rc_color::green, "green"}}).ok());
         t_check("枚举已注册", m.store().find_enum<rc_color>() != nullptr);
     }
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "enum_null_value");
         t_check("storage 空值名清晰 abort (子进程)", r.launched && !r.timed_out && clean_abort(r.code));
     }
+#endif
 
     // ==== [7] RC-07 偏移截断守卫 ====
     t_section(7, "RC-07 uint32 偏移截断守卫");
@@ -466,12 +475,14 @@ int main(int argc, char** argv)
         t_check("retired 后 add_field type_not_found",
                 !e && e.is_code(om_err_reflect_type_not_found));
     }
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "retired_append");
         t_check("storage retired register_base 清晰 abort (子进程)",
                 r.launched && !r.timed_out && clean_abort(r.code));
     }
+#endif
 
     // ==== [9] RC-09 purge_type frozen 守卫 ====
     t_section(9, "RC-09 purge_type frozen 拒绝");
@@ -580,12 +591,14 @@ int main(int argc, char** argv)
         path += "self";
         t_check("300 层环路径截断 nullptr", m.get<rc_self>().get_by_path(&s, path.c_str()) == nullptr);
     }
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "path_cycle");
         t_check("300001 层环路径无栈溢出 (子进程 exit 0)",
                 r.launched && !r.timed_out && r.code == 0u);
     }
+#endif
 
     // ==== [16] RC-16 方法/基类查重 ====
     t_section(16, "RC-16 方法/基类查重 (保留同名重载)");
@@ -631,12 +644,14 @@ int main(int argc, char** argv)
         operating_message e = m.add_type_as<rc_nb>("shared_name");
         t_check("manager 同名异型 duplicate", !e && e.is_code(om_err_reflect_duplicate));
     }
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "name_conflict");
         t_check("storage 名字冲突清晰 abort (子进程)",
                 r.launched && !r.timed_out && clean_abort(r.code));
     }
+#endif
 
     // ==== [19] RC-19 重复 retire 语义 ====
     t_section(19, "RC-19 重复 retire 报 busy");
@@ -680,12 +695,14 @@ int main(int argc, char** argv)
         auto sv = q.try_invoke<int>(nullptr, "s_static", 21);
         t_check("静态方法允许空对象", sv.has_value() && *sv == 42);
     }
+#if defined(_WIN32)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "invoke_null_obj");
         t_check("invoke 空对象非静态清晰 abort (子进程)",
                 r.launched && !r.timed_out && clean_abort(r.code));
     }
+#endif
 
     // ==== [22] RO-08 rebind 补字段 ops ====
     t_section(22, "RO-08 rebind_field_at 补 ensure_field_ops");

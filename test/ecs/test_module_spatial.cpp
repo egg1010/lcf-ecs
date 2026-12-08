@@ -241,7 +241,7 @@ void sync_grid(Grid& g, const Ref& ref)
 
 // ---- 子进程探针体 (预期退出码 0 = 无崩溃无越界) ----
 
-int probe_invalid() noexcept
+[[maybe_unused]] int probe_invalid() noexcept
 {
     operating_message om;
     grid2 g(2.0f, om);
@@ -265,7 +265,7 @@ int probe_invalid() noexcept
     return 0;
 }
 
-int probe_extreme() noexcept
+[[maybe_unused]] int probe_extreme() noexcept
 {
     grid2 g(1.0f);
     const float big = 3.0e38f;
@@ -291,7 +291,7 @@ int probe_extreme() noexcept
     return 0;
 }
 
-int probe_churn() noexcept
+[[maybe_unused]] int probe_churn() noexcept
 {
     grid2 g(4.0f);
     std::vector<ecs::entity> live;

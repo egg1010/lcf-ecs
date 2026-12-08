@@ -10,10 +10,20 @@
 #include <malloc.h>
 #endif
 
+// ASan/TSan 运行时已强定义全局 operator new, 测试再定义会重复定义链接冲突 → sanitizer 下跳过 nothrow 注入
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#    define LCF_TEST_SANITIZER_NEW 1
+#  endif
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#  define LCF_TEST_SANITIZER_NEW 1
+#endif
+
 // 注入堆分配失败: 替换全局 nothrow new (含对齐版, 分层分配器底层用对齐版)
 // 释放仍走默认 delete (MinGW 默认 aligned delete 即 _aligned_free, 兼容)
-static bool g_fail_nothrow = false;
+[[maybe_unused]] static bool g_fail_nothrow = false;
 
+#if !defined(LCF_TEST_SANITIZER_NEW)
 void* operator new(std::size_t n, const std::nothrow_t&) noexcept
 {
     if (g_fail_nothrow) { return nullptr; }
@@ -32,6 +42,7 @@ void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) no
     return aligned_alloc(a, sz);
 #endif
 }
+#endif
 
 struct widget
 {
@@ -161,6 +172,7 @@ int main()
             && std::memcmp(pb, &x, sizeof(x)) == 0);
     }
 
+#if !defined(LCF_TEST_SANITIZER_NEW)
     t_section(6, "堆分配失败不 abort（nothrow 注入）");
     {
         // 注册 oom 钩子: 可恢复路径失败返回 nullptr 而非 abort
@@ -230,6 +242,10 @@ int main()
 
         memory::set_oom_hook(nullptr);
     }
+#else
+    t_section(6, "堆分配失败不 abort（nothrow 注入）");
+    t_check("sanitizer 下跳过 nothrow 注入 (运行时接管 operator new)", true);
+#endif
 
     return t_end("void_any ");
 }

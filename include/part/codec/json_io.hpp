@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -760,8 +761,27 @@ public:
         std::string_view s;
         if (!parse_number_raw(s)) return 0.0f;
         float v = 0.0f;
+#if defined(_LIBCPP_VERSION)
+        // libc++ 删除了浮点 from_chars, 用 strtof 兜底 (与 utf8pp convert 一致)
+        char buf[64];
+        char* p = buf;
+        if (s.size() >= sizeof(buf))
+        {
+            p = static_cast<char*>(std::malloc(s.size() + 1));
+            if (!p) { set_error("float 解析失败"); return 0.0f; }
+        }
+        std::memcpy(p, s.data(), s.size());
+        p[s.size()] = '\0';
+        char* endp = nullptr;
+        errno = 0;
+        v = std::strtof(p, &endp);
+        const bool ok = (endp == p + s.size()) && errno != ERANGE;
+        if (p != buf) std::free(p);
+        if (!ok) { set_error("float 解析失败"); return 0.0f; }
+#else
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
         if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("float 解析失败"); return 0.0f; }
+#endif
         return v;
     }
 
@@ -771,8 +791,27 @@ public:
         std::string_view s;
         if (!parse_number_raw(s)) return 0.0;
         double v = 0.0;
+#if defined(_LIBCPP_VERSION)
+        // libc++ 删除了浮点 from_chars, 用 strtod 兜底 (与 utf8pp convert 一致)
+        char buf[64];
+        char* p = buf;
+        if (s.size() >= sizeof(buf))
+        {
+            p = static_cast<char*>(std::malloc(s.size() + 1));
+            if (!p) { set_error("double 解析失败"); return 0.0; }
+        }
+        std::memcpy(p, s.data(), s.size());
+        p[s.size()] = '\0';
+        char* endp = nullptr;
+        errno = 0;
+        v = std::strtod(p, &endp);
+        const bool ok = (endp == p + s.size()) && errno != ERANGE;
+        if (p != buf) std::free(p);
+        if (!ok) { set_error("double 解析失败"); return 0.0; }
+#else
         auto r = std::from_chars(s.data(), s.data() + s.size(), v);
         if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) { set_error("double 解析失败"); return 0.0; }
+#endif
         return v;
     }
 
