@@ -382,7 +382,19 @@ jobs:
 
       - name: test
         shell: bash
-        run: ctest --test-dir build -E "test_perf" -C Release --output-on-failure --timeout 900
+        run: |
+          # MSVC AddressSanitizer links a dynamic runtime; its DLL must be on PATH,
+          # otherwise every test exe fails to start with 0xc0000135 (DLL not found).
+          for d in "/c/Program Files/Microsoft Visual Studio/2022/"*/VC/Tools/MSVC/*/bin/Hostx64/x64; do
+            if [ -f "$d/clang_rt.asan_dynamic-x86_64.dll" ]; then
+              export PATH="$d:$PATH"
+              break
+            fi
+          done
+          # OOM tests issue huge nothrow allocations; let the allocator return null
+          # instead of aborting (consistent with the gcc/clang sanitizer legs).
+          export ASAN_OPTIONS=allocator_may_return_null=1
+          ctest --test-dir build -E "test_perf" -C Release --output-on-failure --timeout 900
 
   performance-gate:
     runs-on: ubuntu-24.04
