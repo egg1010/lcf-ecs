@@ -17,6 +17,9 @@ static int tool_far_pascal_probe() noexcept
 #include "test_common.hpp"
 
 #include <cstring>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 int main()
 {
@@ -37,8 +40,13 @@ int main()
         t_check("静态缓冲指针稳定", p == q);
 
         char ref[4096];
+#if defined(_WIN32)
         unsigned long n = GetCurrentDirectoryA(static_cast<unsigned long>(sizeof(ref)), ref);
         t_check("与 GetCurrentDirectoryA 一致", n > 0 && p != nullptr && std::strcmp(p, ref) == 0);
+#else
+        char* g = getcwd(ref, sizeof(ref));
+        t_check("与 getcwd 一致", g != nullptr && p != nullptr && std::strcmp(p, ref) == 0);
+#endif
     }
 
     return t_end("test_module_tool");

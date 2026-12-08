@@ -116,12 +116,12 @@ jobs:
 
       - name: build (native)
         if: matrix.toolchain != 'mingw'
-        run: cmake --build build --parallel --config Release
+        run: cmake --build build --parallel 2 --config Release
 
       - name: build (mingw)
         if: matrix.toolchain == 'mingw'
         shell: msys2 {0}
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2
 
       - name: smoke (msvc crash context)
         if: matrix.toolchain == 'msvc'
@@ -133,7 +133,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          ctest --test-dir build -C Release --output-on-failure --timeout 600
+          ctest --test-dir build -E "test_perf" -C Release --output-on-failure --timeout 600
           rc=$?
           log=build/Testing/Temporary
           if [ "$rc" -ne 0 ] && [ -f "$log/LastTestsFailed.log" ]; then
@@ -152,7 +152,7 @@ jobs:
       - name: test (mingw)
         if: matrix.toolchain == 'mingw'
         shell: msys2 {0}
-        run: ctest --test-dir build --output-on-failure --timeout 600
+        run: ctest --test-dir build -E "test_perf" --output-on-failure --timeout 600
 
   config-matrix:
     runs-on: ubuntu-24.04
@@ -171,11 +171,11 @@ jobs:
           cmake -B build -DCMAKE_CXX_COMPILER=g++
           ${{ matrix.cmake_flags }}
       - name: build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2
       - name: test
         run: |
           set +e
-          ctest --test-dir build --output-on-failure --timeout 600
+          ctest --test-dir build -E "test_perf" --output-on-failure --timeout 600
           rc=$?
           if [ "$rc" -ne 0 ] && [ -f build/Testing/Temporary/LastTestsFailed.log ]; then
             while IFS= read -r line; do
@@ -196,12 +196,12 @@ jobs:
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 
       - name: build
-        run: cmake --build build-asan --parallel
+        run: cmake --build build-asan --parallel 2
 
       - name: test
         run: |
           set +e
-          ctest --test-dir build-asan --output-on-failure --timeout 900
+          ctest --test-dir build-asan -E "test_perf" --output-on-failure --timeout 900
           rc=$?
           if [ "$rc" -ne 0 ] && [ -f build-asan/Testing/Temporary/LastTestsFailed.log ]; then
             while IFS= read -r line; do
@@ -234,12 +234,12 @@ jobs:
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
 
       - name: build
-        run: cmake --build build-gcc-asan --parallel
+        run: cmake --build build-gcc-asan --parallel 2
 
       - name: test
         run: |
           set +e
-          ctest --test-dir build-gcc-asan --output-on-failure --timeout 900
+          ctest --test-dir build-gcc-asan -E "test_perf" --output-on-failure --timeout 900
           rc=$?
           if [ "$rc" -ne 0 ] && [ -f build-gcc-asan/Testing/Temporary/LastTestsFailed.log ]; then
             while IFS= read -r line; do
@@ -267,7 +267,7 @@ jobs:
           -DBUILD_PERF_TESTS=OFF
 
       - name: build
-        run: cmake --build build-tsan --parallel
+        run: cmake --build build-tsan --parallel 2
 
       - name: test
         # 排除未参与并发门禁的性能基准, 其余线程/任务图/应用路径全部纳入
@@ -308,7 +308,7 @@ jobs:
           -DBUILD_PERF_TESTS=OFF
 
       - name: build
-        run: cmake --build build-gcc-tsan --parallel
+        run: cmake --build build-gcc-tsan --parallel 2
 
       - name: test
         env:
@@ -354,10 +354,10 @@ jobs:
           -DCMAKE_CXX_FLAGS="-Wpedantic -Wconversion -Wshadow -Werror -Wno-error=conversion"
 
       - name: build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2
 
       - name: test
-        run: ctest --test-dir build --output-on-failure --timeout 600
+        run: ctest --test-dir build -E "test_perf" --output-on-failure --timeout 600
 
   # MSVC ASan (VS2022 >= 19.30 supports /fsanitize=address).
   # Informational for now (continue-on-error): MSVC ASan can conflict with
@@ -373,11 +373,11 @@ jobs:
         run: cmake -B build -A x64 -DCMAKE_CXX_FLAGS="/fsanitize=address" -DLCF_ENABLE_LTO=OFF
 
       - name: build
-        run: cmake --build build --parallel --config Release
+        run: cmake --build build --parallel 2 --config Release
 
       - name: test
         shell: bash
-        run: ctest --test-dir build -C Release --output-on-failure --timeout 900
+        run: ctest --test-dir build -E "test_perf" -C Release --output-on-failure --timeout 900
 
   performance-gate:
     runs-on: ubuntu-24.04
@@ -393,7 +393,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13
 
       - name: build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 2
 
       - name: gate
         # tools/perf_gate.py (stdlib only): runs every test_perf_* executable,

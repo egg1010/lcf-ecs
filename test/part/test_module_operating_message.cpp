@@ -24,7 +24,9 @@ static int om_nonnul_probe() noexcept
     const char text[16] = {'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P'};
 #if defined(_WIN32)
     // 抑制 abort 的故障报告弹窗, 确保静默退出 (退出码 3)
+#if defined(_MSC_VER)
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     const size_t pg = si.dwPageSize;
@@ -212,8 +214,10 @@ int main(int argc, char** argv)
         DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
         t_check("取得自身路径", n > 0 && n < MAX_PATH);
         intptr_t rc = _spawnl(_P_WAIT, exe, exe, "--om-nonnul-probe", nullptr);
-        // 修复后: %.*s 按长度打印 → 清洁 abort 退出码 3; 修复前: %s 越界读 → 0xC0000005
-        t_check("子进程清洁 abort (退出码 3)", rc == 3);
+        // 修复后: %.*s 按长度打印 → 清洁 abort (MSVC 退出码 3; MinGW 无 _set_abort_behavior
+        //         时 abort 走 fastfail 0xC0000409); 修复前: %s 越界读 → 0xC0000005
+        t_check("子进程清洁 abort (非访问违例)",
+                rc == 3 || static_cast<unsigned int>(rc) == 0xC0000409u);
 #else
         pid_t pid = fork();
         if (pid == 0)

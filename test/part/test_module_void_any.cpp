@@ -6,7 +6,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <new>
+#if defined(_WIN32)
 #include <malloc.h>
+#endif
 
 // 注入堆分配失败: 替换全局 nothrow new (含对齐版, 分层分配器底层用对齐版)
 // 释放仍走默认 delete (MinGW 默认 aligned delete 即 _aligned_free, 兼容)
@@ -21,7 +23,14 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept
 void* operator new(std::size_t n, std::align_val_t al, const std::nothrow_t&) noexcept
 {
     if (g_fail_nothrow) { return nullptr; }
+#if defined(_WIN32)
     return _aligned_malloc(n ? n : 1, static_cast<std::size_t>(al));
+#else
+    const std::size_t a = static_cast<std::size_t>(al);
+    std::size_t sz = n ? n : 1;
+    sz = ((sz + a - 1) / a) * a;   // aligned_alloc 要求尺寸为对齐倍数
+    return aligned_alloc(a, sz);
+#endif
 }
 
 struct widget

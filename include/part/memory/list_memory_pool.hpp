@@ -775,7 +775,14 @@ private:
             }
         }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Walloc-size-larger-than="   // OOM 测试故意巨量请求, nothrow new 失败已处理
+#endif
         void* raw = ::operator new(total, std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
         if (!raw) [[unlikely]]
         {
             if (!handle_oom_recoverable(total, "list_memory_pool::allocate_new_big"))

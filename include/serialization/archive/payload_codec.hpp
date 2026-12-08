@@ -466,6 +466,10 @@ void remap_component_refs(T& comp, const detail::entity_remap& remap) noexcept
     {
         return;
     }
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"   // 按反射偏移把组件内字段重解释为 entity, gcc 误报越界
+#endif
     char* base = reinterpret_cast<char*>(static_cast<void*>(&comp));
     for (size_t i = 0; i < fields->size(); ++i)
     {
@@ -484,6 +488,9 @@ void remap_component_refs(T& comp, const detail::entity_remap& remap) noexcept
             *ref = ecs::entity{};
         }
     }
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 }
 
 inline bool write_payload(archive_writer& w, const detail::type_factory_entry& entry,

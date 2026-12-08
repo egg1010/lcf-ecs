@@ -56,6 +56,7 @@ void reset_hook_stats() noexcept
     g_saw_layered_sized = false;
 }
 
+#if defined(_WIN32)
 // ==== 子进程致命场景 ====
 struct alignas(64) payload64 { char data[64]; };
 
@@ -226,6 +227,7 @@ bool has(const std::string& haystack, const char* needle) noexcept
 {
     return haystack.find(needle) != std::string::npos;
 }
+#endif
 
 // ==== 第 1 节: 可恢复站点 (进程内) ====
 void test_recoverable_inproc()
@@ -299,6 +301,7 @@ void test_recoverable_inproc()
     t_check("注销钩子后正常分配可用", q != nullptr);
 }
 
+#if defined(_WIN32)
 // ==== 第 2 节: 致命站点 (子进程) ====
 struct fatal_scenario
 {
@@ -371,15 +374,25 @@ void test_fatal_subprocess()
         }
     }
 }
+#endif
 
 } // namespace
 
 int main(int argc, char** argv)
 {
+#if defined(_WIN32)
     if (argc > 1) return child_main(argv[1]);
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     t_begin("test_module_oom_unify — part 核心容器 OOM 统一回归");
     test_recoverable_inproc();
+#if defined(_WIN32)
     test_fatal_subprocess();
+#else
+    std::printf("  [第2节 致命站点子进程测试仅 Windows 运行: POSIX 子进程驱动待移植]\n");
+#endif
     return t_end("oom_unify ");
 }
