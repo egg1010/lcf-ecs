@@ -31,6 +31,13 @@ namespace {
 // 巨量请求: 远超任何可提交内存, nothrow new 确定性失败; 不触发容器溢出 TRAP
 constexpr size_t HUGE_REQ = static_cast<size_t>(1) << 62;
 
+// AddressSanitizer 检测: MSVC/GCC 定义 __SANITIZE_ADDRESS__, clang 用 __has_feature
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+constexpr bool k_address_sanitizer = true;
+#else
+constexpr bool k_address_sanitizer = false;
+#endif
+
 // ==== 进程内可恢复测试用计数钩子 ====
 int g_calls = 0;
 size_t g_last_bytes = 0;
@@ -338,6 +345,14 @@ void test_fatal_subprocess()
 
     for (const fatal_scenario& s : scenarios)
     {
+        // cp_bitmap 用 Job 提交上限做二段分配 (data 230MB 成功 → bitmap 28.75MB 失败)，
+        // 依赖进程基线占用 < 26MB。ASan 运行时基线远超此值，data 段会先于 bitmap 段失败，
+        // 注入手法与 sanitizer 不兼容 (见文件头「OOM 注入 禁 sanitizer」)，故 ASan 下跳过。
+        if (k_address_sanitizer && std::strcmp(s.name, "cp_bitmap") == 0)
+        {
+            std::printf("      [%s 跳过: ASan 基线占用使 Job 提交上限注入失效]\n", s.name);
+            continue;
+        }
         for (const char* mode : { "hook", "nohook" })
         {
             const bool with_hook = std::strcmp(mode, "hook") == 0;
