@@ -137,8 +137,10 @@ def run_executable(path, timeout):
             capture_output=True,
             timeout=timeout,
         )
-    except subprocess.TimeoutExpired:
-        return None, "", "timed out after %ss" % timeout
+    except subprocess.TimeoutExpired as exc:
+        partial_out = (exc.stdout or b"").decode("utf-8", errors="replace")
+        partial_err = (exc.stderr or b"").decode("utf-8", errors="replace")
+        return None, partial_out, "timed out after %ss\n%s" % (timeout, partial_err)
     except OSError as exc:
         return -1, "", "failed to launch: %s" % exc
     out = proc.stdout.decode("utf-8", errors="replace")

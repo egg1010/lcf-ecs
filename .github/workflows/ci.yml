@@ -393,7 +393,11 @@ jobs:
           sudo apt-get install -y g++-13
 
       - name: configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13
+        # LTO off: g++-13 -O3 -mavx2 -flto miscompiles test_perf_task_graph into a
+        # hang (600s timeout, no readings). Library logic verified correct via
+        # clang -O3 -mavx2 -flto and gcc -O3 (-flto) SSE2 full passes; the hang is
+        # g++-13 LTO+AVX2 codegen specific. Other diagnostic legs also disable LTO.
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-13 -DLCF_ENABLE_LTO=OFF
 
       - name: build
         run: cmake --build build --parallel 2
