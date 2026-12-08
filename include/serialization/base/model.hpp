@@ -106,7 +106,7 @@ struct entity_remap
             return;
         }
         (void)map_.ensure(static_cast<int>(old_id), remap_entry{e, ver});
-        const uint32_t nidx = e.parts_.index_;
+        const uint32_t nidx = e.index();
         if (new_mark.size() <= nidx)
         {
             new_mark.resize_fill(static_cast<size_t>(nidx) + 1, 0);

@@ -297,7 +297,7 @@ int main()
             auto e1 = m.create_entity();
             (void)m.add(e1, probe_component{2.5f, 21});
             (void)m.add(e1, position{1.0f, 2.0f, 3.0f});
-            m.get_entity_state_by_index(e1.parts_.index_).tag = 5;
+            m.get_entity_state_by_index(e1.index()).tag = 5;
             auto e2 = m.create_entity();
             (void)m.add(e2, position{4.0f, 5.0f, 6.0f});
             (void)m.create_entity();
@@ -504,8 +504,8 @@ int main()
         t_check("条目数", remap.size() == 2 && !remap.empty());
 
         ecs::entity out{};
-        t_check("低 id 命中", remap.find(3, out) && out.parts_.index_ == 7);
-        t_check("高 id 命中", remap.find(100000, out) && out.parts_.index_ == 9);
+        t_check("低 id 命中", remap.find(3, out) && out.index() == 7);
+        t_check("高 id 命中", remap.find(100000, out) && out.index() == 9);
         t_check("中间空洞未命中", !remap.find(4, out));
         t_check("版本一致", remap.version(3) == 11 && remap.version(100000) == 22);
         t_check("未命中版本为 0", remap.version(4) == 0);
@@ -514,7 +514,7 @@ int main()
 
         remap.set(3, ecs::entity(8, 3), 33);
         t_check("同 id 覆盖", remap.size() == 2 && remap.version(3) == 33
-                                  && remap.find(3, out) && out.parts_.index_ == 8);
+                                  && remap.find(3, out) && out.index() == 8);
 
         remap.set(0xFFFFFFFFu, e7, 1);
         t_check("超范围旧 id 丢弃", remap.size() == 2 && !remap.find(0xFFFFFFFFu, out));
@@ -528,7 +528,7 @@ int main()
         auto e3 = source.create_entity();
         (void)source.add(e1, position{1.0f, 1.0f, 1.0f});
         (void)source.add(e3, position{3.0f, 3.0f, 3.0f});
-        source.get_entity_state_by_index(e3.parts_.index_).tag = 9;
+        source.get_entity_state_by_index(e3.index()).tag = 9;
         source.delete_entity(e2);
 
         serialize::manager writer(source);

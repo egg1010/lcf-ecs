@@ -269,8 +269,8 @@ int main()
         ecs::manager source;
         const auto first = source.create_entity();
         const auto second = source.create_entity();
-        source.get_entity_state_by_index(first.parts_.index_).tag = 1;
-        source.get_entity_state_by_index(second.parts_.index_).tag = 2;
+        source.get_entity_state_by_index(first.index()).tag = 1;
+        source.get_entity_state_by_index(second.index()).tag = 2;
         serialize::full_archive writer(source);
         serialize::serialize_filter filter;
         filter.by_tag(1);

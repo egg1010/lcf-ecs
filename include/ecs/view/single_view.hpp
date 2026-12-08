@@ -82,9 +82,9 @@
             //   替代原 sparse_dense_at + sparse_version_at 两次独立查找
             if (!set_ || !e.is_valid()) [[unlikely]] return false;
             uint32_t ver = 0;
-            uint32_t dense = set_->sparse_find(e.parts_.index_, ver);
+            uint32_t dense = set_->sparse_find(e.index(), ver);
             if (dense == single_class_set::dense_invalid) [[unlikely]] return false;
-            return ver == e.parts_.version_;
+            return ver == e.version();
         }
 
         [[nodiscard]] T* get_component_for_entity(entity e) noexcept

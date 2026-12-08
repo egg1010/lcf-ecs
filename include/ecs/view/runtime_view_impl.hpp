@@ -205,20 +205,20 @@ inline bool runtime_view::contains(entity e) noexcept
     if (query_.primary_set_ == nullptr)
     {
         if (!query_.has_or_) [[unlikely]] return false;
-        return is_entity_hit(e.parts_.index_, e.parts_.version_);
+        return is_entity_hit(e.index(), e.version());
     }
     if (query_.use_mask_path_)
     {
-        if (!query_.check_blocks(e.parts_.index_, mgr_)) return false;
+        if (!query_.check_blocks(e.index(), mgr_)) return false;
         uint32_t primary_ver = 0;
-        if (query_.primary_set_->sparse_find(e.parts_.index_, primary_ver)
+        if (query_.primary_set_->sparse_find(e.index(), primary_ver)
             == single_class_set::dense_invalid)
         {
             return false;
         }
-        return primary_ver == e.parts_.version_;
+        return primary_ver == e.version();
     }
-    return is_entity_hit(e.parts_.index_, e.parts_.version_);
+    return is_entity_hit(e.index(), e.version());
 }
 
 inline entity runtime_view::get_first_entity() noexcept
@@ -670,7 +670,7 @@ inline void runtime_view::for_each_typed_impl(Func&& func, std::index_sequence<I
                 ? static_cast<void*>(detail::get_component_ptr_cached<Ts>(
                     sets_arr[Is], primary_dense))
                 : static_cast<void*>(detail::get_component_ptr_from_set<Ts>(
-                    sets_arr[Is], e.parts_.index_, e.parts_.version_))
+                    sets_arr[Is], e.index(), e.version()))
             )...
         };
         // 折叠表达式替代运行时循环, 编译期展开 null 检查
@@ -809,11 +809,11 @@ inline void runtime_view::sort_by_component(Compare&& cmp) noexcept
         // 回退: sort_set != primary, 走稀疏表查找
         const size_t sort_sparse_sz = sort_set->get_sparse_size();
         for_each_hit_impl([&](entity e, size_t) {
-            uint32_t idx = e.parts_.index_;
+            uint32_t idx = e.index();
             if (idx >= sort_sparse_sz) return;
             uint32_t dense = sort_set->sparse_dense_at(idx);
             uint32_t ver = sort_set->sparse_version_at(idx);
-            if (dense == 0xFFFFFFFFu || ver != e.parts_.version_) return;
+            if (dense == 0xFFFFFFFFu || ver != e.version()) return;
             if (!sort_pool || dense >= sort_pool->size()) return;
             sorted_entities_.emplace_back(e);
             components.emplace_back((*sort_pool)[dense]);

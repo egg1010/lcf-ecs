@@ -485,7 +485,7 @@ int main()
         const uint64_t pool_version = mgr.get_pool_version<position>();
         (void)mgr.add(a, position{4.0f, 0.0f});
         t_check("pool version 变化", mgr.get_pool_version<position>() != pool_version);
-        t_check("get_version 可查询", mgr.get_version<position>(a.parts_.index_) > 0);
+        t_check("get_version 可查询", mgr.get_version<position>(a.index()) > 0);
 
         t_check("设置 hot set 容量", static_cast<bool>(mgr.set_hot_set_capacity<position>(4096)));
         t_check("读取 hot set 容量", mgr.hot_set_capacity<position>() == 4096);
@@ -632,7 +632,7 @@ int main()
                 static_cast<bool>(mgr.get_entity_state(e, got)) && got.tag == 17
                 && got.layer == 4 && got.group_id == 6);
 
-        const uint32_t idx = e.parts_.index_;
+        const uint32_t idx = e.index();
         t_check("set_tag_by_index 成功", static_cast<bool>(mgr.set_tag_by_index(idx, 8)));
         t_check("set_layer_by_index 成功", static_cast<bool>(mgr.set_layer_by_index(idx, 5)));
         t_check("set_group_by_index 成功", static_cast<bool>(mgr.set_group_by_index(idx, 7)));

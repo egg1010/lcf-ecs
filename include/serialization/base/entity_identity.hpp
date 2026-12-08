@@ -187,7 +187,7 @@ inline bool append_entities(ecs::manager& mgr, const saved_entity_set& saved,
         const saved_entity& s = saved.entries[k];
         ecs::entity e = mgr.create_entity();
         remap.set(s.index, e, s.version);
-        ecs::entity_state& st = mgr.get_entity_state_by_index(e.parts_.index_);
+        ecs::entity_state& st = mgr.get_entity_state_by_index(e.index());
         st.flags = s.flags;
         st.tag = s.tag;
         st.layer = s.layer;

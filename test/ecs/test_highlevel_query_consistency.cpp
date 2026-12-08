@@ -64,7 +64,7 @@ bool has_idx_local(const std::vector<ecs::entity>& v, uint32_t idx)
 {
     for (ecs::entity e : v)
     {
-        if (e.parts_.index_ == idx) return true;
+        if (e.index() == idx) return true;
     }
     return false;
 }
@@ -205,7 +205,7 @@ int main()
                 && same_set(sorted_handles(via_multi), sorted_handles(via_reorder))
                 && same_set(sorted_handles(via_multi), sorted_handles(via_rt)));
         t_check("稀疏路径 主集墓碑被排除",
-            via_multi.size() == 2 && !has_idx_local(via_multi, es[0].parts_.index_));
+            via_multi.size() == 2 && !has_idx_local(via_multi, es[0].index()));
     }
 
     t_section(4, "INV-3 点查对失效/墓碑句柄恒 false");
@@ -306,7 +306,7 @@ int main()
             same_set(base_set, sorted_handles(via_changed))
                 && same_set(base_set, sorted_handles(via_fchanged)));
         t_check("filter_added 排除软删实体",
-            via_fadded.empty() || !has_idx_local(via_fadded, en.parts_.index_));
+            via_fadded.empty() || !has_idx_local(via_fadded, en.index()));
         t_check("filter_view/and/or 与基础遍历一致",
             same_set(base_set, sorted_handles(via_fv))
                 && same_set(base_set, sorted_handles(via_fvd))

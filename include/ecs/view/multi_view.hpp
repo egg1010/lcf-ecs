@@ -1398,7 +1398,7 @@
                     entity e(eid, ver);
                     if (!base_.contains_impl(e, std::index_sequence_for<First, Rest...>{})) continue;
 
-                    uint32_t dense_idx = track_set->sparse_dense_at(e.parts_.index_);
+                    uint32_t dense_idx = track_set->sparse_dense_at(e.index());
                     uint64_t cur = track_set->get_entity_change_version(dense_idx);
                     if (i >= last_observed_versions_.size() || cur != last_observed_versions_[i])
                     {
@@ -1511,7 +1511,7 @@
                     entity e(eid, ver);
                     if (!base_.contains_impl(e, std::index_sequence_for<First, Rest...>{})) continue;
 
-                    uint32_t dense_idx = track_set->sparse_dense_at(e.parts_.index_);
+                    uint32_t dense_idx = track_set->sparse_dense_at(e.index());
                     uint64_t cur = track_set->get_entity_added_version(dense_idx);
                     // 环回安全序数比较: added_version 为 32 位截断, 跨度 < 2^31 时判定正确
                     const bool added_after_base =

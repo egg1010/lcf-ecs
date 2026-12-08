@@ -91,7 +91,7 @@ private:
     }
 
     // hot set cache storage — 16B 紧凑布局 (原 32B alignas(32) 浪费 12B/entry)
-    //   entity_key = entity_index(低32) | version(高32), 与 entity.parts_ 内存布局一致
+    //   entity_key = entity_index(低32) | version(高32), 与 entity.handle_ 一致
     //   epoch_lo: 位置纪元低 32 位, 仅槽位变动操作递增 (add 纯追加不递增, 热集跨 add 有效)
     struct hot_entry_
     {
@@ -535,15 +535,15 @@ private:
         for (size_t i = 0; i < count; ++i)
         {
             const entity& e = entities[i];
-            if (!e.is_valid() || e.parts_.index_ >= sparse_size_) [[unlikely]]
+            if (!e.is_valid() || e.index() >= sparse_size_) [[unlikely]]
             {
                 entries[i].key = UINT32_MAX;
                 entries[i].index = i;
             }
             else
             {
-                entries[i].key = e.parts_.index_;
-                entries[i].index = (static_cast<size_t>(e.parts_.version_) << 32) | i;
+                entries[i].key = e.index();
+                entries[i].index = (static_cast<size_t>(e.version()) << 32) | i;
             }
         }
 
@@ -609,13 +609,10 @@ private:
     // 16B 紧凑布局: entity_key (64b) + dense_index (32b) + pool_version_lo (32b)
     //   hit 判断: entity_key 匹配 + pool_version_lo 匹配 (2 次独立比较, 可并行发射)
 
-    // 从 entity 构造 key (与 entity.parts_ 内存布局一致: index 低 32 | version 高 32)
+    // 从 entity 构造 key (handle_ 即 index 低 32 | version 高 32)
     static uint64_t make_entity_key_(entity e) noexcept
     {
-        // 注: entity.parts_ 是 {index_, version_}, 直接 memcpy 避免 UB (违反严格别名)
-        uint64_t key;
-        std::memcpy(&key, &e.parts_, sizeof(key));
-        return key;
+        return e.handle_;
     }
 
     void hot_set_update_(uint32_t entity_index, uint32_t dense_index, uint32_t version) noexcept
@@ -660,10 +657,10 @@ private:
     // sparse 回退: 版本校验通过返回 dense 索引, 否则 dense_invalid
     [[nodiscard]] uint32_t sparse_valid_dense_(entity e) const noexcept
     {
-        if (e.parts_.index_ >= sparse_size_) [[unlikely]]
+        if (e.index() >= sparse_size_) [[unlikely]]
             return dense_invalid;
-        const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
-        if (!se || se->dense == dense_invalid || se->version != e.parts_.version_) [[unlikely]]
+        const sparse_entry* se = sparse_entry_checked_(e.index());
+        if (!se || se->dense == dense_invalid || se->version != e.version()) [[unlikely]]
             return dense_invalid;
         return se->dense;
     }
@@ -674,7 +671,7 @@ private:
     {
         const hot_entry_* entries = hot_.entries.load(std::memory_order_acquire);
         if (entries == nullptr) [[unlikely]] { return sparse_valid_dense_(e); }
-        const size_t slot = e.parts_.index_ & hot_.mask;
+        const size_t slot = e.index() & hot_.mask;
         const auto& entry = entries[slot];
         const uint64_t key = make_entity_key_(e);
         // entity_key 与 epoch_lo 两次比较无数据依赖, 可并行发射
@@ -690,7 +687,7 @@ private:
     {
         hot_entry_* entries = hot_.entries.load(std::memory_order_acquire);
         if (entries == nullptr) [[unlikely]] { return sparse_valid_dense_(e); }
-        const size_t slot = e.parts_.index_ & hot_.mask;
+        const size_t slot = e.index() & hot_.mask;
         const uint64_t key = make_entity_key_(e);
         const auto& entry = entries[slot];
         if (entry.entity_key == key && entry.epoch_lo == epoch_lo) [[likely]]
@@ -1013,7 +1010,7 @@ private:
             const entity& e = entities[i];
             if (!e.is_valid()) [[unlikely]]
             {
-                result.write(false, om_err_invalid_entity, "single_class_set::add_batch(): invalid entity index ", e.parts_.index_, msg::warn, msg::here());
+                result.write(false, om_err_invalid_entity, "single_class_set::add_batch(): invalid entity index ", e.index(), msg::warn, msg::here());
                 if (!result)
                 {
                     error = result;
@@ -1021,9 +1018,9 @@ private:
                 }
                 return true;
             }
-            if (e.parts_.index_ > max_index) max_index = e.parts_.index_;
-            if (i > 0 && e.parts_.index_ <= entities[i - 1].parts_.index_) monotonic = false;
-            if (all_new && e.parts_.index_ < sparse_size_ && sparse_version_at(e.parts_.index_) == e.parts_.version_)
+            if (e.index() > max_index) max_index = e.index();
+            if (i > 0 && e.index() <= entities[i - 1].index()) monotonic = false;
+            if (all_new && e.index() < sparse_size_ && sparse_version_at(e.index()) == e.version())
                 all_new = false;
         }
 
@@ -1036,8 +1033,8 @@ private:
                 {
                     for (size_t j = i + 1; j < count; ++j)
                     {
-                        if (entities[i].parts_.index_ == entities[j].parts_.index_ &&
-                            entities[i].parts_.version_ == entities[j].parts_.version_)
+                        if (entities[i].index() == entities[j].index() &&
+                            entities[i].version() == entities[j].version())
                         {
                             has_dup = true;
                             break;
@@ -1055,7 +1052,7 @@ private:
                 batch_order_tmp_.increase_capacity(count);
                 for (size_t i = 0; i < count; ++i)
                 {
-                    batch_keys_.emplace_back_unchecked(entities[i].parts_.index_);
+                    batch_keys_.emplace_back_unchecked(entities[i].index());
                     batch_order_.emplace_back_unchecked(i);
                     batch_order_tmp_.emplace_back_unchecked(0);
                 }
@@ -1064,8 +1061,8 @@ private:
                 {
                     const size_t a = batch_order_[i - 1];
                     const size_t b = batch_order_[i];
-                    if (entities[a].parts_.index_ == entities[b].parts_.index_ &&
-                        entities[a].parts_.version_ == entities[b].parts_.version_)
+                    if (entities[a].index() == entities[b].index() &&
+                        entities[a].version() == entities[b].version())
                     {
                         has_dup = true;
                         break;
@@ -1103,22 +1100,22 @@ private:
 
             for (size_t i = 0; i < count; ++i)
             {
-                dense_.emplace_back_unchecked(entities[i].parts_.index_);
+                dense_.emplace_back_unchecked(entities[i].index());
             }
             for (size_t i = 0; i < count; ++i)
-                versions_.emplace_back_unchecked(entities[i].parts_.version_);
+                versions_.emplace_back_unchecked(entities[i].version());
 
             // 顺序追加检测: 若 entities 恰好为 [append_pos, append_pos+1, ..., append_pos+count-1]
             //   则用 emplace_back_dense_unchecked 替代 sparse_set_unchecked
             //   优势: 跳过 invalidate_count_cache + bitmap_test + update_dense_status
             //   (append 场景下 is_dense_/hole_count_ 不变, 这些操作均为 no-op 但仍有指令开销)
             const size_t append_pos = sparse_size_;
-            bool sequential = (count > 0 && entities[0].parts_.index_ == append_pos);
+            bool sequential = (count > 0 && entities[0].index() == append_pos);
             if (sequential) [[likely]]
             {
                 for (size_t i = 1; i < count; ++i)
                 {
-                    if (entities[i].parts_.index_ != append_pos + i) { sequential = false; break; }
+                    if (entities[i].index() != append_pos + i) { sequential = false; break; }
                 }
             }
 
@@ -1130,7 +1127,7 @@ private:
                     for (size_t i = 0; i < count; ++i)
                     {
                         if (i + 16 < count) [[likely]] LCF_PREFETCH_R(&entities[i + 16]);
-                        sparse_[append_pos + i] = (sparse_entry{static_cast<uint32_t>(dense_start + i), entities[i].parts_.version_});
+                        sparse_[append_pos + i] = (sparse_entry{static_cast<uint32_t>(dense_start + i), entities[i].version()});
                     }
                 }
                 else
@@ -1138,8 +1135,8 @@ private:
                     for (size_t i = 0; i < count; ++i)
                     {
                         if (i + 16 < count) [[likely]] LCF_PREFETCH_R(&entities[i + 16]);
-                        uint32_t idx = entities[i].parts_.index_;
-                        sparse_set_unchecked(idx, entities[i].parts_.version_, static_cast<uint32_t>(dense_start + i));
+                        uint32_t idx = entities[i].index();
+                        sparse_set_unchecked(idx, entities[i].version(), static_cast<uint32_t>(dense_start + i));
                     }
                 }
                 pool->append_bulk(&get_component(0), count);
@@ -1153,7 +1150,7 @@ private:
                     for (size_t i = 0; i < count; ++i)
                     {
                         if (i + 16 < count) [[likely]] LCF_PREFETCH_R(&entities[i + 16]);
-                        sparse_[append_pos + i] = (sparse_entry{static_cast<uint32_t>(dense_start + i), entities[i].parts_.version_});
+                        sparse_[append_pos + i] = (sparse_entry{static_cast<uint32_t>(dense_start + i), entities[i].version()});
                         temp_components.emplace_back_unchecked(get_component(i));
                     }
                 }
@@ -1162,8 +1159,8 @@ private:
                     for (size_t i = 0; i < count; ++i)
                     {
                         if (i + 16 < count) [[likely]] LCF_PREFETCH_R(&entities[i + 16]);
-                        uint32_t idx = entities[i].parts_.index_;
-                        sparse_set_unchecked(idx, entities[i].parts_.version_, static_cast<uint32_t>(dense_start + i));
+                        uint32_t idx = entities[i].index();
+                        sparse_set_unchecked(idx, entities[i].version(), static_cast<uint32_t>(dense_start + i));
                         temp_components.emplace_back_unchecked(get_component(i));
                     }
                 }
@@ -1190,8 +1187,8 @@ private:
             for (size_t i = 0; i < count; ++i)
             {
                 const entity& e = entities[i];
-                uint32_t ver = sparse_version_at(e.parts_.index_);
-                if (ver == e.parts_.version_)
+                uint32_t ver = sparse_version_at(e.index());
+                if (ver == e.version())
                     exist_positions.emplace_back_unchecked(static_cast<uint32_t>(i));
                 else
                     new_positions.emplace_back_unchecked(static_cast<uint32_t>(i));
@@ -1219,8 +1216,8 @@ private:
                 for (size_t j = 0; j < new_count; ++j)
                 {
                     size_t i = new_positions[j];
-                    new_entity_indices.emplace_back_unchecked(entities[i].parts_.index_);
-                    new_entity_versions.emplace_back_unchecked(entities[i].parts_.version_);
+                    new_entity_indices.emplace_back_unchecked(entities[i].index());
+                    new_entity_versions.emplace_back_unchecked(entities[i].version());
                     new_components.emplace_back_unchecked(get_component(i));
                 }
                 dense_.append_bulk(new_entity_indices.data(), new_count);
@@ -1235,8 +1232,8 @@ private:
                 for (size_t j = 0; j < new_count; ++j)
                 {
                     size_t i = new_positions[j];
-                    size_t idx = entities[i].parts_.index_;
-                    sparse_set_unchecked(static_cast<uint32_t>(idx), entities[i].parts_.version_, static_cast<uint32_t>(dense_old + j));
+                    size_t idx = entities[i].index();
+                    sparse_set_unchecked(static_cast<uint32_t>(idx), entities[i].version(), static_cast<uint32_t>(dense_old + j));
                 }
 
                 if (track_changes_enabled_) [[likely]]
@@ -1255,7 +1252,7 @@ private:
             {
                 size_t i = exist_positions[j];
                 const entity& e = entities[i];
-                uint32_t dense_idx = sparse_dense_at(e.parts_.index_);
+                uint32_t dense_idx = sparse_dense_at(e.index());
                 (*pool)[dense_idx].~DT();
                 new (&(*pool)[dense_idx]) DT(get_component(i));
                 if (track_changes_enabled_ && dense_idx < entity_change_tracking_.size()) [[likely]]
@@ -1334,7 +1331,7 @@ public:
 
         if (!e.is_valid()) [[unlikely]]
         {
-            result.write(false, om_err_invalid_entity, "single_class_set::add(): ID is invalid, index=", e.parts_.index_, msg::warn, msg::here());
+            result.write(false, om_err_invalid_entity, "single_class_set::add(): ID is invalid, index=", e.index(), msg::warn, msg::here());
             if (!result)
             {
                 error = result;
@@ -1346,9 +1343,9 @@ public:
         auto* pool = get_typed_pool<DT>();
 
         // fast path: 末尾追加
-        //   不变量: sparse_size_ == 已初始化槽位数, e.parts_.index_ == sparse_size_ 时可直接写
+        //   不变量: sparse_size_ == 已初始化槽位数, e.index() == sparse_size_ 时可直接写
         //   存在死槽时走 slow path 复用, 阻止 remove→add 循环下的无限增长
-        if (e.parts_.index_ == sparse_size_ && free_dense_.empty()) [[likely]]
+        if (e.index() == sparse_size_ && free_dense_.empty()) [[likely]]
         {
             uint32_t dense_idx = static_cast<uint32_t>(dense_.size());
             if (dense_idx >= dense_.capacity()) [[unlikely]]
@@ -1362,10 +1359,10 @@ public:
                 bump_pool_version();
             }
             sparse_reserve_(sparse_size_ + 1);
-            sparse_[e.parts_.index_] = sparse_entry{dense_idx, e.parts_.version_};
-            sparse_size_ = static_cast<size_t>(e.parts_.index_) + 1;
-            dense_.emplace_back_unchecked(e.parts_.index_);
-            versions_.emplace_back_unchecked(e.parts_.version_);
+            sparse_[e.index()] = sparse_entry{dense_idx, e.version()};
+            sparse_size_ = static_cast<size_t>(e.index()) + 1;
+            dense_.emplace_back_unchecked(e.index());
+            versions_.emplace_back_unchecked(e.version());
             pool->emplace_back_unchecked(std::forward<T>(object));
             ++live_count_;
             ++version_;
@@ -1392,13 +1389,13 @@ public:
         //   预抬升会遗留未初始化间隙 [old_size, idx), 后续 checked_ 读到垃圾误判为活条目
 
         // 单次加载 sparse_entry (8B = dense + version), 替代原 sparse_version_at + sparse_dense_at 两次加载
-        const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
+        const sparse_entry* se = sparse_entry_checked_(e.index());
         uint32_t ver = se ? se->version : 0;
         uint32_t dense_idx = se ? se->dense : dense_invalid;
 
-        bool is_new_add = (ver != e.parts_.version_);
+        bool is_new_add = (ver != e.version());
 
-        if (se != nullptr && ver == e.parts_.version_) [[likely]]
+        if (se != nullptr && ver == e.version()) [[likely]]
         {
             void* old_ptr = &(*pool)[dense_idx];
             if (on_modify_) [[unlikely]]
@@ -1420,8 +1417,8 @@ public:
             if (reuse != dense_invalid) [[unlikely]]
             {
                 dense_idx = reuse;
-                ver = e.parts_.version_;
-                dense_[reuse] = e.parts_.index_;
+                ver = e.version();
+                dense_[reuse] = e.index();
                 if (reuse < versions_.size())
                 {
                     versions_[reuse] = ver;
@@ -1429,11 +1426,11 @@ public:
                 // 与下方 push_back 路径同构: bitmap 已构造直接赋值, 未构造需 sparse_set_at
                 if (se) [[likely]]
                 {
-                    sparse_[e.parts_.index_] = {reuse, ver};
+                    sparse_[e.index()] = {reuse, ver};
                 }
                 else
                 {
-                    sparse_set_at(e.parts_.index_, reuse, ver);
+                    sparse_set_at(e.index(), reuse, ver);
                 }
                 // 赋值覆盖孤儿: 非 trivial 由赋值释放旧资源, trivial 直接覆写
                 (*pool)[reuse] = std::forward<T>(object);
@@ -1457,20 +1454,20 @@ public:
                 }
                 return true;
             }
-            dense_.emplace_back(e.parts_.index_);
+            dense_.emplace_back(e.index());
             dense_idx = static_cast<uint32_t>(dense_.size() - 1);
-            ver = e.parts_.version_;
+            ver = e.version();
             versions_.emplace_back(ver);
             // 优化: se != nullptr 表示槽位已在容量内 (如 hard_remove 后复用 slot)
             //   直接赋值 8B sparse_entry, 免去 sparse_reserve_ 分支
             //   se == nullptr 表示 idx 超出当前容量, 需 sparse_set_at 扩容
             if (se) [[likely]]
             {
-                sparse_[e.parts_.index_] = {dense_idx, ver};
+                sparse_[e.index()] = {dense_idx, ver};
             }
             else
             {
-                sparse_set_at(e.parts_.index_, dense_idx, ver);
+                sparse_set_at(e.index(), dense_idx, ver);
             }
             void* old_pool_data = typed_pool_data_;
             pool->emplace_back(std::forward<T>(object));
@@ -1543,7 +1540,7 @@ public:
 
         if (!e.is_valid()) [[unlikely]]
         {
-            result.write(false, om_err_invalid_entity, "single_class_set::add_def(): ID is invalid, index=", e.parts_.index_, msg::warn, msg::here());
+            result.write(false, om_err_invalid_entity, "single_class_set::add_def(): ID is invalid, index=", e.index(), msg::warn, msg::here());
             if (!result)
             {
                 error = result;
@@ -1555,7 +1552,7 @@ public:
         auto* dp = static_cast<def_pool_t*>(typed_pool_);
 
         // fast path: 末尾追加 (同 add<T>)
-        if (e.parts_.index_ == sparse_size_ && free_dense_.empty()) [[likely]]
+        if (e.index() == sparse_size_ && free_dense_.empty()) [[likely]]
         {
             uint32_t dense_idx = static_cast<uint32_t>(dense_.size());
             if (dense_idx >= dense_.capacity()) [[unlikely]]
@@ -1593,10 +1590,10 @@ public:
                 bump_pool_version();
             }
             sparse_reserve_(sparse_size_ + 1);
-            sparse_[e.parts_.index_] = sparse_entry{dense_idx, e.parts_.version_};
-            sparse_size_ = static_cast<size_t>(e.parts_.index_) + 1;
-            dense_.emplace_back_unchecked(e.parts_.index_);
-            versions_.emplace_back_unchecked(e.parts_.version_);
+            sparse_[e.index()] = sparse_entry{dense_idx, e.version()};
+            sparse_size_ = static_cast<size_t>(e.index()) + 1;
+            dense_.emplace_back_unchecked(e.index());
+            versions_.emplace_back_unchecked(e.version());
             dp->copy_construct_element(dense_idx, data);
             ++dp->size;  // 与 dense_ 同步 (不变量: dp->size == dense_.size())
             ++live_count_;
@@ -1615,13 +1612,13 @@ public:
         }
 
         // slow path (同 add<T>): 覆盖已存在 / 复用软删除死槽 / 越界追加
-        const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
+        const sparse_entry* se = sparse_entry_checked_(e.index());
         uint32_t ver = se ? se->version : 0;
         uint32_t dense_idx = se ? se->dense : dense_invalid;
 
-        bool is_new_add = (ver != e.parts_.version_);
+        bool is_new_add = (ver != e.version());
 
-        if (se != nullptr && ver == e.parts_.version_) [[likely]]
+        if (se != nullptr && ver == e.version()) [[likely]]
         {
             void* old_ptr = dp->element(dense_idx);
             if (on_modify_) [[unlikely]]
@@ -1642,19 +1639,19 @@ public:
             if (reuse != dense_invalid) [[unlikely]]
             {
                 dense_idx = reuse;
-                ver = e.parts_.version_;
-                dense_[reuse] = e.parts_.index_;
+                ver = e.version();
+                dense_[reuse] = e.index();
                 if (reuse < versions_.size())
                 {
                     versions_[reuse] = ver;
                 }
                 if (se) [[likely]]
                 {
-                    sparse_[e.parts_.index_] = {reuse, ver};
+                    sparse_[e.index()] = {reuse, ver};
                 }
                 else
                 {
-                    sparse_set_at(e.parts_.index_, reuse, ver);
+                    sparse_set_at(e.index(), reuse, ver);
                 }
                 dp->destroy_element(reuse);
                 dp->copy_construct_element(reuse, data);
@@ -1673,17 +1670,17 @@ public:
                 }
                 return true;
             }
-            dense_.emplace_back(e.parts_.index_);
+            dense_.emplace_back(e.index());
             dense_idx = static_cast<uint32_t>(dense_.size() - 1);
-            ver = e.parts_.version_;
+            ver = e.version();
             versions_.emplace_back(ver);
             if (se) [[likely]]
             {
-                sparse_[e.parts_.index_] = {dense_idx, ver};
+                sparse_[e.index()] = {dense_idx, ver};
             }
             else
             {
-                sparse_set_at(e.parts_.index_, dense_idx, ver);
+                sparse_set_at(e.index(), dense_idx, ver);
             }
             if (dense_idx >= dp->capacity) [[unlikely]]
             {
@@ -1825,20 +1822,20 @@ public:
     template <typename T>
     [[nodiscard]] T* get_ptr_raw(entity e) noexcept
     {
-        return static_cast<T*>(typed_pool_data_) + sparse_dense_at_unchecked(e.parts_.index_);
+        return static_cast<T*>(typed_pool_data_) + sparse_dense_at_unchecked(e.index());
     }
 
     template <typename T>
     [[nodiscard]] const T* get_ptr_raw(entity e) const noexcept
     {
-        return static_cast<const T*>(typed_pool_data_) + sparse_dense_at_unchecked(e.parts_.index_);
+        return static_cast<const T*>(typed_pool_data_) + sparse_dense_at_unchecked(e.index());
     }
 
     void prefetch_ptr_batch(const entity* entities, size_t count) const noexcept
     {
         for (size_t i = 0; i < count; ++i)
         {
-            const uint32_t idx = entities[i].parts_.index_;
+            const uint32_t idx = entities[i].index();
             if (idx < sparse_cap_)
                 LCF_PREFETCH_R(&sparse_[idx]);
         }
@@ -1847,9 +1844,9 @@ public:
     template <typename T>
     void prefetch_ptr_data(entity e) const noexcept
     {
-        if (e.parts_.index_ >= sparse_size_) [[unlikely]]
+        if (e.index() >= sparse_size_) [[unlikely]]
             return;
-        const uint32_t dense = sparse_dense_at(e.parts_.index_);
+        const uint32_t dense = sparse_dense_at(e.index());
         if (dense == dense_invalid) [[unlikely]]
             return;
         LCF_PREFETCH_R(&(*get_typed_pool<T>())[dense]);
@@ -1888,18 +1885,18 @@ public:
                 const entity& e = entities[i];
                 if (i + 8 < count) [[likely]]
                 {
-                    const uint32_t pf_idx = entities[i + 8].parts_.index_;
+                    const uint32_t pf_idx = entities[i + 8].index();
                     if (pf_idx < sparse_cap_)
                         LCF_PREFETCH_R(&sparse_[pf_idx]);
                 }
 
-                if (!e.is_valid() || e.parts_.index_ >= sparse_size_) [[unlikely]]
+                if (!e.is_valid() || e.index() >= sparse_size_) [[unlikely]]
                 {
                     dense_buf[j] = UINT32_MAX;
                     continue;
                 }
-                const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
-                if (!se || se->dense == dense_invalid || se->version != e.parts_.version_) [[unlikely]]
+                const sparse_entry* se = sparse_entry_checked_(e.index());
+                if (!se || se->dense == dense_invalid || se->version != e.version()) [[unlikely]]
                 {
                     dense_buf[j] = UINT32_MAX;
                     continue;
@@ -2008,9 +2005,9 @@ public:
     bool soft_remove_impl(entity e, operating_message& error) noexcept
 {
         operating_message result;
-        if (!e.is_valid() || e.parts_.index_ >= sparse_size_) [[unlikely]]
+        if (!e.is_valid() || e.index() >= sparse_size_) [[unlikely]]
         {
-            result.write(false, om_err_invalid_entity, "single_class_set::soft_remove(): invalid entity or version mismatch, index=", e.parts_.index_, msg::warn, msg::here());
+            result.write(false, om_err_invalid_entity, "single_class_set::soft_remove(): invalid entity or version mismatch, index=", e.index(), msg::warn, msg::here());
             if (!result)
             {
                 error = result;
@@ -2018,10 +2015,10 @@ public:
             }
             return true;
         }
-        const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
-        if (!se || se->dense == dense_invalid || se->version != e.parts_.version_) [[unlikely]]
+        const sparse_entry* se = sparse_entry_checked_(e.index());
+        if (!se || se->dense == dense_invalid || se->version != e.version()) [[unlikely]]
         {
-            result.write(false, om_err_invalid_entity, "single_class_set::soft_remove(): invalid entity or version mismatch, index=", e.parts_.index_, msg::warn, msg::here());
+            result.write(false, om_err_invalid_entity, "single_class_set::soft_remove(): invalid entity or version mismatch, index=", e.index(), msg::warn, msg::here());
             if (!result)
             {
                 error = result;
@@ -2034,7 +2031,7 @@ public:
         const uint32_t slot = se->dense;
         --live_count_;
         free_dense_.emplace_back(slot);
-        sparse_[e.parts_.index_] = {dense_invalid, 0};
+        sparse_[e.index()] = {dense_invalid, 0};
         if (slot < versions_.size())
         {
             versions_[slot] = 0;
@@ -2104,10 +2101,10 @@ public:
         //   原方案: 外层 idx>=sparse_size_ + sparse_dense_at 内部 idx>=sparse_size_
         //           + is_constructed_at + sparse_version_at 内部重复 2 次检查 = 5 次
         //   现方案: 1 次边界检查 + 1 次 is_constructed_at + 单次加载 8B sparse_entry
-        if (!e.is_valid() || e.parts_.index_ >= sparse_size_) [[unlikely]] return false;
-        const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
+        if (!e.is_valid() || e.index() >= sparse_size_) [[unlikely]] return false;
+        const sparse_entry* se = sparse_entry_checked_(e.index());
         if (!se) [[unlikely]] return false;
-        return se->dense != dense_invalid && se->version == e.parts_.version_;
+        return se->dense != dense_invalid && se->version == e.version();
     }
 
     template <typename T>
@@ -2736,9 +2733,9 @@ inline single_class_set::single_class_set(entity e, T&& object, size_t r_size) n
 inline bool single_class_set::hard_remove_impl(entity e, operating_message& error) noexcept
 {
     operating_message result;
-    if (!e.is_valid() || e.parts_.index_ >= sparse_size_) [[unlikely]]
+    if (!e.is_valid() || e.index() >= sparse_size_) [[unlikely]]
     {
-        result.write(false, om_err_invalid_entity, "single_class_set::hard_remove(): invalid entity or version mismatch, index=", e.parts_.index_, msg::warn, msg::here());
+        result.write(false, om_err_invalid_entity, "single_class_set::hard_remove(): invalid entity or version mismatch, index=", e.index(), msg::warn, msg::here());
         if (!result)
         {
             error = result;
@@ -2746,10 +2743,10 @@ inline bool single_class_set::hard_remove_impl(entity e, operating_message& erro
         }
         return true;
     }
-    const sparse_entry* se = sparse_entry_checked_(e.parts_.index_);
-    if (!se || se->dense == dense_invalid || se->version != e.parts_.version_) [[unlikely]]
+    const sparse_entry* se = sparse_entry_checked_(e.index());
+    if (!se || se->dense == dense_invalid || se->version != e.version()) [[unlikely]]
     {
-        result.write(false, om_err_invalid_entity, "single_class_set::hard_remove(): invalid entity or version mismatch, index=", e.parts_.index_, msg::warn, msg::here());
+        result.write(false, om_err_invalid_entity, "single_class_set::hard_remove(): invalid entity or version mismatch, index=", e.index(), msg::warn, msg::here());
         if (!result)
         {
             error = result;
@@ -2783,7 +2780,7 @@ inline bool single_class_set::hard_remove_impl(entity e, operating_message& erro
         (void)versions_.erase_unordered(index);
     }
 
-    if (moved_entity_id != e.parts_.index_) [[likely]]
+    if (moved_entity_id != e.index()) [[likely]]
     {
         // moved_entity_id 一定已构造 (它是 dense_.back() 对应的 entity)
         // 单次更新 dense 字段, 替代原 sparse_version_at_unchecked + sparse_set_unchecked
@@ -2827,7 +2824,7 @@ inline bool single_class_set::hard_remove_impl(entity e, operating_message& erro
     // 直接赋值 sparse_entry, 替代 sparse_set_at_unchecked
     // (sparse_emplace_at 内部有 bitmap 检查/析构/重建等冗余操作, 此处只需标记删除)
     // 必须同时重置 version=0, 否则后续 add slow path 误判为 "已存在" 导致 dense_invalid 越界
-    sparse_[e.parts_.index_] = {dense_invalid, 0};
+    sparse_[e.index()] = {dense_invalid, 0};
     ++version_;
     ++position_epoch_;
     if (!result)

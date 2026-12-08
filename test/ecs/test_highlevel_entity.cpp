@@ -16,11 +16,11 @@ int main()
     {
         ecs::entity e0;
         t_check("默认构造无效", !e0.is_valid());
-        t_check("默认 handle 为 0", e0.parts_.index_ == 0 && e0.parts_.version_ == 0);
+        t_check("默认 handle 为 0", e0.index() == 0 && e0.version() == 0);
 
         ecs::entity e1(3, 1);
         t_check("(idx,ver) 构造有效", e1.is_valid());
-        t_check("index/version 正确", e1.parts_.index_ == 3 && e1.parts_.version_ == 1);
+        t_check("index/version 正确", e1.index() == 3 && e1.version() == 1);
 
         ecs::entity e2(3, 1);
         t_check("相同实体相等", e1 == e2);

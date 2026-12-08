@@ -394,7 +394,7 @@ private:
         if (entity_manager_.is_entity_alive(entitys)
             && type_id::mask_block_of(tid) < entity_manager_.num_mask_blocks()) [[likely]]
         {
-            entity_manager_.set_mask_bit_no_bounds_check(entitys.parts_.index_,
+            entity_manager_.set_mask_bit_no_bounds_check(entitys.index(),
                 type_id::mask_block_of(tid), type_id::mask_offset_of(tid));
         }
     }
@@ -404,7 +404,7 @@ private:
         if (entity_manager_.is_entity_alive(entitys)
             && type_id::mask_block_of(tid) < entity_manager_.num_mask_blocks()) [[likely]]
         {
-            entity_manager_.clear_mask_bit_no_bounds_check(entitys.parts_.index_,
+            entity_manager_.clear_mask_bit_no_bounds_check(entitys.index(),
                 type_id::mask_block_of(tid), type_id::mask_offset_of(tid));
         }
     }
@@ -415,22 +415,22 @@ private:
     void commit_add(entity entitys, int tid, uint32_t dense_index, const single_class_set& set) noexcept
     {
         set_entity_mask_for_type(entitys, tid);
-        push_change_record(0, entitys.parts_.index_, static_cast<uint32_t>(tid), dense_index);
-        if (!set.on_add_) [[unlikely]] push_comp_signal(0, entitys.parts_.index_, static_cast<uint32_t>(tid));
+        push_change_record(0, entitys.index(), static_cast<uint32_t>(tid), dense_index);
+        if (!set.on_add_) [[unlikely]] push_comp_signal(0, entitys.index(), static_cast<uint32_t>(tid));
     }
 
     // 覆盖既有组件: 操作类型记 modify, 索引为实体实际 dense 位置 (掩码已置位, 不发信号)
     void commit_modify(entity entitys, int tid, uint32_t dense_index) noexcept
     {
-        push_change_record(2, entitys.parts_.index_, static_cast<uint32_t>(tid), dense_index);
+        push_change_record(2, entitys.index(), static_cast<uint32_t>(tid), dense_index);
     }
 
     // 掩码清位 + 变更日志 + 延迟信号
     void commit_remove(entity entitys, int tid, const single_class_set& set) noexcept
     {
         clear_entity_mask_for_type(entitys, tid);
-        push_change_record(1, entitys.parts_.index_, static_cast<uint32_t>(tid), 0);
-        if (!set.on_remove_) [[unlikely]] push_comp_signal(1, entitys.parts_.index_, static_cast<uint32_t>(tid));
+        push_change_record(1, entitys.index(), static_cast<uint32_t>(tid), 0);
+        if (!set.on_remove_) [[unlikely]] push_comp_signal(1, entitys.index(), static_cast<uint32_t>(tid));
     }
 
     // 软删除仅清掩码 (组件不析构, 不触发 on_remove)
@@ -449,7 +449,7 @@ private:
         if (!entity_manager_.is_entity_alive(entitys)) [[unlikely]]
         {
             operating_message fail;
-            fail.write(false, om_err_invalid_entity, "manager::add(): entity is not alive, index=", entitys.parts_.index_, msg::warn, msg::here());
+            fail.write(false, om_err_invalid_entity, "manager::add(): entity is not alive, index=", entitys.index(), msg::warn, msg::here());
             error = fail;
             return false;
         }
@@ -494,7 +494,7 @@ private:
     operating_message clone_payload_(entity source, entity dst) noexcept
     {
         bool copied = true;
-        entity_manager_.for_each_set_bit(source.parts_.index_,
+        entity_manager_.for_each_set_bit(source.index(),
             [&](uint32_t block_idx, uint32_t bit_offset) {
                 if (!copied) return;
                 const int type = type_id::mask_type_of(block_idx, bit_offset);
@@ -513,8 +513,8 @@ private:
         {
             return make_error_(om_err_unsupported_operation.code, msg_level::error);
         }
-        const entity_state& src_state = entity_manager_.get_entity_state(source.parts_.index_);
-        entity_state& dst_state = entity_manager_.get_entity_state(dst.parts_.index_);
+        const entity_state& src_state = entity_manager_.get_entity_state(source.index());
+        entity_state& dst_state = entity_manager_.get_entity_state(dst.index());
         dst_state.tag = src_state.tag;
         dst_state.layer = src_state.layer;
         dst_state.group_id = src_state.group_id;
@@ -527,14 +527,14 @@ private:
 
     void remove_all_components_(entity entitys) noexcept
     {
-        entity_manager_.for_each_set_bit(entitys.parts_.index_,
+        entity_manager_.for_each_set_bit(entitys.index(),
             [&](uint32_t block_idx, uint32_t bit_offset) {
                 const int type_id = type_id::mask_type_of(block_idx, bit_offset);
                 if (type_id >= static_cast<int>(components_c_.size())) [[unlikely]] return;
                 single_class_set& set = components_c_[type_id];
                 if (!set.on_remove_)
                 {
-                    push_comp_signal(1, entitys.parts_.index_, static_cast<uint32_t>(type_id));
+                    push_comp_signal(1, entitys.index(), static_cast<uint32_t>(type_id));
                 }
                 operating_message error;
                 (void)set.hard_remove_impl(entitys, error);
@@ -630,7 +630,7 @@ public:
         if (!entity_manager_.is_entity_alive(entitys)) [[unlikely]]
         {
             operating_message fail;
-            fail.write(false, om_err_invalid_entity, "manager::add(): entity is not alive, index=", entitys.parts_.index_, msg::warn, msg::here());
+            fail.write(false, om_err_invalid_entity, "manager::add(): entity is not alive, index=", entitys.index(), msg::warn, msg::here());
             error = fail;
             return false;
         }
@@ -687,7 +687,7 @@ public:
             single_class_set& set = components_c_[type_id];
             for (const entity e : entities)
             {
-                commit_add(e, type_id, set.sparse_dense_at(e.parts_.index_), set);
+                commit_add(e, type_id, set.sparse_dense_at(e.index()), set);
             }
             return true;
         }
@@ -782,7 +782,7 @@ public:
     void prefetch_ptr(entity entitys) const noexcept
     {
         const single_class_set* set = get_single_class_set<T>();
-        if (set) set->prefetch_sparse_entry(entitys.parts_.index_);
+        if (set) set->prefetch_sparse_entry(entitys.index());
     }
 
     template <typename T>
@@ -862,13 +862,13 @@ public:
     template <typename T>
     void prefetch_ptr_cached(single_class_set* set, entity e) const noexcept
     {
-        if (set) set->prefetch_sparse_entry(e.parts_.index_);
+        if (set) set->prefetch_sparse_entry(e.index());
     }
 
     template <typename T>
     void prefetch_ptr_cached(const single_class_set* set, entity e) const noexcept
     {
-        if (set) set->prefetch_sparse_entry(e.parts_.index_);
+        if (set) set->prefetch_sparse_entry(e.index());
     }
 
     template <typename T>
@@ -1125,7 +1125,7 @@ public:
         }
         const int tid = type_id::get_type_id<DecayedT>();
         const uint64_t block = entity_manager_.get_block(
-            entitys.parts_.index_, static_cast<uint32_t>(type_id::mask_block_of(tid)));
+            entitys.index(), static_cast<uint32_t>(type_id::mask_block_of(tid)));
         return (block & (1ULL << type_id::mask_offset_of(tid))) != 0;
     }
 
@@ -1157,12 +1157,12 @@ public:
 
     [[nodiscard]] uint64_t get_component_mask(entity entitys) const noexcept
     {
-        return entity_manager_.get_mask(entitys.parts_.index_);
+        return entity_manager_.get_mask(entitys.index());
     }
 
     [[nodiscard]] uint64_t get_component_mask_block(entity entitys, uint32_t block_idx) const noexcept
     {
-        return entity_manager_.get_block(entitys.parts_.index_, block_idx);
+        return entity_manager_.get_block(entitys.index(), block_idx);
     }
 
     [[nodiscard]] uint64_t get_component_mask_block_by_index(uint32_t entity_index,
@@ -1230,7 +1230,7 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        out = entity_manager_.get_entity_state(entitys.parts_.index_);
+        out = entity_manager_.get_entity_state(entitys.index());
         return {};
     }
 
@@ -1242,7 +1242,7 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        entity_manager_.set_entity_flag(entitys.parts_.index_, f);
+        entity_manager_.set_entity_flag(entitys.index(), f);
         return {};
     }
 
@@ -1254,14 +1254,14 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        entity_manager_.clear_entity_flag(entitys.parts_.index_, f);
+        entity_manager_.clear_entity_flag(entitys.index(), f);
         return {};
     }
 
     [[nodiscard]] bool has_entity_flag(entity entitys, entity_flag f) const noexcept
     {
         return entity_manager_.is_entity_alive(entitys) &&
-               entity_manager_.has_entity_flag(entitys.parts_.index_, f);
+               entity_manager_.has_entity_flag(entitys.index(), f);
     }
 
     void set_entity_flag_by_index(uint32_t entity_index, entity_flag f) noexcept
@@ -1287,7 +1287,7 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        entity_manager_.get_entity_state(entitys.parts_.index_).tag = tag;
+        entity_manager_.get_entity_state(entitys.index()).tag = tag;
         return {};
     }
 
@@ -1299,7 +1299,7 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        entity_manager_.get_entity_state(entitys.parts_.index_).layer = layer;
+        entity_manager_.get_entity_state(entitys.index()).layer = layer;
         return {};
     }
 
@@ -1311,7 +1311,7 @@ public:
             error.write_failure(om_err_invalid_entity.code, msg_level::warn, msg::here());
             return error;
         }
-        entity_manager_.get_entity_state(entitys.parts_.index_).group_id = group;
+        entity_manager_.get_entity_state(entitys.index()).group_id = group;
         return {};
     }
 
@@ -1357,7 +1357,7 @@ public:
         {
             return make_error_(om_err_invalid_entity.code);
         }
-        entity_manager_.get_entity_state(entitys.parts_.index_) = state;
+        entity_manager_.get_entity_state(entitys.index()) = state;
         return {};
     }
 
@@ -1571,7 +1571,7 @@ public:
             }
             for (const entity e : entities)
             {
-                commit_add(e, type, set.sparse_dense_at(e.parts_.index_), set);
+                commit_add(e, type, set.sparse_dense_at(e.index()), set);
             }
             return {};
         }
@@ -2459,7 +2459,7 @@ public:
         }
         if (!entity_manager_.is_entity_alive(entitys)) [[unlikely]]
         {
-            result.write(false, om_err_invalid_entity, "manager::add_def(): entity is not alive, index=", entitys.parts_.index_, msg::warn, msg::here());
+            result.write(false, om_err_invalid_entity, "manager::add_def(): entity is not alive, index=", entitys.index(), msg::warn, msg::here());
             if (!result)
             {
                 error = result;
@@ -2469,12 +2469,12 @@ public:
         }
         register_def_component_meta(def_id);
         single_class_set& set = components_c_[def_id];
-        const bool had_component = set.sparse_version_at(entitys.parts_.index_) == entitys.parts_.version_;
+        const bool had_component = set.sparse_version_at(entitys.index()) == entitys.version();
         if (!set.add_def_impl(entitys, def_id, *d, data, error))
         {
             return false;
         }
-        const uint32_t dense_idx = set.sparse_dense_at(entitys.parts_.index_);
+        const uint32_t dense_idx = set.sparse_dense_at(entitys.index());
         if (dense_idx != single_class_set::dense_invalid)
         {
             if (had_component)
@@ -2840,7 +2840,7 @@ public:
                 return;
             }
             bool ok = true;
-            other.entity_manager_.for_each_set_bit(src.parts_.index_,
+            other.entity_manager_.for_each_set_bit(src.index(),
                 [&](uint32_t block_idx, uint32_t bit_offset) {
                     if (!ok) return;
                     const int type = type_id::mask_type_of(block_idx, bit_offset);
@@ -2865,8 +2865,8 @@ public:
                 }
                 return;
             }
-            const entity_state& src_state = other.entity_manager_.get_entity_state(src.parts_.index_);
-            entity_state& dst_state = entity_manager_.get_entity_state(dst.parts_.index_);
+            const entity_state& src_state = other.entity_manager_.get_entity_state(src.index());
+            entity_state& dst_state = entity_manager_.get_entity_state(dst.index());
             dst_state.tag = src_state.tag;
             dst_state.layer = src_state.layer;
             dst_state.group_id = src_state.group_id;
@@ -2923,7 +2923,7 @@ public:
 
     [[nodiscard]] T* get_ptr(entity e) noexcept
     {
-        if (!set_ || e.parts_.index_ >= set_->sparse_size_) [[unlikely]]
+        if (!set_ || e.index() >= set_->sparse_size_) [[unlikely]]
             return nullptr;
         refresh_if_stale_();
         // 查找算法委托 single_class_set 统一核心 (epoch 传刷新后的缓存值)
@@ -2933,7 +2933,7 @@ public:
 
     [[nodiscard]] const T* get_ptr(entity e) const noexcept
     {
-        if (!set_ || e.parts_.index_ >= set_->sparse_size_) [[unlikely]]
+        if (!set_ || e.index() >= set_->sparse_size_) [[unlikely]]
             return nullptr;
         refresh_if_stale_();
         const uint32_t d = set_->hot_lookup_(e, position_epoch_);
@@ -2942,20 +2942,20 @@ public:
 
     void prefetch_sparse(entity e) const noexcept
     {
-        if (!set_ || e.parts_.index_ >= set_->sparse_size_) [[unlikely]]
+        if (!set_ || e.index() >= set_->sparse_size_) [[unlikely]]
             return;
-        if (e.parts_.index_ < set_->sparse_cap_)
-            LCF_PREFETCH_R(&set_->sparse_[e.parts_.index_]);
+        if (e.index() < set_->sparse_cap_)
+            LCF_PREFETCH_R(&set_->sparse_[e.index()]);
     }
 
     void prefetch_data(entity e) const noexcept
     {
-        if (!set_ || e.parts_.index_ >= set_->sparse_size_) [[unlikely]]
+        if (!set_ || e.index() >= set_->sparse_size_) [[unlikely]]
             return;
         refresh_if_stale_();
         // 单次 sparse_entry 加载即可判定有效 dense 位置
-        const sparse_entry* se = set_->sparse_entry_checked_(e.parts_.index_);
-        if (se && se->version == e.parts_.version_ && se->dense != single_class_set::dense_invalid)
+        const sparse_entry* se = set_->sparse_entry_checked_(e.index());
+        if (se && se->version == e.version() && se->dense != single_class_set::dense_invalid)
         {
             LCF_PREFETCH_R(&pool_data_[se->dense]);
         }

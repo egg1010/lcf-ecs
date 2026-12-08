@@ -479,7 +479,7 @@ void remap_component_refs(T& comp, const detail::entity_remap& remap) noexcept
             continue;
         }
         ecs::entity mapped{};
-        if (remap.find(ref->parts_.index_, mapped))
+        if (remap.find(ref->index(), mapped))
         {
             *ref = mapped;
         }

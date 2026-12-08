@@ -1785,7 +1785,7 @@ void class_pool<T>::append_indices_from(const EntityLike* entities, size_t count
 		increase_capacity(index_ + count);
 	}
 	for (size_t i = 0; i < count; ++i) {
-		data_ptr_[index_ + i] = static_cast<T>(entities[i].parts_.index_);
+		data_ptr_[index_ + i] = static_cast<T>(entities[i].index());
 	}
 	size_t end = index_ + count;
 	bulk_set_bits(index_, end);

@@ -73,7 +73,7 @@
         [[nodiscard]] bool contains(entity e) const noexcept
         {
             if (!set_ || !set_->template get_ptr<T>(e)) return false;
-            return !is_excluded(e.parts_.index_);
+            return !is_excluded(e.index());
         }
 
         [[nodiscard]] T* get_component_for_entity(entity e) noexcept
@@ -570,10 +570,10 @@
             if (!set) return false;
             auto* pool = set->template get_typed_pool_ptr<T>();
             if (!pool) return false;
-            if (e.parts_.index_ >= set->get_sparse_size()) return false;
-            const uint32_t dense_idx = set->sparse_dense_at(e.parts_.index_);
+            if (e.index() >= set->get_sparse_size()) return false;
+            const uint32_t dense_idx = set->sparse_dense_at(e.index());
             if (dense_idx == single_class_set::dense_invalid) return false;
-            if (set->sparse_version_at(e.parts_.index_) != e.parts_.version_) return false;
+            if (set->sparse_version_at(e.index()) != e.version()) return false;
             for (size_t i = 0; i < filtered_.size(); ++i)
             {
                 if (filtered_[i] == dense_idx) return pred_((*pool)[dense_idx]);
@@ -704,10 +704,10 @@
             if (!set_a || !set_b) return false;
             auto* pool_a = set_a->template get_typed_pool_ptr<T>();
             if (!pool_a) return false;
-            if (e.parts_.index_ >= set_a->get_sparse_size()) return false;
-            const uint32_t dense_idx = set_a->sparse_dense_at(e.parts_.index_);
+            if (e.index() >= set_a->get_sparse_size()) return false;
+            const uint32_t dense_idx = set_a->sparse_dense_at(e.index());
             if (dense_idx == single_class_set::dense_invalid) return false;
-            if (set_a->sparse_version_at(e.parts_.index_) != e.parts_.version_) return false;
+            if (set_a->sparse_version_at(e.index()) != e.version()) return false;
             if (!pred_((*pool_a)[dense_idx])) return false;
             if (!set_b->template get_ptr_fast<B>(e)) return false;
             for (size_t i = 0; i < filtered_.size(); ++i)
@@ -856,10 +856,10 @@
             if (!set_a) return false;
             auto* pool_a = set_a->template get_typed_pool_ptr<T>();
             if (!pool_a) return false;
-            if (e.parts_.index_ >= set_a->get_sparse_size()) return false;
-            const uint32_t dense_idx = set_a->sparse_dense_at(e.parts_.index_);
+            if (e.index() >= set_a->get_sparse_size()) return false;
+            const uint32_t dense_idx = set_a->sparse_dense_at(e.index());
             if (dense_idx == single_class_set::dense_invalid) return false;
-            if (set_a->sparse_version_at(e.parts_.index_) != e.parts_.version_) return false;
+            if (set_a->sparse_version_at(e.index()) != e.version()) return false;
             if (pred_((*pool_a)[dense_idx]))
             {
                 for (size_t i = 0; i < filtered_.size(); ++i)

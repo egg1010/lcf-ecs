@@ -71,7 +71,7 @@ private:
         }
         else
         {
-            push_signal(0, e.parts_.index_);
+            push_signal(0, e.index());
         }
     }
 
@@ -85,7 +85,7 @@ private:
         }
         else
         {
-            push_signal(1, e.parts_.index_);
+            push_signal(1, e.index());
         }
     }
 
@@ -153,7 +153,7 @@ public:
 
     [[nodiscard]] bool is_version_valid(entity entitys) const noexcept
     {
-        return entitys.parts_.index_ < version_v_.size() && entitys.parts_.version_ == version_v_[entitys.parts_.index_];
+        return entitys.index() < version_v_.size() && entitys.version() == version_v_[entitys.index()];
     }
 
     [[nodiscard]] bool is_alive(uint32_t idx) const noexcept
@@ -163,7 +163,7 @@ public:
 
     [[nodiscard]] bool is_entity_alive(entity entitys) const noexcept
     {
-        return entitys.parts_.index_ < alive_.size() && alive_[entitys.parts_.index_] != 0
+        return entitys.index() < alive_.size() && alive_[entitys.index()] != 0
             && is_version_valid(entitys);
     }
 
@@ -184,15 +184,15 @@ public:
     void destroy_entity(entity &entitys) noexcept
     {
         if(!is_entity_alive(entitys)) [[unlikely]] return;
-        alive_[entitys.parts_.index_] = 0;
+        alive_[entitys.index()] = 0;
         --alive_count_;
-        version_v_[entitys.parts_.index_]++;
+        version_v_[entitys.index()]++;
         notify_destroyed(entitys);
-        id_manager_.free_id(entitys.parts_.index_);
-        masks_.clear_entity(entitys.parts_.index_);
-        if (entitys.parts_.index_ < entity_states_.size())
+        id_manager_.free_id(entitys.index());
+        masks_.clear_entity(entitys.index());
+        if (entitys.index() < entity_states_.size())
         {
-            entity_states_[entitys.parts_.index_] = entity_state{};
+            entity_states_[entitys.index()] = entity_state{};
         }
     }
 
@@ -284,8 +284,8 @@ public:
         entity e = from_preallocated
             ? preallocated_entities_[current_preallocated_index_++]
             : allocate_entity();
-        ensure_version_capacity(e.parts_.index_);
-        alive_[e.parts_.index_] = 1;
+        ensure_version_capacity(e.index());
+        alive_[e.index()] = 1;
         if (from_preallocated)
         {
             ++alive_count_;
