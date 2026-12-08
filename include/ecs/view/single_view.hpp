@@ -220,7 +220,7 @@
             auto* pool = set_->template get_typed_pool_ptr<T>();
             if (!pool) [[unlikely]] return;
 
-            // 迭代守卫: 期间结构变更延迟到遍历结束, n/data/indices 稳定, 8x 快速路径零额外开销
+            // 迭代守卫: 期间结构变更延迟到遍历结束, n/data/indices 稳定, 快速路径零额外开销
             iteration_guard guard(set_);
 
             // 有墓碑时改走过滤遍历
@@ -241,42 +241,8 @@
                     const uint32_t* idx_data = indices.data();
                     const uint32_t* ver_data = versions.data();
                     T* data = pool->data();
-                    // 8x 循环展开: 最大化 ILP, 4 个 entity+component load 并行发射
-                    //   瓶颈为 load throughput (2 loads/cyc), 8x 展开摊薄 loop overhead
-                    const size_t n8 = n & ~size_t{7};
-                    size_t i = 0;
-                    for (; i < n8; i += 8)
-                    {
-                        entity e0(idx_data[i],     ver_data[i]);
-                        entity e1(idx_data[i + 1], ver_data[i + 1]);
-                        entity e2(idx_data[i + 2], ver_data[i + 2]);
-                        entity e3(idx_data[i + 3], ver_data[i + 3]);
-                        entity e4(idx_data[i + 4], ver_data[i + 4]);
-                        entity e5(idx_data[i + 5], ver_data[i + 5]);
-                        entity e6(idx_data[i + 6], ver_data[i + 6]);
-                        entity e7(idx_data[i + 7], ver_data[i + 7]);
-                        func(e0, data[i]);
-                        func(e1, data[i + 1]);
-                        func(e2, data[i + 2]);
-                        func(e3, data[i + 3]);
-                        func(e4, data[i + 4]);
-                        func(e5, data[i + 5]);
-                        func(e6, data[i + 6]);
-                        func(e7, data[i + 7]);
-                    }
-                    const size_t n4 = n & ~size_t{3};
-                    for (; i < n4; i += 4)
-                    {
-                        entity e0(idx_data[i],     ver_data[i]);
-                        entity e1(idx_data[i + 1], ver_data[i + 1]);
-                        entity e2(idx_data[i + 2], ver_data[i + 2]);
-                        entity e3(idx_data[i + 3], ver_data[i + 3]);
-                        func(e0, data[i]);
-                        func(e1, data[i + 1]);
-                        func(e2, data[i + 2]);
-                        func(e3, data[i + 3]);
-                    }
-                    for (; i < n; ++i)
+                    // 朴素循环: 手动展开会抑制编译器对归约型 func 的 SLP 向量化, 交由编译器展开
+                    for (size_t i = 0; i < n; ++i)
                     {
                         entity e(idx_data[i], ver_data[i]);
                         func(e, data[i]);
@@ -319,7 +285,7 @@
         }
     }
 
-        // 逐槽判活的过滤遍历
+        // 逐槽判活的过滤遍历: 单次加载 sparse 条目合并判活与取 version
         template <typename Func>
         void for_each_filtered_(Func&& func, dense<T>* pool) noexcept
         {
@@ -329,11 +295,9 @@
             {
                 for (size_t i = 0; i < n; ++i)
                 {
-                    if (!set_->is_dense_slot_live(i)) [[unlikely]] continue;
-                    uint32_t eid = indices[i];
-                    uint32_t ver = set_->sparse_version_at(eid);
-                    entity e(eid, ver);
-                    func(e, (*pool)[i]);
+                    const auto& se = set_->dense_slot_entry(i);
+                    if (se.dense != i) [[unlikely]] continue;
+                    func(entity(indices[i], se.version), (*pool)[i]);
                 }
             }
             else
@@ -825,29 +789,8 @@
                     {
                         const uint32_t* idx_data = indices.data();
                         const uint32_t* ver_data = versions.data();
-                        // 8x 循环展开
-                        const size_t n8 = n & ~size_t{7};
-                        size_t i = 0;
-                        for (; i < n8; i += 8)
-                        {
-                            entity e0(idx_data[i],     ver_data[i]);
-                            entity e1(idx_data[i + 1], ver_data[i + 1]);
-                            entity e2(idx_data[i + 2], ver_data[i + 2]);
-                            entity e3(idx_data[i + 3], ver_data[i + 3]);
-                            entity e4(idx_data[i + 4], ver_data[i + 4]);
-                            entity e5(idx_data[i + 5], ver_data[i + 5]);
-                            entity e6(idx_data[i + 6], ver_data[i + 6]);
-                            entity e7(idx_data[i + 7], ver_data[i + 7]);
-                            func(e0, data[i]);
-                            func(e1, data[i + 1]);
-                            func(e2, data[i + 2]);
-                            func(e3, data[i + 3]);
-                            func(e4, data[i + 4]);
-                            func(e5, data[i + 5]);
-                            func(e6, data[i + 6]);
-                            func(e7, data[i + 7]);
-                        }
-                        for (; i < n; ++i)
+                        // 朴素循环: 手动展开会抑制编译器对归约型 func 的 SLP 向量化
+                        for (size_t i = 0; i < n; ++i)
                         {
                             entity e(idx_data[i], ver_data[i]);
                             func(e, data[i]);

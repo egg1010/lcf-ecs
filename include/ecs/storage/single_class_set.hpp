@@ -2363,6 +2363,12 @@ public:
         return sparse_[dense_[i]].dense == i;
     }
 
+    // 过滤遍历用: 单次加载 dense 槽对应的 sparse 条目 (dense+version 同 8B)
+    [[nodiscard]] const sparse_entry& dense_slot_entry(size_t i) const noexcept
+    {
+        return sparse_[dense_[i]];
+    }
+
     [[nodiscard]] bool contains_entity(entity e) const noexcept
     {
         // 优化: 2 次检查 + 单次 sparse_entry 加载 (原 5 次冗余检查)

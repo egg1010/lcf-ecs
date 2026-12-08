@@ -245,7 +245,7 @@
             const size_t n = indices.size();
             if (n == 0) return;
 
-            // 迭代期延迟所有结构变更 → n/data/mappings 稳定, 8x 快路径零开销
+            // 迭代期延迟所有结构变更 → n/data/mappings 稳定, 快速路径零开销
             iteration_guard guard(sets_);
 
             // 提取原始 data 指针, 避免循环内 class_pool 对象二次解引用 (pool->data_ptr_)
@@ -258,9 +258,7 @@
                 {
                     constexpr size_t pd = 32;
                     constexpr bool small_data = (total_component_size_ <= 128);
-                    // tiny_data: 8x 展开分支 (无软件预取, 依赖 HW 预取器)
-                    //   ≤ 96B (1-8 comps): 8x 展开最大化 ILP, 寄存器压力可控
-                    //   > 96B (9-10 comps): 8x 展开 80+ loads 触发寄存器 spill, 走 else 分支
+                    // ≤ 96B (1-8 comps) 寄存器压力可控; > 96B (9-10 comps) 展开触发寄存器 spill
                     constexpr bool tiny_data = (total_component_size_ <= 96);
                 if constexpr (std::is_invocable_v<Func, entity, First&, Rest&...>)
                 {
@@ -271,110 +269,11 @@
                     {
                         if constexpr (small_data)
                         {
-                            if constexpr (tiny_data)
-                        {
-                                constexpr bool needs_pf = (total_component_size_ > 32);
-                                constexpr size_t pd_pf = 48;
-                            const size_t n8 = n & ~size_t{7};
-                            size_t i = 0;
-                            for (; i < n8; i += 8)
+                            // 朴素循环: 手动展开会抑制编译器对归约型 func 的 SLP 向量化, 交由编译器展开
+                            for (size_t i = 0; i < n; ++i)
                             {
-                                if constexpr (needs_pf)
-                                {
-                                    if (i + pd_pf + 7 < n) [[likely]]
-                                        (LCF_PREFETCH_R(&std::get<Is>(data_ptrs)[i + pd_pf]), ...);
-                                }
-                                entity e0(indices[i], ver_data[i]);
-                                entity e1(indices[i + 1], ver_data[i + 1]);
-                                entity e2(indices[i + 2], ver_data[i + 2]);
-                                entity e3(indices[i + 3], ver_data[i + 3]);
-                                entity e4(indices[i + 4], ver_data[i + 4]);
-                                entity e5(indices[i + 5], ver_data[i + 5]);
-                                entity e6(indices[i + 6], ver_data[i + 6]);
-                                entity e7(indices[i + 7], ver_data[i + 7]);
-                                func(e0, std::get<Is>(data_ptrs)[i]...);
-                                func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                func(e2, std::get<Is>(data_ptrs)[i + 2]...);
-                                func(e3, std::get<Is>(data_ptrs)[i + 3]...);
-                                func(e4, std::get<Is>(data_ptrs)[i + 4]...);
-                                func(e5, std::get<Is>(data_ptrs)[i + 5]...);
-                                func(e6, std::get<Is>(data_ptrs)[i + 6]...);
-                                func(e7, std::get<Is>(data_ptrs)[i + 7]...);
-                            }
-                                const size_t n4 = n & ~size_t{3};
-                                for (; i < n4; i += 4)
-                                {
-                                    entity e0(indices[i], ver_data[i]);
-                                    entity e1(indices[i + 1], ver_data[i + 1]);
-                                    entity e2(indices[i + 2], ver_data[i + 2]);
-                                    entity e3(indices[i + 3], ver_data[i + 3]);
-                                    func(e0, std::get<Is>(data_ptrs)[i]...);
-                                    func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                    func(e2, std::get<Is>(data_ptrs)[i + 2]...);
-                                    func(e3, std::get<Is>(data_ptrs)[i + 3]...);
-                                }
-                                const size_t n2 = n & ~size_t{1};
-                                for (; i < n2; i += 2)
-                                {
-                                    entity e0(indices[i], ver_data[i]);
-                                    entity e1(indices[i + 1], ver_data[i + 1]);
-                                    func(e0, std::get<Is>(data_ptrs)[i]...);
-                                    func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                }
-                                for (; i < n; ++i)
-                                {
-                                    entity e(indices[i], ver_data[i]);
-                                    func(e, std::get<Is>(data_ptrs)[i]...);
-                                }
-                            }
-                            else
-                            {
-                                const size_t n8 = n & ~size_t{7};
-                                size_t i = 0;
-                                for (; i < n8; i += 8)
-                                {
-                                    entity e0(indices[i], ver_data[i]);
-                                    entity e1(indices[i + 1], ver_data[i + 1]);
-                                    entity e2(indices[i + 2], ver_data[i + 2]);
-                                    entity e3(indices[i + 3], ver_data[i + 3]);
-                                    entity e4(indices[i + 4], ver_data[i + 4]);
-                                    entity e5(indices[i + 5], ver_data[i + 5]);
-                                    entity e6(indices[i + 6], ver_data[i + 6]);
-                                    entity e7(indices[i + 7], ver_data[i + 7]);
-                                    func(e0, std::get<Is>(data_ptrs)[i]...);
-                                    func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                    func(e2, std::get<Is>(data_ptrs)[i + 2]...);
-                                    func(e3, std::get<Is>(data_ptrs)[i + 3]...);
-                                    func(e4, std::get<Is>(data_ptrs)[i + 4]...);
-                                    func(e5, std::get<Is>(data_ptrs)[i + 5]...);
-                                    func(e6, std::get<Is>(data_ptrs)[i + 6]...);
-                                    func(e7, std::get<Is>(data_ptrs)[i + 7]...);
-                                }
-                                const size_t n4 = n & ~size_t{3};
-                                for (; i < n4; i += 4)
-                                {
-                                    entity e0(indices[i], ver_data[i]);
-                                    entity e1(indices[i + 1], ver_data[i + 1]);
-                                    entity e2(indices[i + 2], ver_data[i + 2]);
-                                    entity e3(indices[i + 3], ver_data[i + 3]);
-                                    func(e0, std::get<Is>(data_ptrs)[i]...);
-                                    func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                    func(e2, std::get<Is>(data_ptrs)[i + 2]...);
-                                    func(e3, std::get<Is>(data_ptrs)[i + 3]...);
-                                }
-                                const size_t n2 = n & ~size_t{1};
-                                for (; i < n2; i += 2)
-                                {
-                                    entity e0(indices[i], ver_data[i]);
-                                    entity e1(indices[i + 1], ver_data[i + 1]);
-                                    func(e0, std::get<Is>(data_ptrs)[i]...);
-                                    func(e1, std::get<Is>(data_ptrs)[i + 1]...);
-                                }
-                                for (; i < n; ++i)
-                                {
-                                    entity e(indices[i], ver_data[i]);
-                                    func(e, std::get<Is>(data_ptrs)[i]...);
-                                }
+                                entity e(indices[i], ver_data[i]);
+                                func(e, std::get<Is>(data_ptrs)[i]...);
                             }
                         }
                         else
