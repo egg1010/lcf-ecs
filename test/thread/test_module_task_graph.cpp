@@ -70,6 +70,11 @@ std::atomic<int> g_sleep_done{0};
 std::atomic<int> g_fault_seen{0};
 std::atomic<int> g_join_fault_handled{0};
 std::atomic<int> g_io_done{0};
+std::atomic<int> g_io_body_runs{0};
+std::atomic<int> g_io_read_bytes{-1};
+std::atomic<int> g_io_read_status{-1};
+std::atomic<int> g_io_write_bytes{-1};
+std::atomic<int> g_io_write_status{-1};
 std::atomic<int> g_blocking_done{0};
 std::atomic<int> g_det_done{0};
 std::atomic<int> g_group_done{0};
@@ -316,12 +321,17 @@ thread::data_source g_io_source{};
 
 thread::task<void> io_body(thread::task_context&)
 {
+    g_io_body_runs.fetch_add(1);
     std::byte buffer[4]{};
     const thread::io_result read =
         co_await thread::read_some(*g_io_domain, g_io_source, std::span<std::byte>(buffer, 4));
+    g_io_read_bytes.store(static_cast<int>(read.bytes_));
+    g_io_read_status.store(static_cast<int>(read.status_));
     std::byte out[2]{std::byte{9}, std::byte{7}};
     const thread::io_result written = co_await thread::write_all(
         *g_io_domain, g_io_source, std::span<const std::byte>(out, 2));
+    g_io_write_bytes.store(static_cast<int>(written.bytes_));
+    g_io_write_status.store(static_cast<int>(written.status_));
     if (read.ok() && read.bytes_ == 4 && written.ok() && written.bytes_ == 2)
     {
         g_io_done.fetch_add(1);
@@ -1339,50 +1349,80 @@ int main()
     // ------------------------------------------------------------------
     t_section(25, "异步 IO 读写 (F33)");
     {
-        thread::task_graph graph;
-        thread::task_graph_config config{};
-        config.worker_count = 0;
-        config.task_capacity = 16;
-        t_check("创建任务图", graph.create(config));
-
-        thread::mpmc_ring<thread::io_event> queue;
-        t_check("创建完成队列", queue.create(64));
-        memory_backend_state state{&queue};
-        thread::io_backend backend{&state, &io_submit, &io_cancel, &io_poll};
-
         static thread::io_domain domain;
-        t_check("创建 IO 域", domain.create(graph, backend, 8));
-        t_check("启动 IO 域", domain.start());
-        g_io_domain = &domain;
-        g_io_source.self_ = g_io_buffer;
-        g_io_source.read_ = &io_read;
-        g_io_source.write_ = &io_write;
+        int io_rounds_failed = 0;
+        for (int round = 0; round < 6; ++round)
+        {
+            thread::task_graph graph;
+            thread::task_graph_config config{};
+            config.worker_count = 0;
+            config.task_capacity = 16;
+            thread::mpmc_ring<thread::io_event> queue;
+            memory_backend_state state{&queue};
+            thread::io_backend backend{&state, &io_submit, &io_cancel, &io_poll};
 
-        thread::task_body body{};
-        body.kind_ = thread::task_body_coroutine_ctx;
-        body.invoke_.coro_ctx_ = &io_body;
-        const thread::task_id id = graph.declare("c.io", body);
-        g_io_done.store(0);
-        t_check("激活 IO 任务", graph.activate(id));
-        for (int i = 0; i < 2000 && graph.state_of(id) != thread::task_state::completed; ++i)
-        {
-            (void)graph.pump_role(thread::role::general, 8);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            g_io_done.store(0);
+            g_io_body_runs.store(0);
+            g_io_read_bytes.store(-1);
+            g_io_read_status.store(-1);
+            g_io_write_bytes.store(-1);
+            g_io_write_status.store(-1);
+
+            const bool graph_ok = graph.create(config);
+            const bool queue_ok = queue.create(64);
+            const bool domain_ok = domain.create(graph, backend, 8);
+            const bool started = domain.start();
+            g_io_domain = &domain;
+            g_io_source.self_ = g_io_buffer;
+            g_io_source.read_ = &io_read;
+            g_io_source.write_ = &io_write;
+
+            thread::task_body body{};
+            body.kind_ = thread::task_body_coroutine_ctx;
+            body.invoke_.coro_ctx_ = &io_body;
+            const thread::task_id id = graph.declare("c.io", body);
+            const bool activated = graph.activate(id);
+            for (int i = 0; i < 2000 && graph.state_of(id) != thread::task_state::completed; ++i)
+            {
+                (void)graph.pump_role(thread::role::general, 8);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            const int done = g_io_done.load();
+            const unsigned long long submitted = domain.metrics_.submitted_.load();
+            const unsigned long long bytes_read = domain.metrics_.bytes_read_.load();
+            const unsigned long long bytes_written = domain.metrics_.bytes_written_.load();
+            if (round == 0)
+            {
+                t_check("创建任务图", graph_ok);
+                t_check("创建完成队列", queue_ok);
+                t_check("创建 IO 域", domain_ok);
+                t_check("启动 IO 域", started);
+                t_check("激活 IO 任务", activated);
+                t_check("读写完成", done == 1);
+                t_check("IO 提交计数", submitted == 2);
+                t_check("IO 字节统计", bytes_read == 4 && bytes_written == 2);
+            }
+            else if (done != 1 || submitted != 2 || bytes_read != 4 || bytes_written != 2)
+            {
+                io_rounds_failed++;
+                std::printf("    [dbg] round=%d state=%s done=%d body_runs=%d read=(%d,%d) "
+                            "write=(%d,%d) submitted=%llu completed=%llu bytes_read=%llu "
+                            "bytes_written=%llu pending=%u\n",
+                            round, thread::task_state_name(graph.state_of(id)), done,
+                            g_io_body_runs.load(), g_io_read_bytes.load(), g_io_read_status.load(),
+                            g_io_write_bytes.load(), g_io_write_status.load(), submitted,
+                            static_cast<unsigned long long>(domain.metrics_.completed_.load()),
+                            bytes_read, bytes_written,
+                            static_cast<unsigned>(domain.pending_.load()));
+            }
+            domain.stop();
+            domain.destroy();
         }
-        if (g_io_done.load() != 1)
+        if (io_rounds_failed != 0)
         {
-            std::printf("    [dbg] state=%s done=%d submitted=%llu completed=%llu pending=%u\n",
-                        thread::task_state_name(graph.state_of(id)), g_io_done.load(),
-                        static_cast<unsigned long long>(domain.metrics_.submitted_.load()),
-                        static_cast<unsigned long long>(domain.metrics_.completed_.load()),
-                        static_cast<unsigned>(domain.pending_.load()));
+            t_check("重复轮次全部完成", false);
         }
-        t_check("读写完成", g_io_done.load() == 1);
-        t_check("IO 提交计数", domain.metrics_.submitted_.load() == 2);
-        t_check("IO 字节统计", domain.metrics_.bytes_read_.load() == 4 &&
-                                   domain.metrics_.bytes_written_.load() == 2);
-        domain.stop();
-        domain.destroy();
     }
 
     // ------------------------------------------------------------------
