@@ -417,18 +417,25 @@ jobs:
         run: cmake --build build --parallel 2
 
       - name: gate
-        # tools/perf_gate.py (stdlib only): runs every test_perf_* executable,
-        # parses Mops/s / ns/op readings, always writes perf-baseline.json.
-        # First run has no committed baseline -> records and passes; later a
-        # --baseline <file> argument can be added to compare against a
-        # committed baseline (tolerance defaults to 40%).
+        # tools/perf_gate.py (stdlib only): runs every test_perf_* executable and
+        # parses Mops/s / ns/op readings, then compares them against the
+        # committed perf-baseline.json at 20% tolerance.
+        # --save-baseline must differ from --baseline: the script writes the
+        # current readings first, so reusing the same path would erase the
+        # baseline it is about to compare against (silent always-pass).
+        # Until perf-baseline.json is committed the script reports a recording
+        # run (pass) and the artifact carries the readings to commit.
         # KNOWN ISSUE: test_perf_thread_app (pre-existing -O2/-O3 race crash,
         # confirmed at HEAD baseline) is excluded from the hard gate by
         # default but still run informationally by the script.
-        run: python3 tools/perf_gate.py --build-dir build --save-baseline perf-baseline.json
+        run: |
+          python3 tools/perf_gate.py --build-dir build \
+            --baseline perf-baseline.json \
+            --save-baseline perf-baseline-current.json \
+            --tolerance 0.20
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: perf-baseline
-          path: perf-baseline.json
+          name: perf-baseline-current
+          path: perf-baseline-current.json

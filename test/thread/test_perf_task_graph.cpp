@@ -281,16 +281,22 @@ int main()
         }, 3);
         t_perf("reorder", reorders, ms);
 
+        // 绑定目标 worker 必须落在任务所在 role 的 worker 区间内：general 覆盖 worker 0，
+        // 绑定区间外 worker 会让提交返回 invalid_task，后续 pin/set_stealable 全部立即失败。
         const thread::task_id pinned = thread::task_builder{&graph, graph.declare("perf.pin", thread::task_body{})}
-            | thread::on(thread::role::general) | thread::pinned(1) | thread::run(body);
+            | thread::on(thread::role::general) | thread::pinned(0) | thread::run(body);
+        t_check("pin 基准任务提交成功", pinned != thread::invalid_task);
+        std::uint64_t pin_sink = 0;
         const double pin_ms = t_bench_best_ms([&]()
         {
             for (std::uint64_t i = 0; i < N; ++i)
             {
-                (void)graph.pin(pinned, static_cast<std::uint32_t>(i & 1u));
-                (void)graph.set_stealable(pinned, (i & 2u) != 0);
+                pin_sink += static_cast<std::uint64_t>(graph.pin(pinned, 0u).ok());
+                pin_sink += static_cast<std::uint64_t>(graph.set_stealable(pinned, (i & 2u) != 0).ok());
             }
+            std::atomic_signal_fence(std::memory_order_seq_cst);
         }, 3);
+        g_sink += pin_sink;
         t_perf("pin+stealable", N, pin_ms);
     }
 

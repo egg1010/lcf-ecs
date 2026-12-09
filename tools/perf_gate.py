@@ -5,7 +5,7 @@
 Runs every ``test_perf_*`` executable found under a CMake build directory,
 parses throughput readings such as ``53.022 Mops/s`` / ``18.860 ns/op``,
 compares them against an optional baseline JSON, and fails on regressions
-slower than --tolerance (default 0.40 = 40%).
+slower than --tolerance (default 0.20 = 20%).
 
 Baseline JSON schema: {"<benchmark key>": {"value": <float>, "unit": "<unit>"}}
 Benchmark key: "<exe stem> :: <benchmark name> [<unit>]".
@@ -185,8 +185,8 @@ def main():
     ap.add_argument("--build-dir", required=True, help="CMake build directory to scan")
     ap.add_argument("--save-baseline", required=True, help="always write current readings here (JSON)")
     ap.add_argument("--baseline", default=None, help="optional baseline JSON to compare against")
-    ap.add_argument("--tolerance", type=float, default=0.40,
-                    help="max allowed slowdown fraction (default 0.40 = 40%%)")
+    ap.add_argument("--tolerance", type=float, default=0.20,
+                    help="max allowed slowdown fraction (default 0.20 = 20%%)")
     ap.add_argument("--exclude", action="append", default=None, metavar="STEM",
                     help="exe stem to run informationally only (repeatable); "
                          "default: %s" % ", ".join(DEFAULT_EXCLUDES))
