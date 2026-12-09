@@ -660,7 +660,7 @@ g.for_each([](Position& p, Velocity& v) {
 
 // With the entity parameter
 g.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // Rebuild after adding/removing components
@@ -703,7 +703,7 @@ og.for_each([](Position& p, Velocity& v) {
 
 // With the entity parameter
 og.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // Three-component OwningGroup
@@ -740,7 +740,7 @@ rg.for_each([](Position& p, Velocity& v) {
 
 // With the entity parameter
 rg.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // Three-component ReorderGroup

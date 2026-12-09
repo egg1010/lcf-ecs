@@ -59,8 +59,6 @@ All high-level preallocation interfaces use the \`preallocate_\` prefix and rese
 | \`preallocate_entities(count)\` | Preallocate entities into the pool (raises the capacity of every component set as well) |
 | \`preallocate_components<T>(capacity)\` | Reserve set capacity for component T |
 | \`preallocate_mask_blocks(num_blocks)\` | Preallocate mask blocks per entity (64 component kinds per block; call before registering components) |
-| \`preallocate_entity_signals(n)\` | Preallocate the overflow chain capacity for deferred entity signals |
-| \`preallocate_component_signals(n)\` | Preallocate the overflow chain capacity for deferred component signals |
 
 \`\`\`cpp
 ecs::manager mgr;
@@ -68,8 +66,6 @@ mgr.preallocate_entities(100000);
 mgr.preallocate_components<Position>(100000);
 mgr.preallocate_components<Velocity>(50000);
 mgr.preallocate_mask_blocks(2);
-mgr.preallocate_entity_signals(4096);
-mgr.preallocate_component_signals(4096);
 \`\`\`
 
 ### Entity management
@@ -309,17 +305,6 @@ set->clear_hot_set();
 | \`enable_entity_signals()\` | Enable enqueueing of deferred entity signals |
 | \`disable_track_changes()\` | Disable version tracking |
 | \`enable_track_changes()\` | Enable version tracking |
-
-### Signal overflow and capacity
-
-| Interface | Description |
-|------|------|
-| \`comp_signal_overflow_count()\` | Cumulative number of component signals that overflowed to the chain |
-| \`entity_signal_overflow_count()\` | Cumulative number of entity signals that overflowed to the chain |
-| \`reset_comp_signal_overflow_count()\` | Reset the component overflow counter |
-| \`reset_entity_signal_overflow_count()\` | Reset the entity overflow counter |
-| \`preallocate_component_signals(n)\` | Preallocate the component overflow chain capacity |
-| \`preallocate_entity_signals(n)\` | Preallocate the entity overflow chain capacity |
 
 ### View system
 

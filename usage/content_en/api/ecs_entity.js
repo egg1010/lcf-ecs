@@ -4,21 +4,22 @@ window.DOCS_DATA_EN['entity'] = {
   title: "ecs::entity — Entity",
   content: `## 1. ecs::entity — Entity
 
-An entity is a lightweight handle composed of a 32-bit index and a 32-bit version number, stored together in the 64-bit \`handle_\`.
+An entity is a lightweight handle composed of a 32-bit index and a 32-bit version number, stored directly as two public members \`index_\` (slot) and \`version_\` (generation); \`handle()\` packs both into a 64-bit key on demand.
 
 ### Interface
 
 | Interface | Description |
 |------|------|
-| \`entity()\` | Default constructor, \`handle_=0\`, invalid entity |
+| \`entity()\` | Default constructor, \`index_=0\` and \`version_=0\`, invalid entity |
 | \`entity(uint32_t idx, uint32_t ver)\` | Construct with an explicit index and version |
-| \`is_valid()\` | Whether the entity is valid (\`handle_ != 0\`) |
-| \`parts_.index_\` | Entity index (32-bit) |
-| \`parts_.version_\` | Entity version number (32-bit) |
-| \`handle_\` | 64-bit handle (shares a union with index_ + version_) |
-| \`operator==\` | Whether two entities are equal (compares handle_) |
-| \`operator!=\` | Whether two entities are not equal |
-| \`std::hash<entity>\` | Hash specialization, usable with \`std::unordered_map\` |
+| \`index_\` / \`version_\` | Public members: 32-bit index / 32-bit version number |
+| \`index()\` / \`version()\` | Read the index / version number |
+| \`handle()\` | Pack both into a 64-bit key on demand (index in the low 32 bits, version in the high 32 bits) |
+| \`is_valid()\` | Whether the entity is valid (invalid only when \`index_\` and \`version_\` are both 0) |
+| \`operator==\` / \`operator!=\` | Equality comparison (compares both \`index_\` and \`version_\`) |
+| \`std::hash<entity>\` | Hash specialization (hashes \`handle()\`), usable with \`std::unordered_map\` |
+
+\`sizeof(entity) == 8\`.
 
 ### Usage
 
@@ -26,8 +27,10 @@ An entity is a lightweight handle composed of a 32-bit index and a 32-bit versio
 entity e1;                    // default construction, invalid entity
 entity e2(3, 1);              // index=3, version=1
 e2.is_valid();                // true
-e2.parts_.index_;             // 3
-e2.parts_.version_;           // 1
+e2.index_;                    // 3
+e2.version_;                  // 1
+e2.index();                   // 3
+e2.handle();                  // 0x0000000100000003 (version in the high 32 bits)
 
 std::unordered_map<entity, int> map;
 map[e2] = 42;                 // usable as a hash key
@@ -37,9 +40,9 @@ map[e2] = 42;                 // usable as a hash key
 
 | Anti-pattern | Problem | Correct approach |
 |---------|------|---------|
-| Manually constructing an entity's parts_.index_ and parts_.version_ | A mismatched version makes the ECS manager treat the entity as invalid | Always create entities through \`manager::create_entity()\` |
+| Manually assembling index_ and version_ as an entity identity | A mismatched version makes the ECS manager treat the entity as invalid | Always create entities through \`manager::create_entity()\` |
 | Reusing the handle of a deleted entity | The version has already been incremented, so the old handle is invalid | Discard the handle after deletion and create a new one |
-| Treating internal entity fields as ordinary integer arithmetic | \`parts_.index_\` and \`parts_.version_\` should not be manipulated directly | Operate on entities only through the public interface |
+| Treating \`index_\` / \`version_\` as ordinary integers in business logic | They are part of the entity identity; mutating them desynchronizes the entity from the manager | Query identity through \`index()\` / \`version()\` / \`handle()\`; read, do not write |
 
 ---
 `

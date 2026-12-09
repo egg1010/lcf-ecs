@@ -491,7 +491,7 @@ mgr.flush_entity_signals([&](uint32_t type, uint32_t entity_idx) {
 assert(!mgr.has_pending_entity_signals());
 \`\`\`
 
-> **Buffer capacity:** 1024 entries (a power of two). When the buffer is full, events fall into \`overflow_chain\`, \`overflow_count\` accumulates, and \`flush\` consumes them too — nothing is dropped silently.
+> **Buffer capacity:** 1024 entries (a power of two). When the buffer is full, events move into internal overflow storage and \`flush\` consumes them too — nothing is dropped silently; use \`has_pending_*_signals()\` to tell whether signals are still pending.
 
 ### 9.5 Component-level deferred signals
 
@@ -567,13 +567,7 @@ mgr.flush_component_signals([&](uint32_t type, uint32_t, uint32_t) noexcept {
 | \`disable_comp_signals()\` / \`enable_comp_signals()\` | Disable/enable enqueuing of component deferred signals |
 | \`disable_entity_signals()\` / \`enable_entity_signals()\` | Disable/enable enqueuing of entity deferred signals |
 
-**Overflow handling:** When the ring buffer is full, events fall into \`overflow_chain\`; \`flush_*_signals\` consumes the buffer first, then the chain. \`overflow_count\` accumulates overflow occurrences (not cleared by flush) and must be cleared manually with \`reset_*_overflow_count\`.
-
-| Interface | Description |
-|------|------|
-| \`comp_signal_overflow_count()\` / \`entity_signal_overflow_count()\` | Query the accumulated overflow count |
-| \`reset_comp_signal_overflow_count()\` / \`reset_entity_signal_overflow_count()\` | Clear the overflow count |
-| \`preallocate_component_signals(n)\` / \`preallocate_entity_signals(n)\` | Preallocate overflow chain capacity |
+**Overflow handling:** When the ring buffer is full, events move into internal overflow storage; \`flush_*_signals\` consumes both in one pass (the main buffer first, then the overflow part) and does not drop them silently. No overflow-counter interface is provided; use \`has_pending_*_signals()\` to tell whether pending signals remain.
 
 \`\`\`cpp
 ecs::manager mgr;
@@ -582,11 +576,9 @@ auto e1 = mgr.create_entity();   // not enqueued
 mgr.enable_entity_signals();
 auto e2 = mgr.create_entity();   // enqueued
 // has_pending_entity_signals() == true
-
-mgr.preallocate_component_signals(2048);  // preallocate overflow capacity
 \`\`\`
 
-> **Don't:** ignore \`overflow_count\` for long periods. A value > 0 means overflow has occurred; confirm that \`flush\` has consumed the whole chain (\`has_pending_*_signals()\` is false).
+> **Don't:** keep enqueuing for a long time without flushing, letting pending signals pile up.
 
 ### 9.8 Component cleanup in delete_entity
 
@@ -633,7 +625,7 @@ mgr.flush_component_signals([&](uint32_t type, uint32_t, uint32_t) noexcept {
 | Wrong approach | Problem | Correct approach |
 |---------|------|---------|
 | Adding/removing entities or components inside an immediate signal callback | May cause reentrancy | Use deferred signals and handle them during flush; flush has reentrancy protection and a budget limit |
-| Assuming the deferred signal buffer never drops events | When the buffer is full, events fall into overflow_chain | Flush regularly; in batch scenarios preallocate with \`preallocate_*_signals\` |
+| Assuming the deferred signal buffer is unbounded | The ring buffer holds a fixed 1024 entries; overflow goes to internal storage and piles up if it is not consumed for a long time | Flush regularly and bound the event volume per frame |
 | Forgetting to \`flush\` deferred signals | Events pile up in the buffer and chain unprocessed | Call \`flush_*_signals\` at the start or end of each frame |
 | Using a capturing lambda as an immediate signal callback | It cannot be converted to a function pointer | Use a captureless lambda + \`user_data\` to pass context |
 | Expecting \`soft_remove\` to trigger \`on_remove\` | \`soft_remove\` only hides logically; it neither destroys nor triggers | Use \`hard_remove\` when a callback is needed |

@@ -8,21 +8,22 @@ window.DOCS_DATA['entity'] = {
   order: 1,
   content: `## 1. ecs::entity — 实体
 
-实体是轻量级句柄，由 32 位索引和 32 位版本号组成，合并存储在 64 位 \`handle_\` 中。
+实体是轻量级句柄，由 32 位索引和 32 位版本号组成，直接存储为两个公开成员 \`index_\`（槽位）与 \`version_\`（代际）；\`handle()\` 按需把它们打包成 64 位键。
 
 ### 接口
 
 | 接口 | 说明 |
 |------|------|
-| \`entity()\` | 默认构造，\`handle_=0\`，无效实体 |
+| \`entity()\` | 默认构造，\`index_=0\`、\`version_=0\`，无效实体 |
 | \`entity(uint32_t idx, uint32_t ver)\` | 指定索引和版本号构造 |
-| \`is_valid()\` | 判断实体是否有效（\`handle_ != 0\`） |
-| \`parts_.index_\` | 实体索引（32 位） |
-| \`parts_.version_\` | 实体版本号（32 位） |
-| \`handle_\` | 64 位句柄（与 index_ + version_ 共用联合体） |
-| \`operator==\` | 判断两个实体是否相等（比较 handle_） |
-| \`operator!=\` | 判断两个实体是否不等 |
-| \`std::hash<entity>\` | 哈希特化，可用于 \`std::unordered_map\` |
+| \`index_\` / \`version_\` | 公开成员：32 位索引 / 32 位版本号 |
+| \`index()\` / \`version()\` | 读取索引 / 版本号 |
+| \`handle()\` | 按需打包成 64 位键（index 在低 32 位、version 在高 32 位） |
+| \`is_valid()\` | 是否有效（\`index_\` 与 \`version_\` 全为 0 时无效） |
+| \`operator==\` / \`operator!=\` | 相等性比较（同时比较 \`index_\` 与 \`version_\`） |
+| \`std::hash<entity>\` | 哈希特化（对 \`handle()\` 取哈希），可用于 \`std::unordered_map\` |
+
+\`sizeof(entity) == 8\`。
 
 ### 使用
 
@@ -30,8 +31,10 @@ window.DOCS_DATA['entity'] = {
 entity e1;                    // 默认构造，无效实体
 entity e2(3, 1);              // index=3, version=1
 e2.is_valid();                // true
-e2.parts_.index_;             // 3
-e2.parts_.version_;           // 1
+e2.index_;                    // 3
+e2.version_;                  // 1
+e2.index();                   // 3
+e2.handle();                  // 0x0000000100000003（version 在高 32 位）
 
 std::unordered_map<entity, int> map;
 map[e2] = 42;                 // 可用作哈希键
@@ -41,9 +44,9 @@ map[e2] = 42;                 // 可用作哈希键
 
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|
-| 手动构造 entity 的 parts_.index_ 和 parts_.version_ | 版本号不匹配会导致 ECS 管理器认为实体无效 | 始终通过 \`manager::create_entity()\` 创建实体 |
-| 复用已删除的 entity 句柄 | 版本号已递增，旧句柄失效 | 删除后丢弃句柄，重新创建 |
-| 将 entity 内部字段当作普通整数运算 | \`parts_.index_\` 和 \`parts_.version_\` 不应直接操作 | 仅通过公开接口操作 entity |
+| 手动拼装 index_ 与 version_ 作为实体身份 | 版本号不匹配会让管理器判定实体无效 | 始终通过 \`manager::create_entity()\` 创建实体 |
+| 复用已删除实体的句柄 | 删除后版本号已递增，旧句柄失效 | 删除后丢弃句柄，重新创建 |
+| 把 \`index_\` / \`version_\` 当作普通整数参与业务运算 | 两者是实体身份的一部分，直接篡改会使实体与管理器状态失配 | 身份查询用 \`index()\` / \`version()\` / \`handle()\`，只读不改 |
 
 ---
 `
@@ -308,8 +311,6 @@ mgr.view<Position, Velocity>().for_each([](Position& pos, Velocity& vel) {
 | \`preallocate_entities(count)\` | 预分配实体到池中（同时抬升各组件集合容量） |
 | \`preallocate_components<T>(capacity)\` | 预留组件 T 的集合容量 |
 | \`preallocate_mask_blocks(num_blocks)\` | 预分配每实体掩码块数（每块 64 种组件，注册组件前调用） |
-| \`preallocate_entity_signals(n)\` | 预分配实体延迟信号 overflow chain 容量 |
-| \`preallocate_component_signals(n)\` | 预分配组件延迟信号 overflow chain 容量 |
 
 \`\`\`cpp
 ecs::manager mgr;
@@ -317,8 +318,6 @@ mgr.preallocate_entities(100000);
 mgr.preallocate_components<Position>(100000);
 mgr.preallocate_components<Velocity>(50000);
 mgr.preallocate_mask_blocks(2);
-mgr.preallocate_entity_signals(4096);
-mgr.preallocate_component_signals(4096);
 \`\`\`
 
 ### 实体管理
@@ -559,16 +558,6 @@ set->clear_hot_set();
 | \`disable_track_changes()\` | 禁用版本追踪 |
 | \`enable_track_changes()\` | 启用版本追踪 |
 
-### 信号溢出与容量
-
-| 接口 | 说明 |
-|------|------|
-| \`comp_signal_overflow_count()\` | 组件信号溢出到 chain 的累计次数 |
-| \`entity_signal_overflow_count()\` | 实体信号溢出到 chain 的累计次数 |
-| \`reset_comp_signal_overflow_count()\` | 清零组件溢出计数 |
-| \`reset_entity_signal_overflow_count()\` | 清零实体溢出计数 |
-| \`preallocate_component_signals(n)\` | 预分配组件溢出 chain 容量 |
-| \`preallocate_entity_signals(n)\` | 预分配实体溢出 chain 容量 |
 
 ### View系统
 
@@ -1557,7 +1546,7 @@ g.for_each([](Position& p, Velocity& v) {
 
 // 带 entity 参数
 g.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // 组件增删后重建
@@ -1600,7 +1589,7 @@ og.for_each([](Position& p, Velocity& v) {
 
 // 带 entity 参数
 og.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // 三组件 OwningGroup
@@ -1637,7 +1626,7 @@ rg.for_each([](Position& p, Velocity& v) {
 
 // 带 entity 参数
 rg.for_each([](entity e, Position& p, Velocity& v) {
-    std::cout << "Entity " << e.parts_.index_ << ": pos=(" << p.x << "," << p.y << ")\\n";
+    std::cout << "Entity " << e.index() << ": pos=(" << p.x << "," << p.y << ")\\n";
 });
 
 // 三组件 ReorderGroup
@@ -2171,7 +2160,7 @@ mgr.flush_entity_signals([&](uint32_t type, uint32_t entity_idx) {
 assert(!mgr.has_pending_entity_signals());
 \`\`\`
 
-> **缓冲区容量：** 1024 条（2 的幂）。缓冲区满时事件落入 \`overflow_chain\`，\`overflow_count\` 累计，\`flush\` 一并消费，不静默丢弃。
+> **缓冲区容量：** 1024 条（2 的幂）。缓冲区满时事件进入内部溢出存储，\`flush\` 一并消费，不静默丢弃；是否仍有待处理信号用 \`has_pending_*_signals()\` 判断。
 
 ### 9.5 组件级延迟信号
 
@@ -2247,13 +2236,7 @@ mgr.flush_component_signals([&](uint32_t type, uint32_t, uint32_t) noexcept {
 | \`disable_comp_signals()\` / \`enable_comp_signals()\` | 关/开组件延迟信号入队 |
 | \`disable_entity_signals()\` / \`enable_entity_signals()\` | 关/开实体延迟信号入队 |
 
-**溢出处理：** 环形缓冲区满时事件落入 \`overflow_chain\`，\`flush_*_signals\` 先消费缓冲区再消费 chain。\`overflow_count\` 累计溢出次数（不随 flush 清零），需手动 \`reset_*_overflow_count\`。
-
-| 接口 | 说明 |
-|------|------|
-| \`comp_signal_overflow_count()\` / \`entity_signal_overflow_count()\` | 查询累计溢出次数 |
-| \`reset_comp_signal_overflow_count()\` / \`reset_entity_signal_overflow_count()\` | 清零溢出计数 |
-| \`preallocate_component_signals(n)\` / \`preallocate_entity_signals(n)\` | 预分配 overflow chain 容量 |
+**溢出处理：** 环形缓冲区满时事件进入内部溢出存储，\`flush_*_signals\` 一并消费（先主缓冲区、后溢出部分），不静默丢弃。不提供溢出计数接口；是否仍有待处理信号用 \`has_pending_*_signals()\` 判断。
 
 \`\`\`cpp
 ecs::manager mgr;
@@ -2262,11 +2245,9 @@ auto e1 = mgr.create_entity();   // 不入队
 mgr.enable_entity_signals();
 auto e2 = mgr.create_entity();   // 入队
 // has_pending_entity_signals() == true
-
-mgr.preallocate_component_signals(2048);  // 预分配溢出容量
 \`\`\`
 
-> **不应：** 长期忽略 \`overflow_count\`。其值 >0 表示曾发生溢出，应确认 \`flush\` 已消费完 chain（\`has_pending_*_signals()\` 为 false）。
+> **不应：** 只入队不 flush 就长期继续写入，导致待处理信号持续堆积。
 
 ### 9.8 delete_entity 的组件清理
 
@@ -2313,7 +2294,7 @@ mgr.flush_component_signals([&](uint32_t type, uint32_t, uint32_t) noexcept {
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|
 | 在即时信号回调中增删实体/组件 | 可能导致重入 | 使用延迟信号，在 flush 时处理；flush 具备重入保护与 budget 上限 |
-| 依赖延迟信号缓冲区不丢事件 | 缓冲区满时落入 overflow_chain | 定期 flush；批量场景用 \`preallocate_*_signals\` 预分配 |
+| 假定延迟信号无限缓冲 | 环形缓冲区容量固定为 1024 条，溢出部分进入内部存储，长时间不消费会持续堆积 | 定期 flush，并控制单帧事件量 |
 | 忘记 \`flush\` 延迟信号 | 事件堆积在缓冲区与 chain 中未处理 | 每帧开头或结尾调用 \`flush_*_signals\` |
 | 使用有捕获的 lambda 作为即时信号回调 | 无法转换为函数指针 | 使用无捕获 lambda + \`user_data\` 传上下文 |
 | 期望 \`soft_remove\` 触发 \`on_remove\` | \`soft_remove\` 仅逻辑隐藏，不析构不触发 | 需要回调改用 \`hard_remove\` |
