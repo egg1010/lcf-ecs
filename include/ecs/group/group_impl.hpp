@@ -1,6 +1,6 @@
 // group_impl.hpp —— group / owning_group / reorder_group 的 out-of-line 定义
 // 公共状态与掩码构建收敛于 group_base (group.hpp), 此处仅保留差异化逻辑
-// 依赖 manager 完整定义,由 component.hpp 在 manager 类定义之后 include
+// 依赖 manager 完整定义,由 ecs/manager.hpp 在 manager 类定义之后 include
 #pragma once
 #include "ecs/group/group.hpp"
 #include "ecs/group/reorder.hpp"

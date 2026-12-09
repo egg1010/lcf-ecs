@@ -1,4 +1,4 @@
-// composite_views.hpp —— manager 类内片段,由 component.hpp 在 manager 类内部 include
+// composite_views.hpp —— manager 类内片段,由 ecs/manager.hpp 在 manager 类内部 include
 // 不要单独 include 此文件
     template <typename T, typename... ExcludeTypes>
     class single_view_without

@@ -1,3 +1,4 @@
+#pragma once
 // 专有 Unicode 操作
 
     // === 大小写转换公共实现 ===

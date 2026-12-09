@@ -1,3 +1,4 @@
+#pragma once
 // 行读取核心 (getline 服务)
 // 读取量永不超过 in_avail(), 保证退回字节仍在 get area 内
 

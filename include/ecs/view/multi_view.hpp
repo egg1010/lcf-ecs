@@ -1,4 +1,4 @@
-// multi_view.hpp —— manager 类内片段,由 component.hpp 在 manager 类内部 include
+// multi_view.hpp —— manager 类内片段,由 ecs/manager.hpp 在 manager 类内部 include
 // 不要单独 include 此文件
     template <typename First, typename... Rest>
     class multi_view

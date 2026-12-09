@@ -1,3 +1,4 @@
+#pragma once
 // 构造/析构/赋值/swap/assign
 
     // 内联缓冲容量

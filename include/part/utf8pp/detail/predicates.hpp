@@ -1,3 +1,4 @@
+#pragma once
 // 谓词
 
     [[nodiscard]] bool is_all_alpha() const noexcept

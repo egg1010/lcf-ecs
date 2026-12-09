@@ -1,3 +1,4 @@
+#pragma once
 // 私有成员
 
 private:

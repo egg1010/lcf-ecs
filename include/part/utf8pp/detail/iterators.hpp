@@ -1,3 +1,4 @@
+#pragma once
 // 迭代器
 
     static constexpr size_t npos = static_cast<size_t>(-1);

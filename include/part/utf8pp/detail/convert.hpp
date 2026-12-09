@@ -1,3 +1,4 @@
+#pragma once
 // 转换
 
     [[nodiscard]] std::string to_std_string() const { return std::string(data_ ? data_ : "", byte_size_); }

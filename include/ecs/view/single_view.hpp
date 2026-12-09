@@ -1,4 +1,4 @@
-// single_view.hpp —— manager 类内片段,由 component.hpp 在 manager 类内部 include
+// single_view.hpp —— manager 类内片段,由 ecs/manager.hpp 在 manager 类内部 include
 // 不要单独 include 此文件
     template <typename T>
     class single_view
