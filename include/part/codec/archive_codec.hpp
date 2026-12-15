@@ -1,5 +1,5 @@
 // archive_codec.hpp - 编码器抽象接口
-// 定义统一的写入/读取语义, 各格式 (JSON/Binary/Protobuf/FlatBuffer) 各自实现
+// 定义统一的写入/读取语义, 各格式 (JSON/Protobuf/FlatBuffer) 各自实现
 // 公共逻辑层 (archive_logic) 通过此接口操作编码器, 实现逻辑复用 + 格式切换零拷贝
 #pragma once
 
@@ -46,6 +46,8 @@ public:
     virtual void begin_array(size_t count = 0) noexcept = 0;  // count=0 表示未知
     virtual void end_array() noexcept = 0;
     virtual void key(std::string_view k) noexcept = 0;
+    // 声明当前数组元素的编码宽度 (布局依赖格式需覆写, 默认无操作)
+    virtual void set_element_size(size_t /*size*/) noexcept {}
 
     // === 标量写入 ===
     virtual void write_bool(bool v) noexcept = 0;
@@ -116,8 +118,10 @@ public:
     virtual bool recover_value() noexcept { return false; }
     virtual void clear_error() noexcept {}
 
-    // 是否有可判定的对象结束标记; Binary 旧格式返回 false
+    // 是否有可判定的对象结束标记
     [[nodiscard]] virtual bool has_object_end() const noexcept { return false; }
+    // 对象键是否使用合成字段序号 (fN) 而非字面字段名
+    [[nodiscard]] virtual bool uses_field_number_keys() const noexcept { return false; }
     [[nodiscard]] virtual bool at_end() noexcept { return true; }
 
     // === 状态查询 ===

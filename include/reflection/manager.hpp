@@ -196,6 +196,10 @@ public:
         {
             return detail::failure(om_err_reflect_duplicate);
         }
+        if (owner != nullptr && owner->name != nullptr && std::strcmp(owner->name, name) != 0)
+        {
+            return detail::failure(om_err_reflect_duplicate);
+        }
         store_.register_type_only<T>(name);
         if (store_.get_type(type_id::get_type_id<T>()) == nullptr)
         {
@@ -291,6 +295,11 @@ public:
     operating_message add_field_raw(const char* name, size_t offset, int field_type_id,
                                     uint32_t size, bool trivially_copyable) noexcept
     {
+        query_view q(store_.get_type(type_id::get_type_id<T>()));
+        if (q.valid() && name != nullptr && q.field_by_name(name) != nullptr)
+        {
+            return detail::failure(om_err_reflect_duplicate);
+        }
         return store_.add_field_raw<T>(name, offset, field_type_id, size, trivially_copyable);
     }
 

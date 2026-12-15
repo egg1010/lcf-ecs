@@ -48,10 +48,16 @@ inline void for_each_def_type(F&& fn) noexcept
     const int max_id = type_id::current_max_id();
     for (int tid = 1; tid <= max_id; ++tid)
     {
-        if (type_id::get_type_def(tid) != nullptr)
+        if (type_id::get_type_def(tid) == nullptr)
         {
-            fn(tid);
+            continue;
         }
+        const detail::type_factory_entry* factory = detail::find_factory_by_id(tid);
+        if (factory != nullptr && factory->archive_load_fn != nullptr)
+        {
+            continue;
+        }
+        fn(tid);
     }
 }
 
@@ -206,47 +212,6 @@ template<typename T>
     return reflect::global().get_type(tid) != nullptr;
 }
 
-inline bool write_as_int(archive_writer& w, const void* p, int int_tid) noexcept
-{
-    if (int_tid == type_id::get_type_id<int32_t>())
-    {
-        w.write_i32(*static_cast<const int32_t*>(p));
-    }
-    else if (int_tid == type_id::get_type_id<uint32_t>())
-    {
-        w.write_u32(*static_cast<const uint32_t*>(p));
-    }
-    else if (int_tid == type_id::get_type_id<int64_t>())
-    {
-        w.write_i64(*static_cast<const int64_t*>(p));
-    }
-    else if (int_tid == type_id::get_type_id<uint64_t>())
-    {
-        w.write_u64(*static_cast<const uint64_t*>(p));
-    }
-    else if (int_tid == type_id::get_type_id<int16_t>())
-    {
-        w.write_i32(static_cast<int32_t>(*static_cast<const int16_t*>(p)));
-    }
-    else if (int_tid == type_id::get_type_id<uint16_t>())
-    {
-        w.write_u32(static_cast<uint32_t>(*static_cast<const uint16_t*>(p)));
-    }
-    else if (int_tid == type_id::get_type_id<int8_t>())
-    {
-        w.write_i32(static_cast<int32_t>(*static_cast<const int8_t*>(p)));
-    }
-    else if (int_tid == type_id::get_type_id<uint8_t>())
-    {
-        w.write_u32(static_cast<uint32_t>(*static_cast<const uint8_t*>(p)));
-    }
-    else
-    {
-        return false;
-    }
-    return true;
-}
-
 // 窄整型范围校验: 宽值须落在窄类型 [min,max] 内, 越界拒载防截断
 template<typename Narrow, typename Wide>
 [[nodiscard]] inline bool narrow_fits(Wide v) noexcept
@@ -262,66 +227,168 @@ template<typename Narrow, typename Wide>
     }
 }
 
-inline bool read_as_int(archive_reader& r, void* p, int int_tid) noexcept
+// 整型字段/枚举底层类型统一走 32/64 位归档整数; 覆盖所有标准整型,
+// 避免 int64_t 之外的 long/char 等底层类型在存档时被误判为不支持。
+template<typename T>
+inline void write_int_impl(archive_writer& w, const void* p) noexcept
 {
-    if (int_tid == type_id::get_type_id<int32_t>())
+    if constexpr (std::is_same_v<T, bool>)
     {
-        *static_cast<int32_t*>(p) = r.read_i32();
+        w.write_u32(*static_cast<const bool*>(p) ? 1u : 0u);
     }
-    else if (int_tid == type_id::get_type_id<uint32_t>())
+    else if constexpr (sizeof(T) <= 4)
     {
-        *static_cast<uint32_t*>(p) = r.read_u32();
-    }
-    else if (int_tid == type_id::get_type_id<int64_t>())
-    {
-        *static_cast<int64_t*>(p) = r.read_i64();
-    }
-    else if (int_tid == type_id::get_type_id<uint64_t>())
-    {
-        *static_cast<uint64_t*>(p) = r.read_u64();
-    }
-    else if (int_tid == type_id::get_type_id<int16_t>())
-    {
-        const int32_t v = r.read_i32();
-        if (!narrow_fits<int16_t>(v))
+        if constexpr (std::is_signed_v<T>)
         {
-            return false;
+            w.write_i32(static_cast<int32_t>(*static_cast<const T*>(p)));
         }
-        *static_cast<int16_t*>(p) = static_cast<int16_t>(v);
-    }
-    else if (int_tid == type_id::get_type_id<uint16_t>())
-    {
-        const uint32_t v = r.read_u32();
-        if (!narrow_fits<uint16_t>(v))
+        else
         {
-            return false;
+            w.write_u32(static_cast<uint32_t>(*static_cast<const T*>(p)));
         }
-        *static_cast<uint16_t*>(p) = static_cast<uint16_t>(v);
-    }
-    else if (int_tid == type_id::get_type_id<int8_t>())
-    {
-        const int32_t v = r.read_i32();
-        if (!narrow_fits<int8_t>(v))
-        {
-            return false;
-        }
-        *static_cast<int8_t*>(p) = static_cast<int8_t>(v);
-    }
-    else if (int_tid == type_id::get_type_id<uint8_t>())
-    {
-        const uint32_t v = r.read_u32();
-        if (!narrow_fits<uint8_t>(v))
-        {
-            return false;
-        }
-        *static_cast<uint8_t*>(p) = static_cast<uint8_t>(v);
     }
     else
+    {
+        if constexpr (std::is_signed_v<T>)
+        {
+            w.write_i64(static_cast<int64_t>(*static_cast<const T*>(p)));
+        }
+        else
+        {
+            w.write_u64(static_cast<uint64_t>(*static_cast<const T*>(p)));
+        }
+    }
+}
+
+template<typename T>
+inline bool read_int_impl(archive_reader& r, void* p) noexcept
+{
+    if constexpr (std::is_same_v<T, bool>)
+    {
+        const uint32_t v = r.read_u32();
+        if (v > 1u)
+        {
+            return false;
+        }
+        *static_cast<bool*>(p) = (v != 0u);
+        return true;
+    }
+    else if constexpr (sizeof(T) <= 4)
+    {
+        if constexpr (std::is_signed_v<T>)
+        {
+            const int32_t v = r.read_i32();
+            if (!narrow_fits<T>(v))
+            {
+                return false;
+            }
+            *static_cast<T*>(p) = static_cast<T>(v);
+        }
+        else
+        {
+            const uint32_t v = r.read_u32();
+            if (!narrow_fits<T>(v))
+            {
+                return false;
+            }
+            *static_cast<T*>(p) = static_cast<T>(v);
+        }
+        return true;
+    }
+    else
+    {
+        if constexpr (std::is_signed_v<T>)
+        {
+            const int64_t v = r.read_i64();
+            if (!narrow_fits<T>(v))
+            {
+                return false;
+            }
+            *static_cast<T*>(p) = static_cast<T>(v);
+        }
+        else
+        {
+            const uint64_t v = r.read_u64();
+            if (!narrow_fits<T>(v))
+            {
+                return false;
+            }
+            *static_cast<T*>(p) = static_cast<T>(v);
+        }
+        return true;
+    }
+}
+
+template<typename T>
+inline bool write_int_if(archive_writer& w, const void* p, int tid, bool& done) noexcept
+{
+    if (done || tid != type_id::get_type_id<T>())
+    {
+        return false;
+    }
+    write_int_impl<T>(w, p);
+    done = true;
+    return true;
+}
+
+template<typename T>
+inline bool read_int_if(archive_reader& r, void* p, int tid, bool& done, bool& ok) noexcept
+{
+    if (done || tid != type_id::get_type_id<T>())
+    {
+        return false;
+    }
+    done = true;
+    ok = read_int_impl<T>(r, p);
+    return true;
+}
+
+inline bool write_as_int(archive_writer& w, const void* p, int int_tid) noexcept
+{
+    bool done = false;
+    write_int_if<bool>(w, p, int_tid, done);
+    write_int_if<char>(w, p, int_tid, done);
+    write_int_if<signed char>(w, p, int_tid, done);
+    write_int_if<unsigned char>(w, p, int_tid, done);
+    write_int_if<short>(w, p, int_tid, done);
+    write_int_if<unsigned short>(w, p, int_tid, done);
+    write_int_if<int>(w, p, int_tid, done);
+    write_int_if<unsigned int>(w, p, int_tid, done);
+    write_int_if<long>(w, p, int_tid, done);
+    write_int_if<unsigned long>(w, p, int_tid, done);
+    write_int_if<long long>(w, p, int_tid, done);
+    write_int_if<unsigned long long>(w, p, int_tid, done);
+    write_int_if<wchar_t>(w, p, int_tid, done);
+    write_int_if<char16_t>(w, p, int_tid, done);
+    write_int_if<char32_t>(w, p, int_tid, done);
+    return done;
+}
+
+inline bool read_as_int(archive_reader& r, void* p, int int_tid) noexcept
+{
+    bool done = false;
+    bool ok = false;
+    read_int_if<bool>(r, p, int_tid, done, ok);
+    read_int_if<char>(r, p, int_tid, done, ok);
+    read_int_if<signed char>(r, p, int_tid, done, ok);
+    read_int_if<unsigned char>(r, p, int_tid, done, ok);
+    read_int_if<short>(r, p, int_tid, done, ok);
+    read_int_if<unsigned short>(r, p, int_tid, done, ok);
+    read_int_if<int>(r, p, int_tid, done, ok);
+    read_int_if<unsigned int>(r, p, int_tid, done, ok);
+    read_int_if<long>(r, p, int_tid, done, ok);
+    read_int_if<unsigned long>(r, p, int_tid, done, ok);
+    read_int_if<long long>(r, p, int_tid, done, ok);
+    read_int_if<unsigned long long>(r, p, int_tid, done, ok);
+    read_int_if<wchar_t>(r, p, int_tid, done, ok);
+    read_int_if<char16_t>(r, p, int_tid, done, ok);
+    read_int_if<char32_t>(r, p, int_tid, done, ok);
+    if (!done)
     {
         r.skip_value();
         return false;
     }
-    return true;
+    return ok;
 }
 
 inline bool write_basic(archive_writer& w, const void* p, int tid) noexcept
@@ -373,6 +440,10 @@ inline bool write_basic(archive_writer& w, const void* p, int tid) noexcept
     else if (tid == type_id::get_type_id<std::string>())
     {
         w.write_string(*static_cast<const std::string*>(p));
+    }
+    else if (tid == type_id::get_type_id<ecs::entity>())
+    {
+        w.write_u64(static_cast<const ecs::entity*>(p)->handle());
     }
     else
     {
@@ -456,6 +527,12 @@ inline bool read_basic(archive_reader& r, void* p, int tid) noexcept
     {
         *static_cast<std::string*>(p) = r.read_string();
     }
+    else if (tid == type_id::get_type_id<ecs::entity>())
+    {
+        const uint64_t h = r.read_u64();
+        *static_cast<ecs::entity*>(p) = ecs::entity(static_cast<uint32_t>(h),
+                                                    static_cast<uint32_t>(h >> 32));
+    }
     else
     {
         int enum_tid = lookup_enum_underlying(tid);
@@ -479,7 +556,7 @@ inline bool read_basic(archive_reader& r, void* p, int tid) noexcept
         use = enum_tid;
     }
     if (use == type_id::get_type_id<int64_t>() || use == type_id::get_type_id<uint64_t>()
-        || use == type_id::get_type_id<double>())
+        || use == type_id::get_type_id<double>() || use == type_id::get_type_id<ecs::entity>())
     {
         return 8;
     }
@@ -507,6 +584,7 @@ inline bool write_field_meta(archive_writer& w, const char* name, const char* ba
         }
         bool ok = true;
         w.begin_array(fm.total_elements);
+        w.set_element_size(element_encode_size(fm.type_id));
         for (uint32_t i = 0; i < fm.total_elements; ++i)
         {
             const char* elem = field_ptr + i * fm.element_stride;
@@ -594,25 +672,30 @@ inline bool read_field_meta(archive_reader& r, char* base, const reflect::field_
 }
 
 [[nodiscard]] inline size_t find_field_index(reflect::query_view qv,
-                                             std::string_view key, size_t hint) noexcept
+                                             std::string_view key, size_t hint,
+                                             bool field_numbers) noexcept
 {
     const size_t n = qv.field_count();
+    if (field_numbers)
+    {
+        // 线格式键名即字段序号, 仅按编号匹配
+        if (hint < n && field_number_matches(key, hint + 1))
+        {
+            return hint;
+        }
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (i != hint && field_number_matches(key, i + 1))
+            {
+                return i;
+            }
+        }
+        return n;
+    }
     // 先全字段精确名匹配, 字面名优先于 f 编号别名, 防冲突错配
     for (size_t i = 0; i < n; ++i)
     {
         if (key == qv.field(i).name)
-        {
-            return i;
-        }
-    }
-    // 回退 f 编号别名: 优先 hint 位, 再其余位
-    if (hint < n && field_number_matches(key, hint + 1))
-    {
-        return hint;
-    }
-    for (size_t i = 0; i < n; ++i)
-    {
-        if (i != hint && field_number_matches(key, i + 1))
         {
             return i;
         }
@@ -629,6 +712,7 @@ inline bool read_object(archive_reader& r, char* base, reflect::query_view qv) n
     bool ok = true;
     const size_t n = qv.field_count();
     const bool has_object_end = r.has_object_end();
+    const bool field_numbers = r.uses_field_number_keys();
     size_t consumed = 0;
     while (has_object_end || consumed < n)
     {
@@ -641,7 +725,7 @@ inline bool read_object(archive_reader& r, char* base, reflect::query_view qv) n
             }
             break;
         }
-        const size_t index = find_field_index(qv, key, consumed);
+        const size_t index = find_field_index(qv, key, consumed, field_numbers);
         if (index < n)
         {
             if (!read_field_meta(r, base, qv.field(index)))
@@ -771,4 +855,3 @@ bool from_archive(archive_reader& r, T& obj) noexcept
 } // namespace field_codec
 
 } // namespace serialize
-

@@ -23,6 +23,7 @@ struct node {
     uint8_t  kind;         // 0 标量 1 string 2 bytes 3 table 4 vector
     uint8_t  atype;        // archive_type
     uint32_t field_id;
+    uint32_t elem_size;    // 数组元素编码宽度, 0 表示由元素推断
     uint32_t data_off;
     uint32_t data_len;
     uint32_t first_child;
@@ -49,6 +50,7 @@ class flatbuffer_archive_writer final : public archive_writer
         n.kind = kind;
         n.atype = atype;
         n.field_id = field_id;
+        n.elem_size = 0;
         n.first_child = fb_detail::NONE;
         n.last_child = fb_detail::NONE;
         n.next_sibling = fb_detail::NONE;
@@ -120,46 +122,61 @@ class flatbuffer_archive_writer final : public archive_writer
         if (n.kind == 4)
         {
             dense<uint32_t> elems;
-            uint32_t elem_size = 4;
-            bool has_scalar = false;
+            uint32_t elem_size = n.elem_size != 0 ? n.elem_size : 4;
+            uint32_t scalar_width = 0;
             bool has_offset = false;
             for (uint32_t c = n.first_child; c != fb_detail::NONE; c = nodes_[c].next_sibling)
             {
                 elems.emplace_back(c);
                 if (nodes_[c].kind == 0)
                 {
-                    // 取最大标量宽度, 避免窄元素越界读/宽元素截断
-                    if (!has_scalar || nodes_[c].data_len > elem_size)
+                    // 显式声明优先; 未声明时取最大标量宽度
+                    if (nodes_[c].data_len > elem_size)
                     {
                         elem_size = nodes_[c].data_len;
                     }
-                    has_scalar = true;
+                    if (nodes_[c].data_len > scalar_width)
+                    {
+                        scalar_width = nodes_[c].data_len;
+                    }
                 }
                 else
                 {
                     has_offset = true;
                 }
             }
-            if (has_offset && elem_size < 4)
+            if (has_offset)
             {
-                elem_size = 4;
+                // 偏移数组元素固定 4 字节; 混合标量时取宽防越界
+                elem_size = scalar_width > 4 ? scalar_width : 4;
             }
-            uint32_t base_align = (elem_size >= 4) ? elem_size : 4;
-            out_.resize(align_up(static_cast<uint32_t>(out_.size()), base_align), 0);
-            uint32_t vec_pos = static_cast<uint32_t>(out_.size());
-            // 64 位中间量防溢出; 超限降级为空 vector (writer 无错误通道)
-            const uint64_t elems_off64 =
-                align_up(static_cast<uint64_t>(vec_pos) + 4ull, elem_size);
-            const uint64_t total64 = (elems_off64 - vec_pos)
+            else if (n.elem_size == 0 && scalar_width > 0)
+            {
+                // 未显式声明且纯标量数组: 使用实际最大标量宽度
+                elem_size = scalar_width;
+            }
+            // 标准 FlatBuffers 布局: 元素数据紧跟在 4 字节 count 后,
+            // 通过前置填充让 vec_pos + 4 满足元素对齐
+            const size_t out_size = out_.size();
+            const size_t vec_pos_aligned = (elem_size > 4)
+                ? align_up(out_size + 4, elem_size) - 4
+                : align_up(out_size, 4);
+            const uint64_t total64 = 4ull
                                      + static_cast<uint64_t>(elems.size()) * elem_size;
-            if (total64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - vec_pos)
+            if (vec_pos_aligned > static_cast<size_t>(std::numeric_limits<uint32_t>::max())
+                || total64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())
+                             - vec_pos_aligned)
             {
-                out_.resize(static_cast<size_t>(vec_pos) + 4, 0);
-                put_u32(vec_pos, 0);
-                return vec_pos;
+                out_.resize(align_up(out_size, 4), 0);
+                const uint32_t empty_pos = static_cast<uint32_t>(out_.size());
+                out_.resize(empty_pos + 4, 0);
+                put_u32(empty_pos, 0);
+                return empty_pos;
             }
-            uint32_t elems_off = static_cast<uint32_t>(elems_off64);
-            uint32_t total = static_cast<uint32_t>(total64);
+            uint32_t vec_pos = static_cast<uint32_t>(vec_pos_aligned);
+            const uint32_t elems_off = vec_pos + 4;
+            const uint32_t total = static_cast<uint32_t>(total64);
+            out_.resize(vec_pos, 0);
             out_.resize(vec_pos + total, 0);
             put_u32(vec_pos, static_cast<uint32_t>(elems.size()));
             for (size_t i = 0; i < elems.size(); ++i)
@@ -290,6 +307,17 @@ public:
         dyn_.emplace_back(uint32_t{0});
     }
 
+    void set_element_size(size_t size) noexcept override {
+        if (stack_.size() == 0 || nodes_[stack_.back()].kind != 4)
+        {
+            return;
+        }
+        if (size == 1 || size == 2 || size == 4 || size == 8)
+        {
+            nodes_[stack_.back()].elem_size = static_cast<uint32_t>(size);
+        }
+    }
+
     void end_array() noexcept override {
         if (stack_.size() > 1)
         {
@@ -317,7 +345,7 @@ public:
         add_blob(2, static_cast<uint8_t>(archive_type::bytes_t), data, len);
     }
     void write_raw(std::string_view fragment) noexcept override {
-        add_blob(2, static_cast<uint8_t>(archive_type::bytes_t), fragment.data(), fragment.size());
+        add_blob(1, static_cast<uint8_t>(archive_type::string_t), fragment.data(), fragment.size());
     }
 
     [[nodiscard]] std::string take() noexcept override {
@@ -338,7 +366,14 @@ public:
     }
 
     [[nodiscard]] size_t size() const noexcept override {
-        return out_.size();
+        // 构建期间 out_ 尚未生成, 用节点池 + 池缓冲的累计规模作为已写载荷的
+        // 近似字节数, 保证写侧 per_type.bytes 对 flatbuffer 不为 0;
+        // take() 之后返回真实最终大小。
+        if (!out_.empty())
+        {
+            return out_.size();
+        }
+        return pool_.size() + nodes_.size() * sizeof(fb_detail::node);
     }
 };
 
@@ -599,6 +634,11 @@ class flatbuffer_archive_reader final : public archive_reader
     }
 
     [[nodiscard]] bool validate_vector_region(const frame& f) noexcept {
+        if (f.elem_size == 2 && (f.elems_base & 1u) != 0)
+        {
+            err_ = true;
+            return false;
+        }
         if (f.elem_size == 4 && (f.elems_base & 3u) != 0)
         {
             err_ = true;
@@ -858,6 +898,33 @@ class flatbuffer_archive_reader final : public archive_reader
                && validate_components_at(components);
     }
 
+    [[nodiscard]] bool validate_generic_vector_at(uint32_t pos) noexcept {
+        if ((pos & 3u) != 0 || !require_range(pos, 4))
+        {
+            err_ = true;
+            return false;
+        }
+        const uint32_t count = read_u32_at(pos);
+        uint32_t elems_base = 0;
+        if (err_ || !checked_add(pos, 4, elems_base)
+            || !require_range(elems_base, count))
+        {
+            err_ = true;
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool validate_generic_wrapper_at(table_info& info) noexcept {
+        if (!validate_u32_field(info, 0))
+        {
+            return false;
+        }
+        uint32_t items = 0;
+        return validate_offset_field(info, 1, items)
+               && validate_generic_vector_at(items);
+    }
+
     [[nodiscard]] bool validate_structure() noexcept {
         if (err_)
         {
@@ -874,11 +941,17 @@ class flatbuffer_archive_reader final : public archive_reader
         {
             return false;
         }
-        if (info.slot_count < 6)
+        // 数组封装根表固定 2 个字段, 存档根表固定 6 个字段; 其余通用根表
+        // 在缺少 schema 的情况下只做 table/vtable 结构校验
+        if (info.slot_count == 2)
         {
-            return true;
+            return validate_generic_wrapper_at(info);
         }
-        return validate_archive_at(root);
+        if (info.slot_count == 6)
+        {
+            return validate_archive_at(root);
+        }
+        return !err_;
     }
 
     [[nodiscard]] std::string_view read_blob_view(size_t expected_size) noexcept {
@@ -1012,7 +1085,7 @@ public:
             return;
         }
         if (stack_.size() == 0 || !stack_.back().is_vec
-            || (size != 1 && size != 4 && size != 8))
+            || (size != 1 && size != 2 && size != 4 && size != 8))
         {
             err_ = true;
             return;
@@ -1023,15 +1096,6 @@ public:
         if (!checked_add(cur.vec_pos, 4, elems_base))
         {
             return;
-        }
-        if (cur.elem_size == 8)
-        {
-            uint32_t rounded = 0;
-            if (!checked_add(elems_base, 7, rounded))
-            {
-                return;
-            }
-            elems_base = rounded & ~7u;
         }
         cur.elems_base = elems_base;
         (void)validate_vector_region(cur);
@@ -1160,8 +1224,14 @@ public:
         }
     }
     [[nodiscard]] bool has_object_end() const noexcept override { return true; }
+    [[nodiscard]] bool uses_field_number_keys() const noexcept override { return true; }
 
     [[nodiscard]] bool has_error() const noexcept override { return err_; }
+
+    [[nodiscard]] bool at_end() noexcept override {
+        // 根对象已进入且所有帧都已退出 => 完整消费
+        return !err_ && root_entered_ && stack_.size() == 0;
+    }
     [[nodiscard]] operating_message last_error() const noexcept override {
         operating_message m;
         if (err_)

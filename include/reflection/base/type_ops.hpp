@@ -216,8 +216,11 @@ struct type_ops
             {
                 return;
             }
-            static_cast<T*>(dst)->~T();
-            new(dst) T(*static_cast<const T*>(src));
+            if constexpr (std::is_copy_constructible_v<T>)
+            {
+                static_cast<T*>(dst)->~T();
+                new(dst) T(*static_cast<const T*>(src));
+            }
         }
     }
 
@@ -276,9 +279,21 @@ struct type_ops
 
     static constexpr type_ops_table make_table() noexcept
     {
-        return type_ops_table{
-            &equal, &copy_construct, &copy_assign, &destroy, &hash
-        };
+        type_ops_table t{};
+        t.equal_fn = &equal;
+        t.destroy_fn = &destroy;
+        t.hash_fn = &hash;
+        if constexpr (std::is_copy_constructible_v<T>)
+        {
+            t.copy_construct_fn = &copy_construct;
+        }
+        if constexpr (std::is_trivially_copyable_v<T>
+                      || std::is_copy_assignable_v<T>
+                      || std::is_copy_constructible_v<T>)
+        {
+            t.copy_assign_fn = &copy_assign;
+        }
+        return t;
     }
 };
 

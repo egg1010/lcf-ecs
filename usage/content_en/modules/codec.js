@@ -4,7 +4,7 @@ window.DOCS_DATA_EN['codec'] = {
   title: "codec — Archive codec interface",
   content: `## 59. codec — Archive codec interface
 
-Global namespace; headers live under \`part/codec/\`. Provides the archive read/write abstraction, four built-in formats and a registry; \`object_archive\` / \`full_archive\` read and write data through this layer.
+Global namespace; headers live under \`part/codec/\`. Provides the archive read/write abstraction, three built-in formats and a registry; \`object_archive\` / \`full_archive\` read and write data through this layer.
 
 ### 59.1 archive_type — Value types
 
@@ -72,33 +72,15 @@ Global namespace; headers live under \`part/codec/\`. Provides the archive read/
 | \`get(index)\` | Get a codec by index |
 | \`detect(data)\` | Detect by format identifier; falls back to JSON when nothing matches |
 | \`count()\` | Number of registered codecs |
-| \`codec_index::json\` / \`binary\` / \`protobuf\` / \`flatbuffer\` | Built-in format indices 0~3 |
+| \`codec_index::json\` / \`protobuf\` / \`flatbuffer\` | Built-in format indices 0~2 |
 | \`get_codec(fmt_idx)\` | Get a codec by index (free function) |
 | \`detect_codec(data)\` | Automatic detection (free function) |
 
-Built-in codec types: \`json_codec\` / \`binary_codec\` / \`protobuf_codec\` / \`flatbuffer_codec\`.
-
-### 59.6 binary_writer / binary_reader
-
-| Interface | Description |
-|------|------|
-| \`binary_writer(reserve)\` | Constructor, preallocates the write buffer |
-| \`begin_object()\` / \`end_object()\` / \`begin_array(n)\` / \`end_array()\` | Structure placeholders |
-| \`key(k)\` | Write a key |
-| \`value(v)\` | Write an integer / floating point / boolean / string |
-| \`value_trivial(v)\` | Write a trivially copyable object |
-| \`write_raw_bytes(data, len)\` | Write raw bytes |
-| \`take()\` | Take the buffer |
-| \`binary_reader(data)\` | Constructor |
-| \`read_u32()\` / \`read_u64()\` / \`read_i32()\` / \`read_i64()\` | Read integers |
-| \`read_f32()\` / \`read_f64()\` / \`read_bool()\` | Read floating point / boolean |
-| \`read_string_view()\` / \`read_string()\` | Read a string |
-| \`read_trivial(out)\` | Read a trivially copyable object |
-| \`skip(n)\` / \`has_error()\` | Skip bytes / error state |
+Built-in codec types: \`json_codec\` / \`protobuf_codec\` / \`flatbuffer_codec\`.
 
 The \`json_writer\` / \`json_reader\` interfaces are described on the serialization page 12.8 and 12.9.
 
-### 59.7 Usage example
+### 59.6 Usage example
 
 \`\`\`cpp
 const archive_codec* codec = get_codec(codec_index::json);
@@ -121,7 +103,7 @@ if (reader->enter_object())
 detected->destroy_reader(reader);
 \`\`\`
 
-### 59.8 What not to do
+### 59.7 What not to do
 
 | Wrong practice | Problem | Correct practice |
 |---------|------|---------|

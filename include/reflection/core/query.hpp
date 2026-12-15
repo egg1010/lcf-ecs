@@ -94,7 +94,7 @@ template<typename R, typename... Args>
     }
     ((void)args, ...);
     // 首元素 0 占位: 零参数时避免零长度数组 (MSVC 拒绝, GCC 扩展容忍)
-    int given_ids[] = { 0, type_id::get_type_id<std::decay_t<Args>>()... };
+    int given_ids[] = { 0, type_id::get_type_id<detail::canonical_type_t<Args>>()... };
     const method_meta* m = find_overload(meta, name, given_ids + 1, sizeof...(Args));
     if (m == nullptr || m->return_type_id != return_type_id<R>())
     {
@@ -212,8 +212,13 @@ public:
     template<typename R>
     [[nodiscard]] R& get(void* obj, size_t i) const noexcept
     {
+        const field_meta& fm = field(i);
+        if (fm.type_id != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<R>>>())
+        {
+            detail::abort_with_location("query_view: field type mismatch");
+        }
         return *reinterpret_cast<R*>(
-            static_cast<char*>(obj) + field(i).offset);
+            static_cast<char*>(obj) + fm.offset);
     }
 
     template<typename R>
@@ -247,7 +252,11 @@ public:
             return nullptr;
         }
         const field_meta* f = field_by_name(name);
-        return f ? reinterpret_cast<R*>(static_cast<char*>(obj) + f->offset) : nullptr;
+        if (!f || f->type_id != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<R>>>())
+        {
+            return nullptr;
+        }
+        return reinterpret_cast<R*>(static_cast<char*>(obj) + f->offset);
     }
 
     template<typename R>
@@ -360,6 +369,16 @@ public:
     template<typename T>
     [[nodiscard]] T* try_array_get(void* obj, size_t field_idx, uint32_t element_idx) const noexcept
     {
+        if (!meta_ || field_idx >= field_count())
+        {
+            return nullptr;
+        }
+        const field_meta& fm = meta_->fields[field_idx];
+        if (fm.array_rank == 0
+            || fm.type_id != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<T>>>())
+        {
+            return nullptr;
+        }
         return static_cast<T*>(array_element_ptr(obj, field_idx, element_idx));
     }
 
@@ -390,7 +409,13 @@ public:
     template<typename T>
     [[nodiscard]] T& array_get_by_name(void* obj, const char* name, uint32_t element_idx) const noexcept
     {
-        T* p = static_cast<T*>(array_element_ptr_by_name(obj, name, element_idx));
+        const field_meta* f = field_by_name(name);
+        T* p = nullptr;
+        if (obj && f && f->array_rank > 0
+            && f->type_id == type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<T>>>())
+        {
+            p = static_cast<T*>(array_element_ptr_by_name(obj, name, element_idx));
+        }
         if (p == nullptr)
         {
             detail::abort_with_location("query_view: array element out of range");
@@ -402,6 +427,15 @@ public:
     template<typename T>
     void array_set(void* obj, size_t field_idx, uint32_t element_idx, const T& value) const noexcept
     {
+        if (!meta_ || field_idx >= field_count())
+        {
+            return;
+        }
+        if (meta_->fields[field_idx].type_id
+            != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<T>>>())
+        {
+            detail::abort_with_location("query_view: array field type mismatch");
+        }
         T* p = static_cast<T*>(array_element_ptr(obj, field_idx, element_idx));
         if (p)
         {
@@ -413,6 +447,15 @@ public:
     template<typename T>
     void array_set_by_name(void* obj, const char* name, uint32_t element_idx, const T& value) const noexcept
     {
+        const field_meta* f = field_by_name(name);
+        if (!f)
+        {
+            return;
+        }
+        if (f->type_id != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<T>>>())
+        {
+            detail::abort_with_location("query_view: array field type mismatch");
+        }
         void* p = array_element_ptr_by_name(obj, name, element_idx);
         if (p)
         {
@@ -510,7 +553,14 @@ public:
     template<typename T>
     [[nodiscard]] T* get_by_path_as(void* obj, const char* path) const noexcept
     {
-        return static_cast<T*>(get_by_path(obj, path));
+        int leaf_tid = -1;
+        void* p = get_by_path_impl(obj, path, 0, &leaf_tid);
+        if (p == nullptr
+            || leaf_tid != type_id::get_type_id<std::remove_cv_t<std::remove_reference_t<T>>>())
+        {
+            return nullptr;
+        }
+        return static_cast<T*>(p);
     }
 
     template<typename T>
@@ -521,7 +571,8 @@ public:
 
 private:
     // 深度守卫: 自指环/超长路径在 256 层截断, 防栈溢出
-    [[nodiscard]] void* get_by_path_impl(void* obj, const char* path, size_t depth) const noexcept
+    [[nodiscard]] void* get_by_path_impl(void* obj, const char* path, size_t depth,
+                                         int* leaf_type = nullptr) const noexcept
     {
         if (!meta_ || !obj || !path || depth >= 256)
         {
@@ -548,6 +599,10 @@ private:
         void* next = static_cast<char*>(obj) + found->offset;
         if (!dot)
         {
+            if (leaf_type != nullptr)
+            {
+                *leaf_type = found->type_id;
+            }
             return next;
         }
         // 优先当前 manager 存储
@@ -558,7 +613,7 @@ private:
         {
             return nullptr;
         }
-        return query_view(sub, store_).get_by_path_impl(next, dot + 1, depth + 1);
+        return query_view(sub, store_).get_by_path_impl(next, dot + 1, depth + 1, leaf_type);
     }
 };
 // 软失败查询: 按类型
@@ -636,7 +691,9 @@ public:
         size_t n = meta_->values.size();
         for (size_t i = 0; i < n; ++i)
         {
-            if (meta_->values[i].name_hash == nh)
+            if (meta_->values[i].name_hash == nh
+                && meta_->values[i].name != nullptr
+                && std::strcmp(meta_->values[i].name, name) == 0)
             {
                 out = meta_->values[i].value;
                 return true;

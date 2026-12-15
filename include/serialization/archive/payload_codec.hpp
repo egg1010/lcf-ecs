@@ -311,9 +311,14 @@ public:
             return error;
         }
         std::string content(data);
-        error = bridge.unwrap_load(content);
+        error = bridge.unwrap_load(content, limits.max_file_size);
         if (!error)
         {
+            return error;
+        }
+        if (content.size() > limits.max_file_size)
+        {
+            error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
             return error;
         }
         const archive_codec* codec = detect_codec(content);
@@ -473,19 +478,26 @@ void remap_component_refs(T& comp, const detail::entity_remap& remap) noexcept
     char* base = reinterpret_cast<char*>(static_cast<void*>(&comp));
     for (size_t i = 0; i < fields->size(); ++i)
     {
-        ecs::entity* ref = reinterpret_cast<ecs::entity*>(base + (*fields)[i].offset);
-        if (!ref->is_valid())
+        const auto& info = (*fields)[i];
+        const uint32_t count = info.total_elements != 0 ? info.total_elements : 1u;
+        const uint32_t stride = info.total_elements != 0 ? info.element_stride
+                                                         : static_cast<uint32_t>(sizeof(ecs::entity));
+        for (uint32_t k = 0; k < count; ++k)
         {
-            continue;
-        }
-        ecs::entity mapped{};
-        if (remap.find(ref->index(), mapped))
-        {
-            *ref = mapped;
-        }
-        else
-        {
-            *ref = ecs::entity{};
+            ecs::entity* ref = reinterpret_cast<ecs::entity*>(base + info.offset + k * stride);
+            if (!ref->is_valid())
+            {
+                continue;
+            }
+            ecs::entity mapped{};
+            if (remap.find(ref->index(), mapped))
+            {
+                *ref = mapped;
+            }
+            else
+            {
+                *ref = ecs::entity{};
+            }
         }
     }
 #if defined(__GNUC__)
@@ -499,7 +511,8 @@ inline bool write_payload(archive_writer& w, const detail::type_factory_entry& e
     if (entry.has_user_json && entry.json_to_fn != nullptr)
     {
         std::string j = entry.json_to_fn(data);
-        if (!detail::valid_json_text(j))
+        // "null" 曾被加载侧静默跳过导致数据丢失; 空串/裸 null 一律视为非法载荷
+        if (!detail::valid_json_text(j) || j.empty() || j == "null")
         {
             return false;
         }
@@ -633,12 +646,8 @@ bool construct_component(load_context& ctx, ecs::entity e, std::string_view data
 }
 
 template<typename T>
-bool load_typed_component(archive_reader& r, load_context& ctx, ecs::entity e, int tid,
-                          uint32_t saved_ver, uint32_t current_ver) noexcept
+bool load_typed_component(archive_reader& r, load_context& ctx, ecs::entity e) noexcept
 {
-    (void)tid;
-    (void)saved_ver;
-    (void)current_ver;
     T comp{};
     if (!field_codec::from_archive(r, comp))
     {
@@ -650,7 +659,7 @@ bool load_typed_component(archive_reader& r, load_context& ctx, ecs::entity e, i
 }
 
 template<typename T>
-bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noexcept
+bool load_one_type(load_context& ctx, archive_reader& r) noexcept
 {
     // 块键名由调用方按名分派时消费
     if (!r.enter_array())
@@ -658,12 +667,6 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
         return false;
     }
 
-    int tid = type_id::get_type_id<T>();
-    uint32_t current_ver = lookup_component_version<T>();
-    if (current_ver == 0)
-    {
-        current_ver = saved_ver;
-    }
     const detail::entity_remap& remap = *ctx.remap;
     size_t comp_count = 0;
     size_t json_bytes = 0;
@@ -700,43 +703,41 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
             {
                 ++ctx.stats->skipped_count;
             }
-            // binary 无类型信息无法 skip_value, best_effort 遇未知值在 binary 下失败 (契约)
             r.skip_value();
             r.leave_object();
             r.end_element();
             continue;
         }
 
-        if constexpr (has_json_serialize<T>)
+        // 仅当 to_json/from_json 成对存在时才走用户 JSON 路径,
+        // 否则读侧无法还原, 必须与写侧口径一致地走反射/原始字节路径。
+        if constexpr (has_json_serialize<T> && has_json_deserialize<T>)
         {
             std::string_view raw = r.read_bytes_view(0);
             std::string data_str(raw);
-            if (!data_str.empty() && data_str != "null")
+            json_bytes += raw.size();
+            if (!construct_component<T>(ctx, e, data_str))
             {
-                json_bytes += raw.size();
-                if (!construct_component<T>(ctx, e, data_str))
+                if (!ctx.skip_errors())
                 {
-                    if (!ctx.skip_errors())
-                    {
-                        return false;
-                    }
-                    if (ctx.stats != nullptr)
-                    {
-                        ++ctx.stats->skipped_count;
-                    }
-                    r.clear_error();
+                    return false;
                 }
-                else
+                if (ctx.stats != nullptr)
                 {
-                    ++comp_count;
+                    ++ctx.stats->skipped_count;
                 }
+                r.clear_error();
+            }
+            else
+            {
+                ++comp_count;
             }
         }
         else if constexpr (std::is_trivially_copyable_v<T>)
         {
             if (is_reflected<T>())
             {
-                if (!load_typed_component<T>(r, ctx, e, tid, saved_ver, current_ver))
+                if (!load_typed_component<T>(r, ctx, e))
                 {
                     if (!ctx.skip_errors())
                     {
@@ -796,7 +797,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
         {
             if (is_reflected<T>())
             {
-                if (!load_typed_component<T>(r, ctx, e, tid, saved_ver, current_ver))
+                if (!load_typed_component<T>(r, ctx, e))
                 {
                     if (!ctx.skip_errors())
                     {
@@ -827,7 +828,7 @@ bool load_one_type(load_context& ctx, archive_reader& r, uint32_t saved_ver) noe
     {
         // 载荷字节: json 按文本累计, 其余按组件数据尺寸
         size_t type_bytes = json_bytes;
-        if constexpr (!has_json_serialize<T>)
+        if constexpr (!(has_json_serialize<T> && has_json_deserialize<T>))
         {
             type_bytes = comp_count * sizeof(T);
         }
@@ -847,9 +848,9 @@ std::string user_json_trampoline(const void* p) noexcept
 }
 
 template<typename T>
-bool load_trampoline(load_context& ctx, archive_reader& r, uint32_t saved_cv) noexcept
+bool load_trampoline(load_context& ctx, archive_reader& r) noexcept
 {
-    return load_one_type<T>(ctx, r, saved_cv);
+    return load_one_type<T>(ctx, r);
 }
 
 template<typename T>
@@ -873,7 +874,7 @@ void register_component() noexcept
     }
     entry->name = name;
     entry->archive_load_fn = &load_trampoline<T>;
-    entry->has_user_json = has_json_serialize<T>;
+    entry->has_user_json = has_json_serialize<T> && has_json_deserialize<T>;
     entry->json_to_fn = &user_json_trampoline<T>;
 }
 
@@ -1077,4 +1078,3 @@ void register_components() noexcept
 }
 
 } // namespace serialize
-

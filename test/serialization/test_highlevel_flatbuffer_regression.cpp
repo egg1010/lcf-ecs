@@ -293,6 +293,7 @@ int main()
 
     t_section(1, "合法 table / vector / string 与嵌套数组");
     t_check("完整简单缓冲区保持往返行为", check_simple_buffer(simple));
+    t_check("通用非存档根表通过结构校验", validates(codec, simple));
     t_check("实际 Archive 深度校验通过", validates(codec, archive));
     t_check("实际 Archive 读取通过", read_entity(archive));
 

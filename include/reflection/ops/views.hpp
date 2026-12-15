@@ -165,14 +165,15 @@ public:
 private:
     [[nodiscard]] const field_meta* field_by_name_impl(const char* name) const noexcept
     {
-        if (!name)
+        if (!meta_ || !name)
         {
             return nullptr;
         }
         size_t n = meta_->field_count;
         for (size_t i = 0; i < n; ++i)
         {
-            if (std::strcmp(meta_->fields[i].name, name) == 0)
+            if (meta_->fields[i].name != nullptr
+                && std::strcmp(meta_->fields[i].name, name) == 0)
             {
                 return &meta_->fields[i];
             }
@@ -710,6 +711,10 @@ public:
                     {
                         h = fnv1a_mix(h, s.ops->hash_fn(p));
                     }
+                    else if (!s.trivially_copyable)
+                    {
+                        detail::abort_with_location("hash: field type ops missing for non-trivial field");
+                    }
                     else
                     {
                         h = fnv1a_mix(h, p, s.stride);
@@ -988,7 +993,7 @@ public:
     // 检查方法是否为虚函数
     [[nodiscard]] bool is_virtual(const char* method_name) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || method_name == nullptr)
         {
             return false;
         }
@@ -996,7 +1001,7 @@ public:
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = meta_->methods[i];
-            if (std::strcmp(mm.name, method_name) == 0)
+            if (mm.name != nullptr && std::strcmp(mm.name, method_name) == 0)
             {
                 return mm.vtable_offset >= 0;
             }
@@ -1007,7 +1012,7 @@ public:
     // 获取虚函数 vtable 偏移 (非虚返回 -1)
     [[nodiscard]] int vtable_offset(const char* method_name) const noexcept
     {
-        if (!meta_)
+        if (!meta_ || method_name == nullptr)
         {
             return -1;
         }
@@ -1015,7 +1020,7 @@ public:
         for (size_t i = 0; i < n; ++i)
         {
             const method_meta& mm = meta_->methods[i];
-            if (std::strcmp(mm.name, method_name) == 0)
+            if (mm.name != nullptr && std::strcmp(mm.name, method_name) == 0)
             {
                 return mm.vtable_offset;
             }

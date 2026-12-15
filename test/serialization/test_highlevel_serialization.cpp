@@ -153,7 +153,7 @@ int main()
         t_check("health 数量 == 1", hset != nullptr && hset->size() == 1);
     }
 
-    t_section(2, "二进制往返");
+    t_section(2, "FlatBuffer 往返");
     {
         ecs::manager mgr;
         auto e1 = mgr.create_entity();
@@ -161,18 +161,18 @@ int main()
 
         serialize::manager m(mgr);
         m.world()->register_components<position>();
-        m.set_checksum(false).set_format(archive_format::binary);
+        m.set_checksum(false).set_format(archive_format::flatbuffer);
         std::string bin;
-        t_check("二进制 save 成功", m.save_world(bin));
-        bool magic_ok = bin.size() >= 3 && bin[0] == 'L' && bin[1] == 'C' && bin[2] == 'E';
-        t_check("二进制 magic", magic_ok);
+        t_check("FlatBuffer save 成功", m.save_world(bin));
+        bool magic_ok = bin.size() >= 8 && bin.compare(4, 4, "LCFB") == 0;
+        t_check("FlatBuffer magic", magic_ok);
 
         ecs::manager mgr2;
         serialize::manager m2(mgr2);
         m2.world()->register_components<position>();
-        t_check("二进制 load 成功", m2.load_world(bin));
+        t_check("FlatBuffer load 成功", m2.load_world(bin));
         auto* pset = mgr2.get_single_class_set<position>();
-        t_check("二进制 position 数量 == 1", pset != nullptr && pset->size() == 1);
+        t_check("FlatBuffer position 数量 == 1", pset != nullptr && pset->size() == 1);
     }
 
     t_section(3, "校验和");
@@ -223,7 +223,7 @@ int main()
         std::string json;
         m.set_format(archive_format::json).save_world(json);
         std::string bin;
-        m.set_format(archive_format::binary).save_world(bin);
+        m.set_format(archive_format::flatbuffer).save_world(bin);
 
         ecs::manager m1;
         ecs::manager m2;
@@ -232,7 +232,7 @@ int main()
         serialize::manager a2(m2);
         a2.world()->register_components<position>();
         t_check("JSON 自动检测", a1.load_world(json));
-        t_check("二进制自动检测", a2.load_world(bin));
+        t_check("FlatBuffer 自动检测", a2.load_world(bin));
     }
 
     t_section(6, "Protobuf / FlatBuffer 类型化往返");
@@ -321,14 +321,13 @@ int main()
                    && m.get_entity_state_by_index(1).tag == 5;
         };
 
-        const char* names[] = {"json", "binary", "protobuf", "flatbuffer"};
+        const char* names[] = {"json", "protobuf", "flatbuffer"};
         archive_format fmts[] = {
             archive_format::json,
-            archive_format::binary,
             archive_format::protobuf,
             archive_format::flatbuffer,
         };
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 3; ++i) {
             ecs::manager mgr;
             seed(mgr);
             serialize::manager m(mgr);
@@ -413,14 +412,13 @@ int main()
             src.emplace_back(item_record{i, static_cast<float>(i) * 0.5f, std::string("n") + std::to_string(i)});
         }
 
-        const char* names[] = {"json", "binary", "protobuf", "flatbuffer"};
+        const char* names[] = {"json", "protobuf", "flatbuffer"};
         archive_format fmts[] = {
             archive_format::json,
-            archive_format::binary,
             archive_format::protobuf,
             archive_format::flatbuffer,
         };
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < 3; ++k) {
             std::string data;
             m.set_format(fmts[k]);
             bool r1 = m.save_array(data, src.data(), src.size());
@@ -499,24 +497,22 @@ int main()
 
         const ecs::entity e7 = ecs::entity(7, 1);
         const ecs::entity e9 = ecs::entity(9, 2);
-        remap.set(3, e7, 11);
-        remap.set(100000, e9, 22);
+        remap.set(3, e7);
+        remap.set(100000, e9);
         t_check("条目数", remap.size() == 2 && !remap.empty());
 
         ecs::entity out{};
         t_check("低 id 命中", remap.find(3, out) && out.index() == 7);
         t_check("高 id 命中", remap.find(100000, out) && out.index() == 9);
         t_check("中间空洞未命中", !remap.find(4, out));
-        t_check("版本一致", remap.version(3) == 11 && remap.version(100000) == 22);
-        t_check("未命中版本为 0", remap.version(4) == 0);
         t_check("新实体标记", remap.is_new_entity(7) && remap.is_new_entity(9)
                                   && !remap.is_new_entity(8));
 
-        remap.set(3, ecs::entity(8, 3), 33);
-        t_check("同 id 覆盖", remap.size() == 2 && remap.version(3) == 33
+        remap.set(3, ecs::entity(8, 3));
+        t_check("同 id 覆盖", remap.size() == 2
                                   && remap.find(3, out) && out.index() == 8);
 
-        remap.set(0xFFFFFFFFu, e7, 1);
+        remap.set(0xFFFFFFFFu, e7);
         t_check("超范围旧 id 丢弃", remap.size() == 2 && !remap.find(0xFFFFFFFFu, out));
     }
 
@@ -575,7 +571,7 @@ int main()
         t_check("写入失败码为 io_failed", write_error.is_code(om_err_io_failed));
     }
 
-    t_section(24, "append/merge 失败回滚");
+    t_section(24, "append 失败回滚");
     {
         ecs::manager source;
         auto e1 = source.create_entity();
@@ -608,10 +604,9 @@ int main()
 
         const serialize::load_mode modes[] = {
             serialize::load_mode::append,
-            serialize::load_mode::merge,
         };
-        const char* names[] = {"append", "merge"};
-        for (size_t i = 0; i < 2; ++i)
+        const char* names[] = {"append"};
+        for (size_t i = 0; i < 1; ++i)
         {
             ecs::manager target;
             const auto existing = target.create_entity();

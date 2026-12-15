@@ -19,7 +19,7 @@ The module has two parts. **Object and array serialization** does not depend on 
 | Entity enumeration and rebuild | runtime entity enumeration, index-order-preserving rebuild |
 | Selective filtering | filter archive contents by condition |
 | Statistics and export | statistics, cross-language schema export |
-| Encoders | abstract interface + JSON / binary / Protobuf / FlatBuffers |
+| Encoders | abstract interface + JSON / Protobuf / FlatBuffers |
 | Safety utilities | safety limits, base64 / RLE / CRC32C |
 
 > Threading contract: the module is single-threaded and performs no internal synchronization. Call type registration, saving, and loading from a single thread; for cross-thread access, lock externally or serialize through the thread module.
@@ -85,7 +85,7 @@ Namespace \`serialize\`. The unified serialization entry; failable interfaces re
 | \`last_stats()\` | Statistics of the last archive, returns nullptr when no world is bound |
 | \`world()\` / \`objects()\` | Accessors for the underlying \`full_archive\` / \`object_archive\` |
 
-\`fmt\` is \`archive_format::json\` (default) / \`binary\` / \`protobuf\` / \`flatbuffer\`; loading detects the format automatically. Object and array loading performs a structural validation (\`codec->validate\`) after format detection and before decoding; structurally corrupted payloads are rejected as a whole with error code \`om_err_decode_failed\`. String loading (\`load_object\` / \`load_array\` / \`load_world\`) validates the payload size before decoding and rejects anything exceeding \`max_file_size\` with \`om_err_capacity_exceeded\`, consistent with file loading.
+\`fmt\` is \`archive_format::json\` (default) / \`protobuf\` / \`flatbuffer\`; loading detects the format automatically. Object and array loading performs a structural validation (\`codec->validate\`) after format detection and before decoding; structurally corrupted payloads are rejected as a whole with error code \`om_err_decode_failed\`. String loading (\`load_object\` / \`load_array\` / \`load_world\`) validates the payload size before decoding and rejects anything exceeding \`max_file_size\` with \`om_err_capacity_exceeded\`, consistent with file loading.
 
 ### 12.3 Usage example
 
@@ -208,20 +208,19 @@ Each encoder implements the following interfaces, independent of format.
 | \`get_codec(fmt_idx)\` | Get encoder by \`codec_index\` |
 | \`detect_codec(data)\` | Detect automatically and return the encoder |
 
-\`codec_index\`: \`json=0\` / \`binary=1\` / \`protobuf=2\` / \`flatbuffer=3\`.
+\`codec_index\`: \`json=0\` / \`protobuf=1\` / \`flatbuffer=2\`.
 
-### 12.7 The four built-in encoders
+### 12.7 The three built-in encoders
 
 | Encoder | Format identifier | Field identification |
 |--------|---------|------------|
 | \`json_codec\` | first character \`{\` | Field name |
-| \`binary_codec\` | \`LCE1\` | Field name |
 | \`protobuf_codec\` | none (determined by wire structure) | Field number = write order |
 | \`flatbuffer_codec\` | file_identifier \`LCFB\` | Field number = write order |
 
-JSON / binary read and write by field name; Protobuf / FlatBuffers do not rely on key names — they assign field numbers by write order and advance in the same order when reading, so any key names (including non-ECS data) round-trip correctly. For long-term archives, do not reorder or delete existing fields; new fields should be appended at the end.
+JSON reads and writes by field name; Protobuf / FlatBuffers do not rely on key names — they assign field numbers by write order and advance in the same order when reading, so any key names (including non-ECS data) round-trip correctly. For long-term archives, do not reorder or delete existing fields; new fields should be appended at the end.
 
-FlatBuffers have a nesting depth limit of 64 (exceeding it sets an error); \`skip_value\` skips the current value (including nested objects / arrays); the encoded vector element width is the maximum scalar width among the elements, so mixed-width scalar vectors are not truncated.
+FlatBuffers have a nesting depth limit of 64 (exceeding it sets an error); \`skip_value\` skips the current value (including nested objects / arrays); the encoded width of array elements can be declared explicitly with \`set_element_size\`, defaulting to the maximum scalar width among the elements so mixed-width scalar vectors are not truncated.
 
 ### 12.8 json_writer interface
 
@@ -277,7 +276,7 @@ Numbers must be consumed completely — a partial parse sets an error; object / 
 
 ### 12.11 Reflection field layer (field_codec)
 
-The four formats share the same reflection field implementation.
+The three formats share the same reflection field implementation.
 
 | Field type | Handling |
 |---------|---------|
@@ -427,7 +426,7 @@ Root structure of the JSON format:
 - \`d\`: component payload (same as 12.14)
 - Official JSON values: \`NaN\` / \`Infinity\` are mapped to \`null\` and read back as default values
 
-Component blocks in JSON / binary archives are dispatched by type name, so reordering blocks still lands them correctly; unknown or duplicate component keys are rejected under \`strict\` and skipped (counted in \`skipped_count\`) under \`best_effort\`. Protobuf / FlatBuffers dispatch by field number in write order.
+Component blocks in JSON archives are dispatched by type name, so reordering blocks still lands them correctly; unknown or duplicate component keys are rejected under \`strict\` and skipped (counted in \`skipped_count\`) under \`best_effort\`. Protobuf / FlatBuffers dispatch by field number in write order.
 
 Coverage: live entities (including entities without components), all entity state fields, all registered template components, trivially-destructible runtime def components, metadata and component version tables; transient queues and system tables are out of scope. The object representation of non-trivially-destructible def components cannot be persisted directly as bytes; saving explicitly returns an unsupported error.
 
@@ -457,7 +456,7 @@ Across compilers \`typeid(T).name()\` is not consistent; use stable names to gua
 | \`register_type_alias<T>(old_name)\` | Register an old-name alias (old name → T, \`nullptr\` safely ignored) |
 | \`register_type_alias_checked<T>(old_name)\` | Same, returns an \`operating_message\` (error codes as for checked name registration) |
 | \`lookup_type_name(type_id)\` / \`lookup_type_id(name)\` | Name ↔ id lookup |
-| \`register_entity_field<T>(field_name)\` | Register an entity reference field (remapped automatically on load), returns an \`operating_message\`: \`nullptr\` → \`om_err_null_pointer\`, field not found → \`om_err_not_found\`, field not of \`ecs::entity\` type → \`om_err_invalid_argument\` |
+| \`register_entity_field<T>(field_name)\` | Register an entity reference field (entity scalar or entity array; remapped automatically on load), returns an \`operating_message\`: \`nullptr\` → \`om_err_null_pointer\`, field not found → \`om_err_not_found\`, field not of \`ecs::entity\` or a valid entity array type → \`om_err_invalid_argument\` |
 | \`register_enum<T>()\` / \`lookup_enum_underlying(type_id)\` | Enum underlying type registration / lookup |
 
 Types without a registered stable name and without reflection fall back to \`typeid(T).name()\`, which is unstable across compilers/platforms and is only a fallback; always register a stable name for cross-platform archives.
@@ -480,9 +479,7 @@ Multiple conditions are combined with AND, applied via \`m.world()->set_filter(&
 |------|------|
 | \`load_mode::replace\` | Calls \`manager::clear()\` first, then rebuilds in archive index order; restores the original world on failure (default) |
 | \`load_mode::append\` | Keeps existing entities and appends the load (order not preserved) |
-| \`load_mode::merge\` | Same as append: appends archived entities as new entities; does not update or deduplicate existing entities (reserved for future semantics) |
-
-If \`append/merge\` loading fails, entities and components created by that attempt are rolled back while existing entities remain unchanged; side effects of external callbacks are outside the rollback scope. \`replace\` preserves the original world on failure (restored to its pre-load state); this requires every component in the original world to be serializable, otherwise the load is rejected with \`om_err_unsupported_operation\` before clearing and the world is unchanged.
+If \`append\` loading fails, entities and components created by that attempt are rolled back while existing entities remain unchanged; side effects of external callbacks are outside the rollback scope. \`replace\` preserves the original world on failure (restored to its pre-load state); this requires every component in the original world to be serializable, otherwise the load is rejected with \`om_err_unsupported_operation\` before clearing and the world is unchanged.
 
 ### 12.22 Archive metadata
 
@@ -490,7 +487,7 @@ If \`append/merge\` loading fails, entities and components created by that attem
 
 ### 12.24 Load policy
 
-\`strict\` (default) fails on the first error; \`best_effort\` skips corrupted components and continues, with the skip count recorded in \`last_stats().skipped_count\`. When a user \`from_json\` returns a bool-convertible value, \`false\` is treated as a load failure (\`strict\` rejects, \`best_effort\` skips and counts); a \`void\` return is treated as success. Under \`strict\`, a component referencing an unknown entity (remap failure) is rejected, consistent with def components. \`best_effort\` skipping of unknown values applies only to formats with type information such as JSON; the binary format has no type information and cannot skip unknown values, so encountering one fails the load (\`best_effort\` degrades to rejection on unknown values in binary).
+\`strict\` (default) fails on the first error; \`best_effort\` skips corrupted components and continues, with the skip count recorded in \`last_stats().skipped_count\`. When a user \`from_json\` returns a bool-convertible value, \`false\` is treated as a load failure (\`strict\` rejects, \`best_effort\` skips and counts); a \`void\` return is treated as success. Under \`strict\`, a component referencing an unknown entity (remap failure) is rejected, consistent with def components. \`best_effort\` supports JSON only; other formats are rejected at the load entry with \`om_err_unsupported_operation\`.
 
 ### 12.25 Checksum and encryption
 
@@ -512,7 +509,7 @@ Compatible with data that has no checksum enabled: data without the \`LCCS\` pre
 
 Safety utilities provide \`rle_compress\` / \`rle_decompress\`.
 
-Compression is symmetric: once a decompression callback (\`decompress_fn\`) is configured, the load side always decompresses before validating/decoding, without sniffing the payload's leading bytes; the checksum sits inside the compression envelope. Compressed output beginning with magic such as \`LCE1\` / \`LCCS\` still round-trips correctly.
+Compression is symmetric: once a decompression callback (\`decompress_fn\`) is configured, the load side always decompresses before validating/decoding, without sniffing the payload's leading bytes; the checksum sits inside the compression envelope. Compressed output beginning with magic such as \`LCCS\` still round-trips correctly.
 
 ### 12.27 Progress callback and statistics
 
@@ -531,7 +528,7 @@ Statistics are reset on a failed save; \`archive_version\` is reset to zero on a
 |---------|------|---------|
 | No \`to_json\` / \`from_json\` provided, and not reflected, not trivially copyable | Payload is empty, loading is skipped | Provide both methods, register reflection, or ensure trivially copyable |
 | \`to_json\` and \`from_json\` fields inconsistent | Data loss | Keep fields consistent on both sides |
-| Component types or order registered for save and load differ (Protobuf / FlatBuffers) | Component table fields misaligned | \`register_components\` consistent on both sides; JSON / binary dispatch by name and are unaffected by order |
+| Component types or order registered for save and load differ (Protobuf / FlatBuffers) | Component table fields misaligned | \`register_components\` consistent on both sides; JSON dispatches by name and is unaffected by order |
 | Loading across compilers without registering a stable name | Type names do not match | Register a stable name with \`register_type_name\` |
 | \`load_array<U>\` after \`save_array<T>\` (T/U identical layout, different types) | Silently reinterpreted as U, no error | Caller keeps save/load types consistent |
 | Component contains an entity reference field that is not registered | The reference points to an old index | Register with \`register_entity_field<T>(field_name)\` |

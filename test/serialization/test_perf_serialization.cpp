@@ -44,10 +44,10 @@ int main()
 
         std::string bin;
         ms = t_bench_best_ms([&]() {
-            save_error = fa.save_to_string(bin, archive_format::binary);
+            save_error = fa.save_to_string(bin, archive_format::flatbuffer);
             g_sink += bin.size();
         }, 3);
-        t_perf("save binary", N, ms);
+        t_perf("save flatbuffer", N, ms);
     }
 
     t_section(2, "加载");
@@ -67,7 +67,7 @@ int main()
             sa.set_checksum_enabled(false);
             operating_message save_error;
             save_error = sa.save_to_string(json, archive_format::json);
-            save_error = sa.save_to_string(bin, archive_format::binary);
+            save_error = sa.save_to_string(bin, archive_format::flatbuffer);
         }
 
         double ms = t_bench_best_ms([&]() {
@@ -90,7 +90,7 @@ int main()
             load_error = da.load_from_string(bin); const bool r = !load_error;
             g_sink += r ? 1 : 0;
         }, 3);
-        t_perf("load binary", N, ms);
+        t_perf("load flatbuffer", N, ms);
     }
 
     return t_end("serialization 性能 ");

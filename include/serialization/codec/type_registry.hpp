@@ -48,19 +48,12 @@ struct codec_bridge
         {
             case archive_format::json:
                 return get_codec(codec_index::json);
-            case archive_format::binary:
-                return get_codec(codec_index::binary);
             case archive_format::protobuf:
                 return get_codec(codec_index::protobuf);
             case archive_format::flatbuffer:
                 return get_codec(codec_index::flatbuffer);
         }
         return get_codec(codec_index::json);
-    }
-
-    [[nodiscard]] static bool is_binary_format(std::string_view data) noexcept
-    {
-        return data.size() >= 4 && std::memcmp(data.data(), "LCE1", 4) == 0;
     }
 
     operating_message wrap_save(std::string& out) noexcept
@@ -89,11 +82,22 @@ struct codec_bridge
         return error;
     }
 
-    operating_message unwrap_load(std::string& content) noexcept
+    // max_size: 变换链每一步产物的尺寸上限; 0 表示不检查。
+    // 入口的 max_file_size 门只约束磁盘字节, 解压/解密后的放大必须在每步后复查。
+    operating_message unwrap_load(std::string& content, size_t max_size = 0) noexcept
     {
+        auto too_large = [max_size](const std::string& s) noexcept {
+            return max_size != 0 && s.size() > max_size;
+        };
         if (on_load_cb != nullptr)
         {
             on_load_cb(content);
+            if (too_large(content))
+            {
+                operating_message error;
+                error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
+                return error;
+            }
         }
         if (content.empty())
         {
@@ -108,6 +112,12 @@ struct codec_bridge
             {
                 operating_message error;
                 error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
+                return error;
+            }
+            if (too_large(content))
+            {
+                operating_message error;
+                error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
                 return error;
             }
         }
@@ -136,6 +146,12 @@ struct codec_bridge
                 error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
                 return error;
             }
+            if (too_large(content))
+            {
+                operating_message error;
+                error.write_failure(om_err_capacity_exceeded.code, msg_level::warn, msg::here());
+                return error;
+            }
             if (enable_checksum)
             {
                 if (require_checksum
@@ -161,7 +177,11 @@ struct codec_bridge
         std::string wrapped;
         wrapped.reserve(out.size() + 8);
         wrapped.append("LCCS", 4);
-        wrapped.append(reinterpret_cast<const char*>(&cs), 4);
+        // 固定小端序写入, 保证跨平台存档可互读
+        for (int i = 0; i < 4; ++i)
+        {
+            wrapped.push_back(static_cast<char>((cs >> (i * 8)) & 0xFFu));
+        }
         wrapped.append(out);
         out = std::move(wrapped);
     }
@@ -177,7 +197,11 @@ struct codec_bridge
             return operating_message{};
         }
         uint32_t stored_cs = 0;
-        std::memcpy(&stored_cs, content.data() + 4, 4);
+        for (int i = 0; i < 4; ++i)
+        {
+            stored_cs |= static_cast<uint32_t>(
+                static_cast<unsigned char>(content.data()[4 + i])) << (i * 8);
+        }
         const size_t payload_len = content.size() - 8;
         uint32_t actual_cs = compute_crc32c(content.data() + 8, payload_len);
         if (stored_cs != actual_cs)
@@ -206,6 +230,8 @@ struct entity_field_info {
     int         type_id;
     std::string field_name;
     uint32_t    offset;
+    uint32_t    total_elements;   // 0 表示标量字段, >0 表示实体引用数组
+    uint32_t    element_stride;
 };
 
 inline id_table<dense<entity_field_info>>& entity_field_registry() noexcept
@@ -217,8 +243,8 @@ inline id_table<dense<entity_field_info>>& entity_field_registry() noexcept
 // 运行时类型工厂条目: 类型擦除的归档加载入口 + 用户 to_json 入口
 struct type_factory_entry {
     int          type_id;
-    std::string_view name;
-    bool(*archive_load_fn)(load_context&, archive_reader&, uint32_t saved_cv);
+    std::string  name;
+    bool(*archive_load_fn)(load_context&, archive_reader&);
     bool         has_user_json;
     std::string(*json_to_fn)(const void* p);
     size_t       type_size;
@@ -242,7 +268,7 @@ inline uint32_t ensure_factory_entry(int tid, std::string_view name,
     }
     type_factory_entry entry{};
     entry.type_id = tid;
-    entry.name = name;
+    entry.name.assign(name.data(), name.size());
     entry.type_size = type_size;
     entry.is_trivially_copyable = trivial;
     (void)reg.ensure(tid, entry);
@@ -357,7 +383,7 @@ void register_enum() noexcept
     return em != nullptr ? em->underlying_type_id : -1;
 }
 
-// 实体引用字段注册: 仅接受 entity 类型字段, 非法输入逐项上报
+// 实体引用字段注册: 接受 entity 标量或 entity 数组字段, 非法输入逐项上报
 template<typename T>
 [[nodiscard]] operating_message register_entity_field(const char* field_name) noexcept
 {
@@ -384,6 +410,14 @@ template<typename T>
         result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
         return result;
     }
+    const bool is_array = fm->array_rank > 0;
+    if (is_array && (fm->total_elements == 0 || fm->element_stride != sizeof(ecs::entity)))
+    {
+        result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
+        return result;
+    }
+    const uint32_t total_elements = is_array ? fm->total_elements : 0u;
+    const uint32_t element_stride = is_array ? fm->element_stride : static_cast<uint32_t>(sizeof(ecs::entity));
     int tid = type_id::get_type_id<T>();
     auto& reg = detail::entity_field_registry();
     dense<detail::entity_field_info>* fields = reg.find(tid);
@@ -402,10 +436,12 @@ template<typename T>
         if (std::string_view((*fields)[i].field_name) == field_name)
         {
             (*fields)[i].offset = fm->offset;
+            (*fields)[i].total_elements = total_elements;
+            (*fields)[i].element_stride = element_stride;
             return result;
         }
     }
-    fields->emplace_back(detail::entity_field_info{tid, field_name, fm->offset});
+    fields->emplace_back(detail::entity_field_info{tid, field_name, fm->offset, total_elements, element_stride});
     return result;
 }
 
@@ -421,4 +457,3 @@ template<typename T>
 }
 
 } // namespace serialize
-

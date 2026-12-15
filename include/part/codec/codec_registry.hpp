@@ -4,7 +4,6 @@
 
 #include "archive_codec.hpp"
 #include "codec_json.hpp"
-#include "codec_binary.hpp"
 #include "codec_protobuf.hpp"
 #include "codec_flatbuffer.hpp"
 #include "../dense.hpp"
@@ -22,14 +21,12 @@ class codec_registry
     dense<const archive_codec*> codecs_;
 
     codec_registry() noexcept {
-        // 注册内置格式: JSON / Binary / Protobuf / FlatBuffer
+        // 注册内置格式: JSON / Protobuf / FlatBuffer
         static json_codec       json_c;
-        static binary_codec     bin_c;
         static protobuf_codec   pb_c;
         static flatbuffer_codec fb_c;
 
         codecs_.emplace_back(&json_c);
-        codecs_.emplace_back(&bin_c);
         codecs_.emplace_back(&pb_c);
         codecs_.emplace_back(&fb_c);
     }
@@ -68,7 +65,7 @@ public:
         return nullptr;
     }
 
-    // 按索引获取 (0=JSON, 1=Binary, 2=Protobuf, 3=FlatBuffer)
+    // 按索引获取 (0=JSON, 1=Protobuf, 2=FlatBuffer)
     [[nodiscard]] const archive_codec* get(size_t idx) const noexcept {
         return idx < codecs_.size() ? codecs_[idx] : nullptr;
     }
@@ -79,9 +76,8 @@ public:
 // 格式枚举 (与 codec_registry 索引对应)
 namespace codec_index {
     constexpr size_t json        = 0;
-    constexpr size_t binary      = 1;
-    constexpr size_t protobuf    = 2;
-    constexpr size_t flatbuffer  = 3;
+    constexpr size_t protobuf    = 1;
+    constexpr size_t flatbuffer  = 2;
 }
 
 // 按格式枚举获取 codec

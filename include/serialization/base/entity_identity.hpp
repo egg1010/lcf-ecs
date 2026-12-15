@@ -158,7 +158,7 @@ inline bool rebuild_entities(ecs::manager& mgr, const saved_entity_set& saved,
             continue;
         }
         em.set_version_at(s.index, s.version);
-        remap.set(s.index, ecs::entity(s.index, s.version), s.version);
+        remap.set(s.index, ecs::entity(s.index, s.version));
         ecs::entity_state& st = mgr.get_entity_state_by_index(s.index);
         st.flags = s.flags;
         st.tag = s.tag;
@@ -186,7 +186,7 @@ inline bool append_entities(ecs::manager& mgr, const saved_entity_set& saved,
     {
         const saved_entity& s = saved.entries[k];
         ecs::entity e = mgr.create_entity();
-        remap.set(s.index, e, s.version);
+        remap.set(s.index, e);
         ecs::entity_state& st = mgr.get_entity_state_by_index(e.index());
         st.flags = s.flags;
         st.tag = s.tag;
@@ -254,10 +254,22 @@ inline bool read_entities(archive_reader& r, size_t max_entity_count,
         saved.add(s);
     }
     r.leave_array();
-    return !r.has_error();
+    if (r.has_error())
+    {
+        return false;
+    }
+    // 防止稀疏 index 放大: 重建会按 max_index 预分配实体状态与组件槽位,
+    // 存档中几十字节即可触发千万级分配。要求最大索引与实体数量成比例
+    // (允许常见删除后的空洞), 而不是仅受 max_entity_count 约束。
+    const size_t slack = 4096;
+    const size_t budget = saved.entries.size() * 64 + slack;
+    if (saved.max_index > budget)
+    {
+        return false;
+    }
+    return true;
 }
 
 } // namespace entity_identity
 
 } // namespace serialize
-

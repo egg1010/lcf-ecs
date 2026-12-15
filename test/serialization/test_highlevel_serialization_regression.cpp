@@ -19,6 +19,7 @@ struct ser_alias { int x; int f1; };
 struct ser_widths { uint8_t b; uint16_t s; uint32_t w; };
 struct ser_ref { uint64_t ref; int count; };
 struct ser_ent { ecs::entity e; };
+struct ser_ent_arr { ecs::entity refs[3]; int count; };
 struct ser_simple { int v; };
 struct ser_dedup { int ab_dash; int ab_under; };
 struct ser_dup_a { int v; };
@@ -92,6 +93,9 @@ void register_reflection()
     s.register_member_runtime<ser_ref>("ser_ref", "count", &ser_ref::count);
     s.register_type_only<ser_ent>("ser_ent");
     s.register_member_runtime<ser_ent>("ser_ent", "e", &ser_ent::e);
+    s.register_type_only<ser_ent_arr>("ser_ent_arr");
+    s.register_member_runtime<ser_ent_arr>("ser_ent_arr", "refs", &ser_ent_arr::refs);
+    s.register_member_runtime<ser_ent_arr>("ser_ent_arr", "count", &ser_ent_arr::count);
     s.register_type_only<ser_simple>("ser_simple");
     s.register_member_runtime<ser_simple>("ser_simple", "v", &ser_simple::v);
     s.register_type_only<ser_dedup>("ser_dedup");
@@ -276,6 +280,11 @@ int main()
         t_check("uint64 字段非 entity 类型被拒", !bad64 && bad64.is_code(om_err_invalid_argument));
         const operating_message good = serialize::register_entity_field<ser_ent>("e");
         t_check("entity 字段注册成功", good);
+        const operating_message good_arr = serialize::register_entity_field<ser_ent_arr>("refs");
+        t_check("entity 数组字段注册成功", good_arr);
+        const operating_message bad_arr = serialize::register_entity_field<ser_ent_arr>("count");
+        t_check("int 数组字段注册为 entity 引用被拒", !bad_arr
+                && bad_arr.is_code(om_err_invalid_argument));
 
         ecs::manager src;
         const auto e = src.create_entity();
@@ -291,6 +300,39 @@ int main()
         t_check("ref 组件加载成功", reader.load_from_string(data));
         ser_ref out{};
         t_check("count 未被当作引用破坏", first_value(target, out) && out.count == 42);
+
+        ecs::manager arr_src;
+        const auto r0 = arr_src.create_entity();
+        const auto r1 = arr_src.create_entity();
+        const auto r2 = arr_src.create_entity();
+        ser_ent_arr arr_comp{};
+        arr_comp.refs[0] = r0;
+        arr_comp.refs[1] = r1;
+        arr_comp.refs[2] = r2;
+        arr_comp.count = 7;
+        (void)arr_src.add(r2, arr_comp);
+        serialize::full_archive arr_writer(arr_src);
+        arr_writer.register_components<ser_ent_arr>();
+        arr_writer.set_checksum_enabled(false);
+        std::string arr_data;
+        t_check("entity 数组组件存档成功",
+                arr_writer.save_to_string(arr_data, serialize::archive_format::json));
+        ecs::manager arr_target;
+        (void)arr_target.create_entity();
+        serialize::full_archive arr_reader(arr_target);
+        arr_reader.register_components<ser_ent_arr>();
+        arr_reader.set_load_mode(serialize::load_mode::append);
+        t_check("entity 数组组件加载成功", arr_reader.load_from_string(arr_data));
+        ser_ent_arr arr_out{};
+        t_check("entity 数组字段读写完整",
+                first_value(arr_target, arr_out) && arr_out.count == 7);
+        t_check("entity 数组引用全部重映射",
+                arr_target.is_entity_valid(arr_out.refs[0])
+                && arr_target.is_entity_valid(arr_out.refs[1])
+                && arr_target.is_entity_valid(arr_out.refs[2])
+                && arr_out.refs[0].index() != arr_comp.refs[0].index()
+                && arr_out.refs[1].index() != arr_comp.refs[1].index()
+                && arr_out.refs[2].index() != arr_comp.refs[2].index());
     }
 
     t_section(5, "replace 失败保留原世界");
@@ -487,9 +529,9 @@ int main()
                 && !serialize::field_codec::field_number_matches("f01", 1));
     }
 
-    t_section(13, "压缩对称 (ZZZZ/LCE1/LCCS 前缀)");
+    t_section(13, "压缩对称 (ZZZZ/XXXX/LCCS 前缀)");
     {
-        const char* prefixes[] = {"ZZZZ", "LCE1", "LCCS"};
+        const char* prefixes[] = {"ZZZZ", "XXXX", "LCCS"};
         for (size_t i = 0; i < 3; ++i)
         {
             g_prefix = prefixes[i];
@@ -516,8 +558,8 @@ int main()
     t_section(15, "FlatBuffer 标量宽度");
     {
         const std::string fbs = serialize::schema_export::to_fbs<ser_widths>();
-        t_check("uint8 -> ubyte", fbs.find("b:ubyte;") != std::string::npos);
-        t_check("uint16 -> ushort", fbs.find("s:ushort;") != std::string::npos);
+        t_check("uint8 -> uint", fbs.find("b:uint;") != std::string::npos);
+        t_check("uint16 -> uint", fbs.find("s:uint;") != std::string::npos);
         t_check("uint32 -> uint", fbs.find("w:uint;") != std::string::npos);
     }
 
@@ -610,6 +652,46 @@ int main()
         const operating_message r = w.save_to_string(data, serialize::archive_format::json);
         t_check("未反射非平凡类型保存不支持(兜底不崩溃)", !r
                 && r.is_code(om_err_unsupported_operation));
+    }
+
+    t_section(20, "顶层键名一致性与失败回滚");
+    {
+        const std::string base = make_health_archive(55);
+        ecs::manager target;
+        const auto existing = target.create_entity();
+        (void)target.add(existing, ser_health{77});
+        serialize::full_archive reader(target);
+        reg_world(reader);
+
+        std::string bad_version = base;
+        const std::string version_key = "\"version\":1";
+        const size_t vpos = bad_version.find(version_key);
+        t_check("定位顶层 version 键", vpos != std::string::npos);
+        if (vpos != std::string::npos)
+        {
+            bad_version.replace(vpos, version_key.size(), "\"ver\":1");
+        }
+        const operating_message bad_r1 = reader.load_from_string(bad_version);
+        t_check("顶层键名错误拒载", !bad_r1 && bad_r1.is_code(om_err_decode_failed));
+        t_check("顶层键名错误保留原世界",
+                target.alive_count() == 1 && target.is_entity_valid(existing)
+                && target.get_ptr<ser_health>(existing) != nullptr
+                && target.get_ptr<ser_health>(existing)->hp == 77);
+
+        std::string bad_components = base;
+        const std::string components_key = "\"components\":";
+        const size_t cpos = bad_components.find(components_key);
+        t_check("定位顶层 components 键", cpos != std::string::npos);
+        if (cpos != std::string::npos)
+        {
+            bad_components.replace(cpos, components_key.size(), "\"comps\":");
+        }
+        const operating_message bad_r2 = reader.load_from_string(bad_components);
+        t_check("components 键名错误拒载", !bad_r2 && bad_r2.is_code(om_err_decode_failed));
+        t_check("components 键名错误保留原世界",
+                target.alive_count() == 1 && target.is_entity_valid(existing)
+                && target.get_ptr<ser_health>(existing) != nullptr
+                && target.get_ptr<ser_health>(existing)->hp == 77);
     }
 
     return t_end("serialization regression ");

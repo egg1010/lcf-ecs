@@ -972,6 +972,16 @@ inline constexpr bool has_raw_array_member_v =
     paren_init_supported_v &&
     (field_count_v<T> > paren_field_count_v<T>);
 
+// 基类含数据成员的聚合: 结构化绑定在 GCC/Clang 上无法分解
+// (both it and its base class have non-static data members).
+// 这类聚合必然不是 standard-layout (基类与派生类都有非静态数据成员),
+// 以此做保守判定, 引导调用方手工注册字段, 避免 cryptic 硬错误.
+template<typename T>
+inline constexpr bool aggregate_has_data_base_v =
+    std::is_aggregate_v<std::remove_cv_t<T>> &&
+    std::is_class_v<std::remove_cv_t<T>> &&
+    !std::is_standard_layout_v<std::remove_cv_t<T>>;
+
 // === 宏生成器 ===
 #define REFLECT_VAR(i, data) REFLECT_CAT(m, i)
 #define REFLECT_CALL(i, f) f(REFLECT_CAT(m, i), i);
@@ -1015,6 +1025,7 @@ inline constexpr bool has_bitfield_v = []() constexpr -> bool
     if constexpr (std::is_aggregate_v<type> &&
                   std::is_trivially_copyable_v<type> &&
                   std::is_default_constructible_v<type> &&
+                  !aggregate_has_data_base_v<type> &&
                   field_count_v<type> > 0 &&
                   !has_raw_array_member_v<type>)
     {
@@ -1031,6 +1042,16 @@ LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
 {
     using type = std::remove_cv_t<T>;
     constexpr size_t N = field_count_v<type>;
+    if constexpr (aggregate_has_data_base_v<type>)
+    {
+        static_assert(!aggregate_has_data_base_v<type>,
+                      "Aggregate has a base class with data members: structured binding "
+                      "cannot decompose it. Register manually with add_type<T>() + "
+                      "add_field<T,M>(name, &T::member) instead of add_aggregate_type<T>()");
+        return;
+    }
+    else
+    {
     static_assert(!exceeds_field_limit_v<type>,
                   "Field count exceeds REFLECT_MAX_FIELDS (max 256): "
                   "register the type with add_type and map all fields via add_fields");
@@ -1044,6 +1065,7 @@ LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
                   "add_field<T,M>(name, &T::member) instead of add_aggregate_type<T>()");
     if constexpr (N == 0) { return; }
     REFLECT_REPEAT1(REFLECT_MAX_FIELDS, REFLECT_BRANCH, ~)
+    }
 }
 
 #undef REFLECT_VAR

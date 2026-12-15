@@ -44,6 +44,13 @@ using invoker_func = void(*)(void* obj, const void* const* args, void* result, c
 
 namespace detail {
 
+// 反射类型身份统一按"去掉引用与顶层 cv"规范化: 方法形参/返回类型
+// 与调用点实参类型必须落到同一个 type_id, 否则带 const 的引用形参
+// (如 const std::string&) 会因 get_type_id<const T&> 与 get_type_id<T>
+// 是不同模板实例而永远解析失败。
+template<typename T>
+using canonical_type_t = std::remove_cv_t<std::remove_reference_t<T>>;
+
 // 方法签名 traits (提取 class_type / return_type / arg_count / is_const / is_static)
 template<typename MFnType>
 struct mfn_traits;
@@ -196,12 +203,95 @@ struct mfn_invoker_t<Fn, R(C::*)(Args...) const> {
     }
 };
 
+// noexcept 成员方法 invoker
+template<auto Fn, typename C, typename R, typename... Args>
+struct mfn_invoker_t<Fn, R(C::*)(Args...) noexcept> {
+    static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
+        if (!obj)
+        {
+            return;
+        }
+        C* self = static_cast<C*>(obj);
+        auto call = [self, args]<size_t... Is>(std::index_sequence<Is...>) -> R {
+            return (self->*Fn)(forward_arg<Args>(args[Is])...);
+        };
+        if constexpr (std::is_void_v<R>)
+        {
+            call(std::index_sequence_for<Args...>{});
+            (void)result;
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
+            new (result) R(call(std::index_sequence_for<Args...>{}));
+        }
+    }
+};
+
+// const noexcept 成员方法 invoker
+template<auto Fn, typename C, typename R, typename... Args>
+struct mfn_invoker_t<Fn, R(C::*)(Args...) const noexcept> {
+    static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
+        if (!obj)
+        {
+            return;
+        }
+        const C* self = static_cast<const C*>(obj);
+        auto call = [self, args]<size_t... Is>(std::index_sequence<Is...>) -> R {
+            return (self->*Fn)(forward_arg<Args>(args[Is])...);
+        };
+        if constexpr (std::is_void_v<R>)
+        {
+            call(std::index_sequence_for<Args...>{});
+            (void)result;
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
+            new (result) R(call(std::index_sequence_for<Args...>{}));
+        }
+    }
+};
+
 // 静态方法 invoker
 template<auto Fn, typename MFnType>
 struct sfn_invoker_t;
 
 template<auto Fn, typename R, typename... Args>
 struct sfn_invoker_t<Fn, R(*)(Args...)> {
+    static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
+        (void)obj;
+        auto call = [args]<size_t... Is>(std::index_sequence<Is...>) -> R {
+            return Fn(forward_arg<Args>(args[Is])...);
+        };
+        if constexpr (std::is_void_v<R>)
+        {
+            call(std::index_sequence_for<Args...>{});
+            (void)result;
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            static_assert(sizeof(R) == 0,
+                "reflect::invoke: reference return types are unsupported; return a pointer (T*) instead of T&");
+        }
+        else
+        {
+            new (result) R(call(std::index_sequence_for<Args...>{}));
+        }
+    }
+};
+
+// noexcept 静态方法 invoker
+template<auto Fn, typename R, typename... Args>
+struct sfn_invoker_t<Fn, R(*)(Args...) noexcept> {
     static void invoke(void* obj, const void* const* args, void* result, const void*) noexcept {
         (void)obj;
         auto call = [args]<size_t... Is>(std::index_sequence<Is...>) -> R {
@@ -414,7 +504,7 @@ struct sfn_ptr_invoker<R(*)(Args...) noexcept> {
 template<typename R>
 LCF_FORCE_INLINE int return_type_id() noexcept {
     if constexpr (std::is_void_v<R>) { return -1; }
-    else { return type_id::get_type_id<std::decay_t<R>>(); }
+    else { return type_id::get_type_id<canonical_type_t<R>>(); }
 }
 
 // 参数类型 id 列表生成器
@@ -423,7 +513,7 @@ dense<int> make_arg_ids() noexcept
 {
     dense<int> ids;
     ids.increase_capacity(sizeof...(Args));
-    (ids.emplace_back(type_id::get_type_id<std::decay_t<Args>>()), ...);
+    (ids.emplace_back(type_id::get_type_id<canonical_type_t<Args>>()), ...);
     return ids;
 }
 

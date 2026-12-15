@@ -57,15 +57,13 @@ struct serialize_limits : safety_limits {
 
 enum class archive_format : uint8_t {
     json,
-    binary,
     protobuf,
     flatbuffer
 };
 
 enum class load_mode : uint8_t {
     replace,
-    append,
-    merge // 当前等同 append, 预留独立语义
+    append
 };
 
 enum class load_policy : uint8_t {
@@ -85,7 +83,6 @@ struct archive_header {
 struct remap_entry
 {
     ecs::entity entity{};
-    uint32_t version{0};
 };
 
 struct entity_remap
@@ -99,13 +96,13 @@ struct entity_remap
     [[nodiscard]] size_t size() const noexcept { return map_.size(); }
     [[nodiscard]] bool empty() const noexcept { return map_.empty(); }
 
-    void set(uint32_t old_id, ecs::entity e, uint32_t ver) noexcept
+    void set(uint32_t old_id, ecs::entity e) noexcept
     {
         if (old_id > max_old_id)
         {
             return;
         }
-        (void)map_.ensure(static_cast<int>(old_id), remap_entry{e, ver});
+        (void)map_.ensure(static_cast<int>(old_id), remap_entry{e});
         const uint32_t nidx = e.index();
         if (new_mark.size() <= nidx)
         {
@@ -127,16 +124,6 @@ struct entity_remap
         }
         out = entry->entity;
         return true;
-    }
-
-    [[nodiscard]] uint32_t version(uint32_t old_id) const noexcept
-    {
-        if (old_id > max_old_id)
-        {
-            return 0;
-        }
-        const remap_entry* entry = map_.find(static_cast<int>(old_id));
-        return entry != nullptr ? entry->version : 0;
     }
 
     [[nodiscard]] bool is_new_entity(uint32_t new_idx) const noexcept
@@ -214,4 +201,3 @@ template<typename T>
 }
 
 } // namespace serialize
-

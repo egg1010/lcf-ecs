@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstddef>
+#include <cstring>
 
 // 300 个字段, 超过自动聚合遍历 256 上限
 struct wide_type
@@ -99,7 +100,8 @@ int main()
         t_check("继续追加 64 个字段", more_ok);
         t_check("字段数 == 364", m.get<wide_type>().field_count() == wide_count + 64);
         t_check("首字段指针不变", m.field<wide_type>(field_names[0]) == first);
-        t_check("首字段名不变", first != nullptr && first->name == field_names[0]);
+        t_check("首字段名不变", first != nullptr && first->name != nullptr
+                && std::strcmp(first->name, field_names[0]) == 0);
     }
 
     t_section(3, "字段查询与删除");

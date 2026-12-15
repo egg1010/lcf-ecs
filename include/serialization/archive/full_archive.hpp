@@ -197,7 +197,7 @@ inline void collect_reflected_types(int tid, dense<int>& ids) noexcept
     {
         return "int64";
     }
-    if (tid == type_id::get_type_id<uint64_t>())
+    if (tid == type_id::get_type_id<uint64_t>() || tid == type_id::get_type_id<ecs::entity>())
     {
         return "uint64";
     }
@@ -321,26 +321,19 @@ inline void append_proto_component(std::string& entries, std::string& container,
 
 [[nodiscard]] inline std::string fbs_scalar(int tid) noexcept
 {
-    // 按实际宽度映射 flatbuffers 标量, 避免窄整型被拓宽
-    if (tid == type_id::get_type_id<int8_t>())
+    // 窄整型在 wire 上按 32 位写出, schema 保持同一宽度
+    if (tid == type_id::get_type_id<int8_t>() || tid == type_id::get_type_id<int16_t>())
     {
-        return "byte";
-    }
-    if (tid == type_id::get_type_id<int16_t>())
-    {
-        return "short";
+        return "int";
     }
     if (tid == type_id::get_type_id<int32_t>())
     {
         return "int";
     }
-    if (tid == type_id::get_type_id<uint8_t>())
+    if (tid == type_id::get_type_id<uint8_t>()
+        || tid == type_id::get_type_id<uint16_t>())
     {
-        return "ubyte";
-    }
-    if (tid == type_id::get_type_id<uint16_t>())
-    {
-        return "ushort";
+        return "uint";
     }
     if (tid == type_id::get_type_id<uint32_t>())
     {
@@ -350,7 +343,7 @@ inline void append_proto_component(std::string& entries, std::string& container,
     {
         return "long";
     }
-    if (tid == type_id::get_type_id<uint64_t>())
+    if (tid == type_id::get_type_id<uint64_t>() || tid == type_id::get_type_id<ecs::entity>())
     {
         return "ulong";
     }
@@ -892,7 +885,7 @@ public:
             return error;
         }
         std::string content(data);
-        error = bridge_.unwrap_load(content);
+        error = bridge_.unwrap_load(content, limits_.max_file_size);
         if (!error)
         {
             return error;
@@ -901,6 +894,14 @@ public:
         if (codec == nullptr)
         {
             error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
+            return error;
+        }
+        // best_effort 依赖 reader 的 skip/recover 能力; 仅 JSON 完整支持,
+        // 其他格式在入口明确拒绝, 避免中途才因粘性错误整体失败。
+        if (load_policy_ == load_policy::best_effort
+            && codec != get_codec(codec_index::json))
+        {
+            error.write_failure(om_err_unsupported_operation.code, msg_level::warn, msg::here());
             return error;
         }
         operating_message verr;
@@ -931,7 +932,8 @@ public:
         }
         else
         {
-            stats_.total_bytes = content.size();
+            // 统计口径与保存侧一致: 最终落盘/输入字节 (含外层信封)
+            stats_.total_bytes = data.size();
         }
         return body_error;
     }
@@ -1060,6 +1062,22 @@ private:
     operating_message load_body(archive_reader& r) noexcept
     {
         operating_message error;
+        const auto decode_error = [&]() noexcept {
+            error.write_failure(om_err_decode_failed.code, msg_level::warn, msg::here());
+            return error;
+        };
+        const auto key_ok = [&](std::string_view name, size_t slot) noexcept {
+            const std::string_view key = r.next_key();
+            if (r.has_error() || key.empty())
+            {
+                return false;
+            }
+            if (r.uses_field_number_keys())
+            {
+                return field_codec::field_number_matches(key, slot);
+            }
+            return key == name;
+        };
         if (!r.enter_object())
         {
             if (r.has_error())
@@ -1070,24 +1088,45 @@ private:
             return error;
         }
 
-        (void)r.next_key();
+        if (!key_ok("version", 1))
+        {
+            return decode_error();
+        }
         const uint32_t archive_ver = r.read_u32();
+        if (r.has_error())
+        {
+            return decode_error();
+        }
         stats_.archive_version = archive_ver;
         if (archive_ver > header_.archive_version)
         {
             error.write_failure(om_err_version_mismatch.code, msg_level::warn, msg::here());
             return error;
         }
-        (void)r.next_key();
+        if (!key_ok("engine", 2))
+        {
+            return decode_error();
+        }
         const uint32_t engine_ver = r.read_u32();
+        if (r.has_error())
+        {
+            return decode_error();
+        }
         if (engine_ver > header_.engine_version)
         {
             error.write_failure(om_err_version_mismatch.code, msg_level::warn, msg::here());
             return error;
         }
 
-        (void)r.next_key();
+        if (!key_ok("meta", 3))
+        {
+            return decode_error();
+        }
         std::string meta_json(r.read_string_view());
+        if (r.has_error())
+        {
+            return decode_error();
+        }
         dense<detail::metadata_entry> loaded_metadata;
         json_reader mr(meta_json, true);
         if (!mr.enter_object())
@@ -1108,9 +1147,16 @@ private:
             return error;
         }
 
-        (void)r.next_key();
+        if (!key_ok("cv", 4))
+        {
+            return decode_error();
+        }
         dense<cv_pair> cv_list;
         std::string cv_json(r.read_string_view());
+        if (r.has_error())
+        {
+            return decode_error();
+        }
         json_reader cr(cv_json, true);
         if (!cr.enter_object())
         {
@@ -1134,7 +1180,10 @@ private:
             return error;
         }
 
-        (void)r.next_key();
+        if (!key_ok("entities", 5))
+        {
+            return decode_error();
+        }
         entity_identity::saved_entity_set saved;
         if (!entity_identity::read_entities(r, limits_.max_entity_count, saved))
         {
@@ -1177,7 +1226,22 @@ private:
         }
         stats_.entity_count = saved.entries.size();
 
-        (void)r.next_key();
+        if (!key_ok("components", 6))
+        {
+            if (load_mode_ != load_mode::replace)
+            {
+                entity_identity::rollback_appended_entities(mgr_, remap);
+            }
+            else if (have_snapshot)
+            {
+                const operating_message restore = restore_replace(replace_snapshot);
+                if (!restore)
+                {
+                    return restore;
+                }
+            }
+            return decode_error();
+        }
         if (!r.enter_object())
         {
             if (load_mode_ != load_mode::replace)
@@ -1226,6 +1290,7 @@ private:
         size_t processed = 0;
         dense<std::string> seen_blocks;
         const bool can_detect_end = r.has_object_end();
+        const bool wire_keys = r.uses_field_number_keys();
         while (can_detect_end || processed < total)
         {
             const std::string_view block_key = r.next_key();
@@ -1246,48 +1311,35 @@ private:
                     break;
                 }
             }
-            const detail::type_factory_entry* entry = detail::find_factory_by_name(block_key);
-            bool registered = entry != nullptr && entry->archive_load_fn != nullptr;
-            int def_tid = registered ? -1 : type_id::get_def_type_id(block_key);
-            bool known = registered || (def_tid > 0 && type_id::get_type_def(def_tid) != nullptr);
-            // wire 格式(protobuf/flatbuffer)键名为合成 fN, 按字段号定位写出序目标
-            if (!known && block_key.size() >= 2 && block_key[0] == 'f')
+            const detail::type_factory_entry* entry = nullptr;
+            bool registered = false;
+            int def_tid = -1;
+            bool known = false;
+            if (wire_keys)
             {
-                size_t num = 0;
-                bool numeric = true;
-                for (size_t ci = 1; ci < block_key.size(); ++ci)
+                // 线格式组件键必须按写出序 f1..fN 连续出现
+                if (processed >= total
+                    || !field_codec::field_number_matches(block_key, processed + 1))
                 {
-                    const char ch = block_key[ci];
-                    if (ch < '0' || ch > '9')
-                    {
-                        numeric = false;
-                        break;
-                    }
-                    num = num * 10 + static_cast<size_t>(ch - '0');
-                    if (num > targets.size())
-                    {
-                        numeric = false;
-                        break;
-                    }
+                    ok = false;
+                    break;
                 }
-                if (numeric && num >= 1 && num <= targets.size())
-                {
-                    const block_target& t = targets[num - 1];
-                    if (t.entry != nullptr)
-                    {
-                        entry = t.entry;
-                        registered = true;
-                    }
-                    else
-                    {
-                        def_tid = t.def_tid;
-                    }
-                    known = true;
-                }
+                const block_target& t = targets[processed];
+                entry = t.entry;
+                registered = entry != nullptr;
+                def_tid = t.def_tid;
+                known = registered || (def_tid > 0 && type_id::get_type_def(def_tid) != nullptr);
+            }
+            else
+            {
+                entry = detail::find_factory_by_name(block_key);
+                registered = entry != nullptr && entry->archive_load_fn != nullptr;
+                def_tid = registered ? -1 : type_id::get_def_type_id(block_key);
+                known = registered || (def_tid > 0 && type_id::get_type_def(def_tid) != nullptr);
             }
             if (duplicate || !known)
             {
-                if (!ctx.skip_errors())
+                if (!ctx.skip_errors() || wire_keys)
                 {
                     ok = false;
                     break;
@@ -1313,8 +1365,7 @@ private:
             bool block_ok = false;
             if (registered)
             {
-                const uint32_t saved_cv = find_cv(cv_list, entry->name);
-                block_ok = entry->archive_load_fn(ctx, r, saved_cv);
+                block_ok = entry->archive_load_fn(ctx, r);
             }
             else
             {
@@ -1333,6 +1384,15 @@ private:
             }
         }
         r.leave_object();
+        if (wire_keys && processed != total)
+        {
+            ok = false;
+        }
+        const std::string_view trailing = r.next_key();
+        if (!trailing.empty() || r.has_error())
+        {
+            ok = false;
+        }
 
         if (!ok || r.has_error())
         {
@@ -1371,4 +1431,3 @@ private:
 };
 
 } // namespace serialize
-

@@ -8,7 +8,7 @@ window.DOCS_DATA['codec'] = {
   order: 59,
   content: `## 59. codec — 编解码原语
 
-全局命名空间，头文件位于 \`part/codec/\`。提供归档读写抽象、四种内置格式与注册表，\`object_archive\` / \`full_archive\` 通过本层读写数据。
+全局命名空间，头文件位于 \`part/codec/\`。提供归档读写抽象、三种内置格式与注册表，\`object_archive\` / \`full_archive\` 通过本层读写数据。
 
 ### 59.1 archive_type — 值类型
 
@@ -76,33 +76,15 @@ window.DOCS_DATA['codec'] = {
 | \`get(index)\` | 按索引取编解码器 |
 | \`detect(data)\` | 按格式标识检测，未匹配回退 JSON |
 | \`count()\` | 已注册数量 |
-| \`codec_index::json\` / \`binary\` / \`protobuf\` / \`flatbuffer\` | 内置格式索引 0~3 |
+| \`codec_index::json\` / \`protobuf\` / \`flatbuffer\` | 内置格式索引 0~2 |
 | \`get_codec(fmt_idx)\` | 按索引取编解码器（自由函数） |
 | \`detect_codec(data)\` | 自动检测（自由函数） |
 
-内置编解码器类型：\`json_codec\` / \`binary_codec\` / \`protobuf_codec\` / \`flatbuffer_codec\`。
-
-### 59.6 binary_writer / binary_reader
-
-| 接口 | 说明 |
-|------|------|
-| \`binary_writer(reserve)\` | 构造，预分配写入缓冲 |
-| \`begin_object()\` / \`end_object()\` / \`begin_array(n)\` / \`end_array()\` | 结构占位 |
-| \`key(k)\` | 写入键 |
-| \`value(v)\` | 写入整数 / 浮点 / 布尔 / 字符串 |
-| \`value_trivial(v)\` | 写入平凡可拷贝对象 |
-| \`write_raw_bytes(data, len)\` | 写入原始字节 |
-| \`take()\` | 取出缓冲区 |
-| \`binary_reader(data)\` | 构造 |
-| \`read_u32()\` / \`read_u64()\` / \`read_i32()\` / \`read_i64()\` | 读取整数 |
-| \`read_f32()\` / \`read_f64()\` / \`read_bool()\` | 读取浮点 / 布尔 |
-| \`read_string_view()\` / \`read_string()\` | 读取字符串 |
-| \`read_trivial(out)\` | 读取平凡可拷贝对象 |
-| \`skip(n)\` / \`has_error()\` | 跳过字节 / 错误状态 |
+内置编解码器类型：\`json_codec\` / \`protobuf_codec\` / \`flatbuffer_codec\`。
 
 \`json_writer\` / \`json_reader\` 的接口见序列化页 12.8 与 12.9。
 
-### 59.7 使用示例
+### 59.6 使用示例
 
 \`\`\`cpp
 const archive_codec* codec = get_codec(codec_index::json);
@@ -125,7 +107,7 @@ if (reader->enter_object())
 detected->destroy_reader(reader);
 \`\`\`
 
-### 59.8 不要做什么
+### 59.7 不要做什么
 
 | 错误做法 | 问题 | 正确做法 |
 |---------|------|---------|

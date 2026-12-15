@@ -464,6 +464,7 @@ public:
     }
 
     [[nodiscard]] bool has_object_end() const noexcept override { return true; }
+    [[nodiscard]] bool uses_field_number_keys() const noexcept override { return true; }
     [[nodiscard]] bool at_end() noexcept override {
         return stack_.size() == 1 && stack_[0].p >= stack_[0].end;
     }

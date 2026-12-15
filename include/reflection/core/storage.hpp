@@ -143,6 +143,10 @@ public:
         {
             delete enum_entries_[i];
         }
+        for (size_t i = 0; i < owned_names_.size(); ++i)
+        {
+            delete[] owned_names_[i];
+        }
     }
 
     storage(const storage&) = delete;
@@ -154,6 +158,10 @@ public:
     template<typename T>
     void register_type(const char* name) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!ensure_type_slot_index(tid))
         {
@@ -162,13 +170,21 @@ public:
         type_meta* existing = type_entries_[tid];
         if (existing != nullptr)
         {
+            if (existing->state != static_cast<uint8_t>(type_state::live))
+            {
+                return;
+            }
+            if (existing->name == nullptr && name != nullptr)
+            {
+                bind_name(existing, name);
+            }
             if (existing->field_count == 0)
             {
                 // 与 publish_meta 守卫一致: 非聚合/不可默认构造时优雅跳过
                 if constexpr (std::is_aggregate_v<T> && std::is_default_constructible_v<T>
                               && detail::field_count_v<T> > 0)
                 {
-                    traverse_aggregate_fields<T>(existing);
+                    (void)traverse_aggregate_fields<T>(existing);
                 }
             }
             return;
@@ -180,6 +196,10 @@ public:
     template<typename T>
     void register_type_only(const char* name) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!ensure_type_slot_index(tid))
         {
@@ -188,6 +208,10 @@ public:
         type_meta* existing = type_entries_[tid];
         if (existing != nullptr)
         {
+            if (existing->state != static_cast<uint8_t>(type_state::live))
+            {
+                return;
+            }
             if (existing->name == nullptr && name != nullptr)
             {
                 bind_name(existing, name);
@@ -201,6 +225,14 @@ public:
     template<typename T, bool Traverse>
     type_meta* publish_meta(int tid, const char* name) noexcept
     {
+        if (frozen_ || !ensure_type_slot_index(tid))
+        {
+            return nullptr;
+        }
+        if (type_entries_[tid] != nullptr)
+        {
+            return nullptr;
+        }
         type_meta* m = new (std::nothrow) type_meta{};
         if (m == nullptr)
         {
@@ -211,7 +243,11 @@ public:
         if constexpr (Traverse && std::is_aggregate_v<T> && std::is_default_constructible_v<T>
                       && detail::field_count_v<T> > 0)
         {
-            traverse_aggregate_fields<T>(m);
+            if (!traverse_aggregate_fields<T>(m))
+            {
+                delete m;
+                return nullptr;
+            }
         }
         m->state = static_cast<uint8_t>(type_state::live);
 
@@ -226,6 +262,10 @@ public:
     void register_field_runtime(const char* name, M T::*ptr,
         const std::source_location& loc = std::source_location::current()) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!ensure_type_slot_index(tid))
         {
@@ -237,7 +277,7 @@ public:
             detail::abort_with_location("type slot retired; field registration refused", loc);
         }
         const size_t offset = detail::offset_of(ptr);
-        if (!try_append_field(m, name, offset, type_id::get_type_id<M>(),
+        if (!try_append_field(m, name, offset, type_id::get_type_id<std::remove_cv_t<M>>(),
                               detail::field_flags_of(std::is_const_v<M>, true), 0, 0, {0, 0, 0, 0},
                               static_cast<uint32_t>(sizeof(M)),
                               std::is_trivially_copyable_v<M>))
@@ -308,6 +348,10 @@ public:
     void register_array_field_runtime(const char* name, M T::*ptr,
         const std::source_location& loc = std::source_location::current()) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!ensure_type_slot_index(tid))
         {
@@ -347,14 +391,14 @@ public:
                 ext[3] = static_cast<uint32_t>(std::extent_v<raw_m, 3>);
             }
             using elem = std::remove_all_extents_t<raw_m>;
-            elem_tid = type_id::get_type_id<elem>();
+            elem_tid = type_id::get_type_id<std::remove_cv_t<elem>>();
         }
         else if constexpr (detail::is_std_array_v<raw_m>)
         {
             rank = 1;
             ext[0] = static_cast<uint32_t>(detail::std_array_size_v<raw_m>);
             using elem = detail::std_array_element_t<raw_m>;
-            elem_tid = type_id::get_type_id<elem>();
+            elem_tid = type_id::get_type_id<std::remove_cv_t<elem>>();
         }
 
         uint64_t total64 = 1;
@@ -385,6 +429,10 @@ public:
     void register_member_runtime(const char* type_name, const char* field_name, M T::*ptr,
         const std::source_location& loc = std::source_location::current()) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         const int tid = type_id::get_type_id<T>();
         if (!ensure_type_slot_index(tid))
         {
@@ -411,6 +459,10 @@ public:
     void register_method(const char* name, int vt_off = -1,
         const std::source_location& loc = std::source_location::current()) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         using mfn_type = decltype(Fn);
         using traits = detail::mfn_traits<mfn_type>;
         using C = typename traits::class_type;
@@ -453,8 +505,13 @@ public:
                 detail::abort_with_location("method storage allocation failed", loc);
             }
 
+            const char* stored_name = intern_name(name);
+            if (name != nullptr && stored_name == nullptr)
+            {
+                detail::abort_with_location("method name allocation failed", loc);
+            }
             method_meta mm;
-            mm.name = name;
+            mm.name = stored_name;
             mm.arg_count = static_cast<uint8_t>(traits::arg_count);
             mm.return_type_id = detail::return_type_id<R>();
             mm.invoker = &detail::mfn_invoker_t<Fn, mfn_type>::invoke;
@@ -474,6 +531,10 @@ public:
     void register_static_method(const char* name,
         const std::source_location& loc = std::source_location::current()) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         using mfn_type = decltype(Fn);
         using traits = detail::mfn_traits<mfn_type>;
         using R = typename traits::return_type;
@@ -516,8 +577,13 @@ public:
                 detail::abort_with_location("method storage allocation failed", loc);
             }
 
+            const char* stored_name = intern_name(name);
+            if (name != nullptr && stored_name == nullptr)
+            {
+                detail::abort_with_location("method name allocation failed", loc);
+            }
             method_meta mm;
-            mm.name = name;
+            mm.name = stored_name;
             mm.arg_count = static_cast<uint8_t>(traits::arg_count);
             mm.return_type_id = detail::return_type_id<R>();
             mm.invoker = &detail::sfn_invoker_t<Fn, mfn_type>::invoke;
@@ -588,8 +654,13 @@ public:
             return detail::failure(om_err_out_of_memory);
         }
 
+        const char* stored_name = intern_name(name);
+        if (stored_name == nullptr)
+        {
+            return detail::failure(om_err_out_of_memory);
+        }
         method_meta mm;
-        mm.name = name;
+        mm.name = stored_name;
         mm.arg_count = static_cast<uint8_t>(traits::arg_count);
         mm.return_type_id = detail::return_type_id<R>();
         mm.invoker = &detail::mfn_ptr_invoker<Fn>::invoke;
@@ -659,8 +730,13 @@ public:
             return detail::failure(om_err_out_of_memory);
         }
 
+        const char* stored_name = intern_name(name);
+        if (stored_name == nullptr)
+        {
+            return detail::failure(om_err_out_of_memory);
+        }
         method_meta mm;
-        mm.name = name;
+        mm.name = stored_name;
         mm.arg_count = static_cast<uint8_t>(traits::arg_count);
         mm.return_type_id = detail::return_type_id<R>();
         mm.invoker = &detail::sfn_ptr_invoker<Fn>::invoke;
@@ -710,6 +786,10 @@ public:
     void register_enum(const char* name,
         std::initializer_list<std::pair<E, const char*>> values) noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         static_assert(std::is_enum_v<E>, "register_enum requires enum type");
         const int tid = type_id::get_type_id<E>();
         if (!ensure_enum_slot_index(tid))
@@ -737,7 +817,13 @@ public:
         {
             std::abort();
         }
-        em->name = name;
+        const char* stored_enum_name = intern_name(name);
+        if (name != nullptr && stored_enum_name == nullptr)
+        {
+            delete em;
+            std::abort();
+        }
+        em->name = stored_enum_name;
         em->type_id = tid;
         if (name != nullptr && tid > 0)
         {
@@ -748,10 +834,16 @@ public:
         em->values.increase_capacity(values.size());
         for (const auto& kv : values)
         {
+            const char* stored_value_name = intern_name(kv.second);
+            if (stored_value_name == nullptr)
+            {
+                delete em;
+                std::abort();
+            }
             em->values.emplace_back(enum_value_entry{
                 static_cast<uint64_t>(static_cast<UT>(kv.first)),
-                kv.second,
-                fnv1a_runtime(kv.second)
+                stored_value_name,
+                fnv1a_runtime(stored_value_name)
             });
         }
         em->registered = true;
@@ -763,6 +855,10 @@ public:
     template<typename E>
     void register_enum_type() noexcept
     {
+        if (frozen_)
+        {
+            return;
+        }
         static_assert(std::is_enum_v<E>, "register_enum_type requires enum type");
         const int tid = type_id::get_type_id<E>();
         if (!ensure_enum_slot_index(tid))
@@ -1188,24 +1284,35 @@ public:
         {
             return detail::failure(om_err_reflect_invalid_name);
         }
+        const char* stored_name = intern_name(new_name);
+        if (stored_name == nullptr)
+        {
+            return detail::failure(om_err_out_of_memory);
+        }
         type_meta* m = live_meta<T>();
         if (m == nullptr)
         {
             return detail::failure(om_err_reflect_type_not_found);
         }
-        const int owner = names_.resolve(std::string_view{new_name});
+        const int owner = names_.resolve(std::string_view{stored_name});
         if (owner >= 0 && owner != m->type_id)
         {
             return detail::failure(om_err_reflect_duplicate);
         }
         if (m->name != nullptr)
         {
-            (void)names_.unbind(std::string_view{m->name});
+            if (!names_.rebind(std::string_view{m->name}, std::string_view{stored_name}, m->type_id))
+            {
+                return detail::failure(om_err_reflect_duplicate);
+            }
         }
-        (void)names_.bind(std::string_view{new_name}, m->type_id);
-        m->name = new_name;
+        else if (!names_.bind(std::string_view{stored_name}, m->type_id))
+        {
+            return detail::failure(om_err_reflect_duplicate);
+        }
+        m->name = stored_name;
         // 同步进程级 def 名字反查 (序列化存档名反查经此入口)
-        (void)type_id::bind_def_name(new_name, m->type_id);
+        (void)type_id::bind_def_name(stored_name, m->type_id);
         return operating_message{};
     }
 
@@ -1232,11 +1339,26 @@ public:
         {
             return detail::failure(om_err_reflect_field_not_found);
         }
-        if (field_name_taken(m, new_name))
+        const char* stored_name = intern_name(new_name);
+        if (stored_name == nullptr)
+        {
+            return detail::failure(om_err_out_of_memory);
+        }
+        bool duplicate = false;
+        for (size_t i = 0; i < m->field_count; ++i)
+        {
+            if (&m->fields[i] != f && m->fields[i].name != nullptr
+                && std::strcmp(m->fields[i].name, stored_name) == 0)
+            {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate)
         {
             return detail::failure(om_err_reflect_duplicate);
         }
-        f->name = new_name;
+        f->name = stored_name;
         return operating_message{};
     }
 
@@ -1285,7 +1407,7 @@ public:
             return detail::failure(om_err_reflect_field_not_found);
         }
         f->offset = static_cast<uint32_t>(offset);
-        f->type_id = type_id::get_type_id<M>();
+        f->type_id = type_id::get_type_id<std::remove_cv_t<M>>();
         f->trivially_copyable = std::is_trivially_copyable_v<M>;
         f->flags = detail::field_flags_of(std::is_const_v<M>, f->is_private());
         f->array_rank = 0;
@@ -1605,6 +1727,11 @@ private:
             return detail::failure(om_err_reflect_type_not_found);
         }
         const size_t n = m->method_count;
+        const char* stored_name = intern_name(new_name);
+        if (stored_name == nullptr)
+        {
+            return detail::failure(om_err_out_of_memory);
+        }
         for (size_t i = 0; i < n; ++i)
         {
             method_meta& mm = m->methods[i];
@@ -1612,7 +1739,15 @@ private:
             {
                 continue;
             }
-            mm.name = new_name;
+            for (size_t j = 0; j < n; ++j)
+            {
+                if (j != i && m->methods[j].name != nullptr
+                    && std::strcmp(m->methods[j].name, stored_name) == 0)
+                {
+                    return detail::failure(om_err_reflect_duplicate);
+                }
+            }
+            mm.name = stored_name;
             return operating_message{};
         }
         return detail::failure(om_err_reflect_method_not_found);
@@ -1628,13 +1763,18 @@ private:
         {
             return false;
         }
+        const char* stored_name = intern_name(name);
+        if (name != nullptr && stored_name == nullptr)
+        {
+            return false;
+        }
         const size_t fidx = m->field_count;
         if (!m->fields.ensure(fidx + 1))
         {
             return false;
         }
         m->fields[fidx] = field_meta{
-            name,
+            stored_name,
             static_cast<uint32_t>(offset),
             field_type_id,
             flags,
@@ -1693,24 +1833,37 @@ private:
     }
 
     template<typename T>
-    void traverse_aggregate_fields(type_meta* m) noexcept
+    bool traverse_aggregate_fields(type_meta* m) noexcept
     {
+        const size_t before = m->field_count;
+        bool ok = true;
         T obj{};
         detail::for_each_member(obj, [&](auto& member, size_t idx) {
             using member_type = std::remove_reference_t<decltype(member)>;
+            if (!ok)
+            {
+                return;
+            }
             if (!try_append_field(m, make_field_name(idx),
                                   reinterpret_cast<size_t>(&member) -
                                       reinterpret_cast<size_t>(&obj),
-                                  type_id::get_type_id<member_type>(),
+                                  type_id::get_type_id<std::remove_cv_t<member_type>>(),
                                   detail::field_flags_of(std::is_const_v<member_type>, false),
                                   0, 0, {0, 0, 0, 0},
                                   static_cast<uint32_t>(sizeof(member_type)),
                                   std::is_trivially_copyable_v<member_type>))
             {
+                ok = false;
                 return;
             }
             detail::ensure_field_ops<std::remove_cv_t<member_type>>();
         });
+        if (!ok)
+        {
+            m->field_count = before;
+            return false;
+        }
+        return true;
     }
 
     template<typename T>
@@ -1741,23 +1894,43 @@ private:
 
     stable_array<enum_meta*> enum_entries_;
     detail::name_index names_;
+    dense<char*> owned_names_;
     bool frozen_{false};
     size_t type_count_{0};
+
+    // 名字私有副本: 调用方传入的名字可能是临时缓冲区, 元数据不得保留裸指针
+    const char* intern_name(const char* name) noexcept
+    {
+        if (name == nullptr)
+        {
+            return nullptr;
+        }
+        const size_t len = std::strlen(name);
+        char* copy = new (std::nothrow) char[len + 1];
+        if (copy == nullptr)
+        {
+            return nullptr;
+        }
+        std::memcpy(copy, name, len + 1);
+        owned_names_.emplace_back(copy);
+        return copy;
+    }
 
     // 名字绑定: 本地索引 + 进程级 type_id 表; 冲突上报不静默遮蔽
     void bind_name(type_meta* m, const char* name) noexcept
     {
-        if (m->type_id <= 0 || name == nullptr)
+        const char* stored_name = intern_name(name);
+        if (m->type_id <= 0 || stored_name == nullptr)
         {
-            m->name = name;
+            m->name = stored_name;
             return;
         }
-        if (!names_.bind(std::string_view{name}, m->type_id))
+        if (!names_.bind(std::string_view{stored_name}, m->type_id))
         {
             detail::abort_with_location("type name conflict");
         }
-        m->name = name;
-        (void)type_id::bind_def_name(name, m->type_id);
+        m->name = stored_name;
+        (void)type_id::bind_def_name(stored_name, m->type_id);
     }
 
     static const char* make_field_name(size_t idx) noexcept

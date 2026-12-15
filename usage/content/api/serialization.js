@@ -23,7 +23,7 @@ window.DOCS_DATA['serialization'] = {
 | 实体枚举与重建 | 运行期枚举实体、索引保序重建 |
 | 选择性过滤 | 按条件筛选存档内容 |
 | 统计与导出 | 统计信息、跨语言 schema 导出 |
-| 编码器 | 抽象接口 + JSON / 二进制 / Protobuf / FlatBuffers |
+| 编码器 | 抽象接口 + JSON / Protobuf / FlatBuffers |
 | 安全工具 | 安全限制、base64 / RLE / CRC32C |
 
 > 线程契约：模块本身单线程，不做内部同步；类型登记与存档读写须在同一线程内调用。跨线程访问时由调用方自行加锁，或经 thread 模块串行化。
@@ -89,7 +89,7 @@ item back{};
 | \`last_stats()\` | 上一次存档统计，未绑定 world 返回 nullptr |
 | \`world()\` / \`objects()\` | 底层 \`full_archive\` / \`object_archive\` 访问器 |
 
-\`fmt\` 为 \`archive_format::json\`（默认）/ \`binary\` / \`protobuf\` / \`flatbuffer\`；加载自动检测格式。对象与数组加载在检测格式后、解码前先做结构校验（\`codec->validate\`），结构损坏的载荷整体拒绝，错误码 \`om_err_decode_failed\`。字符串加载（\`load_object\` / \`load_array\` / \`load_world\`）在解码前先校验载荷尺寸，超过 \`max_file_size\` 以 \`om_err_capacity_exceeded\` 拒绝，与文件加载一致。
+\`fmt\` 为 \`archive_format::json\`（默认）/ \`protobuf\` / \`flatbuffer\`；加载自动检测格式。对象与数组加载在检测格式后、解码前先做结构校验（\`codec->validate\`），结构损坏的载荷整体拒绝，错误码 \`om_err_decode_failed\`。字符串加载（\`load_object\` / \`load_array\` / \`load_world\`）在解码前先校验载荷尺寸，超过 \`max_file_size\` 以 \`om_err_capacity_exceeded\` 拒绝，与文件加载一致。
 
 ### 12.3 使用示例
 
@@ -212,20 +212,19 @@ JSON 格式的根结构：
 | \`get_codec(fmt_idx)\` | 按 \`codec_index\` 取编码器 |
 | \`detect_codec(data)\` | 自动检测并返回编码器 |
 
-\`codec_index\`：\`json=0\` / \`binary=1\` / \`protobuf=2\` / \`flatbuffer=3\`。
+\`codec_index\`：\`json=0\` / \`protobuf=1\` / \`flatbuffer=2\`。
 
-### 12.7 四种内置编码器
+### 12.7 三种内置编码器
 
 | 编码器 | 格式标识 | 字段标识方式 |
 |--------|---------|------------|
 | \`json_codec\` | 首字符 \`{\` | 字段名 |
-| \`binary_codec\` | \`LCE1\` | 字段名 |
 | \`protobuf_codec\` | 无（按 wire 结构判定） | 字段编号 = 写入顺序 |
 | \`flatbuffer_codec\` | file_identifier \`LCFB\` | 字段编号 = 写入顺序 |
 
-JSON / 二进制按字段名读写；Protobuf / FlatBuffers 不依赖键名，按写入顺序分配字段编号，读取按同样顺序推进，因此任意键名（含非 ECS 数据）均可正确往返。用于长期存档时不要重排或删除既有字段，新增字段应追加在末尾。
+JSON 按字段名读写；Protobuf / FlatBuffers 不依赖键名，按写入顺序分配字段编号，读取按同样顺序推进，因此任意键名（含非 ECS 数据）均可正确往返。用于长期存档时不要重排或删除既有字段，新增字段应追加在末尾。
 
-FlatBuffers 嵌套深度上限 64，超限置错；\`skip_value\` 跳过当前值（含嵌套对象 / 数组）；向量元素编码宽度取元素中最大标量宽度，混合宽度标量向量不会截断。
+FlatBuffers 嵌套深度上限 64，超限置错；\`skip_value\` 跳过当前值（含嵌套对象 / 数组）；数组元素宽度可通过 \`set_element_size\` 显式声明，未声明时取元素中最大标量宽度，混合宽度标量向量不会截断。
 
 ### 12.8 json_writer 接口
 
@@ -281,7 +280,7 @@ FlatBuffers 嵌套深度上限 64，超限置错；\`skip_value\` 跳过当前�
 
 ### 12.11 反射字段层（field_codec）
 
-四种格式共用同一份反射字段实现。
+三种格式共用同一份反射字段实现。
 
 | 字段类型 | 处理方式 |
 |---------|---------|
@@ -431,7 +430,7 @@ JSON 格式的根结构：
 - \`d\`：组件载荷（同 12.14）
 - 官方 JSON 值：\`NaN\` / \`Infinity\` 映射为 \`null\`，读回取默认值
 
-JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确归位；未知或重复的组件键在 \`strict\` 下拒载、\`best_effort\` 下跳过并计入 \`skipped_count\`。Protobuf / FlatBuffers 按写入顺序的字段编号分派。
+JSON 存档的组件块按类型名分派，重排块顺序仍正确归位；未知或重复的组件键在 \`strict\` 下拒载、\`best_effort\` 下跳过并计入 \`skipped_count\`。Protobuf / FlatBuffers 按写入顺序的字段编号分派。
 
 覆盖范围：存活实体（含无组件实体）、实体状态全部字段、全部已注册模板组件、平凡运行期 def 组件、元数据与组件版本表；瞬态队列与系统表不在范围内。非平凡 def 组件的对象表示不可直接按字节持久化，保存时会显式返回不支持错误。
 
@@ -461,7 +460,7 @@ JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确�
 | \`register_type_alias<T>(old_name)\` | 注册旧名别名（旧名 → T，\`nullptr\` 安全忽略） |
 | \`register_type_alias_checked<T>(old_name)\` | 同上，返回 \`operating_message\`（错误码同 checked 名注册） |
 | \`lookup_type_name(type_id)\` / \`lookup_type_id(name)\` | 名字 ↔ id 查询 |
-| \`register_entity_field<T>(field_name)\` | 注册 entity 引用字段（加载时自动重映射），返回 \`operating_message\`：\`nullptr\` → \`om_err_null_pointer\`，字段不存在 → \`om_err_not_found\`，字段非 \`ecs::entity\` 类型 → \`om_err_invalid_argument\` |
+| \`register_entity_field<T>(field_name)\` | 注册 entity 引用字段（支持 entity 标量或 entity 数组，加载时自动重映射），返回 \`operating_message\`：\`nullptr\` → \`om_err_null_pointer\`，字段不存在 → \`om_err_not_found\`，字段非 \`ecs::entity\` 或合法 entity 数组 → \`om_err_invalid_argument\` |
 | \`register_enum<T>()\` / \`lookup_enum_underlying(type_id)\` | 枚举底层类型注册 / 查询 |
 
 未注册稳定名且未反射的类型回退 \`typeid(T).name()\`，跨编译器/平台不稳定，仅作兜底；跨平台存档务必注册稳定名。
@@ -484,9 +483,7 @@ JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确�
 |------|------|
 | \`load_mode::replace\` | 先 \`manager::clear()\`，再按存档索引保序重建；失败时恢复原 world（默认） |
 | \`load_mode::append\` | 保留现有实体，追加加载（不保序） |
-| \`load_mode::merge\` | 与 append 一致：追加存档实体为新实体，不更新/去重已有实体（预留独立语义） |
-
-\`append/merge\` 加载失败时，本次新建的实体及其组件会回滚，既有实体保持不变；外部回调产生的副作用不属于回滚范围。\`replace\` 加载失败时原 world 完整保留（恢复至加载前状态）；前提是原 world 全部组件可序列化，否则在清空前以 \`om_err_unsupported_operation\` 拒绝、world 不变。
+\`append\` 加载失败时，本次新建的实体及其组件会回滚，既有实体保持不变；外部回调产生的副作用不属于回滚范围。\`replace\` 加载失败时原 world 完整保留（恢复至加载前状态）；前提是原 world 全部组件可序列化，否则在清空前以 \`om_err_unsupported_operation\` 拒绝、world 不变。
 
 ### 12.22 存档元数据
 
@@ -494,7 +491,7 @@ JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确�
 
 ### 12.24 加载策略
 
-\`strict\`（默认）遇错即失败；\`best_effort\` 跳过损坏组件继续加载，跳过数记入 \`last_stats().skipped_count\`。用户 \`from_json\` 返回可转 \`bool\` 的值时，\`false\` 视为加载失败（\`strict\` 拒载、\`best_effort\` 跳过计数）；返回 \`void\` 时按成功处理。\`strict\` 下组件引用未知实体（重映射失败）即拒载，与 def 组件一致。\`best_effort\` 的「跳过未知值」仅适用于 JSON 等带类型信息的格式；binary 格式无类型信息、无法跳过未知值，遇未知值即加载失败（\`best_effort\` 在 binary 下遇未知值退化为拒载）。
+\`strict\`（默认）遇错即失败；\`best_effort\` 跳过损坏组件继续加载，跳过数记入 \`last_stats().skipped_count\`。用户 \`from_json\` 返回可转 \`bool\` 的值时，\`false\` 视为加载失败（\`strict\` 拒载、\`best_effort\` 跳过计数）；返回 \`void\` 时按成功处理。\`strict\` 下组件引用未知实体（重映射失败）即拒载，与 def 组件一致。\`best_effort\` 仅支持 JSON 格式；其他格式在加载入口以 \`om_err_unsupported_operation\` 拒绝。
 
 ### 12.25 校验与加密
 
@@ -516,7 +513,7 @@ JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确�
 
 安全工具提供 \`rle_compress\` / \`rle_decompress\`。
 
-压缩对称：配置解压回调（\`decompress_fn\`）后，加载侧无条件先解压再校验/解码，不依赖载荷首字节嗅探；校验和位于压缩信封之内。压缩输出以 \`LCE1\` / \`LCCS\` 等魔数开头时仍正确往返。
+压缩对称：配置解压回调（\`decompress_fn\`）后，加载侧无条件先解压再校验/解码，不依赖载荷首字节嗅探；校验和位于压缩信封之内。压缩输出以 \`LCCS\` 等魔数开头时仍正确往返。
 
 ### 12.27 进度回调与统计
 
@@ -535,7 +532,7 @@ JSON / 二进制存档的组件块按类型名分派，重排块顺序仍正确�
 |---------|------|---------|
 | 未提供 \`to_json\` / \`from_json\`，且未反射、非 trivially copyable | 载荷为空，加载被跳过 | 提供两方法、注册反射或确保 trivially copyable |
 | \`to_json\` 与 \`from_json\` 字段不一致 | 数据丢失 | 两端字段保持一致 |
-| 保存与加载注册的组件类型或次序不一致（Protobuf / FlatBuffers） | 组件表字段错位 | 两端 \`register_components\` 一致；JSON / 二进制按名分派不受次序影响 |
+| 保存与加载注册的组件类型或次序不一致（Protobuf / FlatBuffers） | 组件表字段错位 | 两端 \`register_components\` 一致；JSON 按名分派不受次序影响 |
 | 跨编译器加载未注册稳定名 | 类型名不匹配 | 用 \`register_type_name\` 注册稳定名 |
 | \`save_array<T>\` 后 \`load_array<U>\`（T/U 布局相同、类型不同） | 静默重解释为 U，不报错 | 调用方保证 save/load 类型一致 |
 | 组件含 entity 引用字段未注册 | 引用指向旧索引 | 用 \`register_entity_field<T>(field_name)\` 注册 |
