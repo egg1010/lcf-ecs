@@ -1,9 +1,13 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <tuple>
 #include <array>
+#include <memory>
+#include <new>
 #include <limits>
 #include "ecs/storage/single_class_set.hpp"
 #include "part/dense.hpp"
+#include "part/bitmap.hpp"
 #include "ecs/entity/entity.hpp"
 // PREFETCH_R 宏: 集中定义于 part/force_inline.hpp
 
@@ -25,7 +29,7 @@ protected:
     manager*                       mgr_;
     std::array<single_class_set*, N> sets_;
     size_t                         primary_idx_{0};
-    dense<uint64_t>              required_masks_;
+    bitmap                        required_masks_;
     uint32_t                       max_block_{0};
     bool                           use_mask_path_{false};
     dense<single_class_set*>     req_sets_;
@@ -46,11 +50,12 @@ protected:
             const uint32_t b = type_id::mask_block_of(ids[i]);
             if (b > max_block_) max_block_ = b;
         }
-        required_masks_.resize_fill(max_block_ + 1, 0);
+        required_masks_.clear();
+        required_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
         for (size_t i = 0; i < N; ++i)
         {
-            required_masks_[type_id::mask_block_of(ids[i])]
-                |= 1ULL << type_id::mask_offset_of(ids[i]);
+            required_masks_.set(static_cast<size_t>(type_id::mask_block_of(ids[i])) * 64 +
+                                type_id::mask_offset_of(ids[i]));
         }
         use_mask_path_ = (N >= 3) || ((max_block_ + 1) <= 5);
         req_sets_.resize_fill(N, nullptr);
@@ -641,7 +646,13 @@ private:
 
             uint32_t eid = indices[i];
 
+#if LCF_MINIMAL_STACK
+            std::unique_ptr<uint32_t[]> dense_idx_owner(new (std::nothrow) uint32_t[N]);
+            if (!dense_idx_owner) [[unlikely]] continue;
+            uint32_t* dense_idx = dense_idx_owner.get();
+#else
             std::array<uint32_t, N> dense_idx;
+#endif
             for (size_t k = 0; k < N; ++k)
             {
                 if (k == primary_idx_)

@@ -387,12 +387,12 @@
         str.ensure_cp_info();
         if (str.cp_count_ == 0 || pos >= cp_count_) return npos;
         // ASCII 位图 (cp < 256) + 非 ASCII 标志
-        uint64_t bitmap[4] = {0, 0, 0, 0};
+        fixed_bitmap<256> ascii_bitmap{};
         bool has_non_ascii = false;
         for (size_t j = 0; j < str.cp_count_; ++j)
         {
             uint32_t cp = str.cp_at_byte(str.cp_byte_offset(j));
-            if (cp < 256) bitmap[cp >> 6] |= (1ULL << (cp & 63));
+            if (cp < 256) ascii_bitmap.set(static_cast<size_t>(cp));
             else has_non_ascii = true;
         }
         for (size_t i = pos; i < cp_count_; ++i)
@@ -400,7 +400,7 @@
             uint32_t cp = cp_at_byte(cp_byte_offset(i));
             if (cp < 256)
             {
-                if (bitmap[cp >> 6] & (1ULL << (cp & 63))) return i;
+                if (ascii_bitmap.test(cp)) return i;
             }
             else if (has_non_ascii)
             {
@@ -425,12 +425,12 @@
         if (cp_count_ == 0 || str.cp_count_ == 0) return npos;
         if (pos >= cp_count_) pos = cp_count_ - 1;
         // ASCII 位图 (cp < 256) + 非 ASCII 标志
-        uint64_t bitmap[4] = {0, 0, 0, 0};
+        fixed_bitmap<256> ascii_bitmap{};
         bool has_non_ascii = false;
         for (size_t j = 0; j < str.cp_count_; ++j)
         {
             uint32_t cp = str.cp_at_byte(str.cp_byte_offset(j));
-            if (cp < 256) bitmap[cp >> 6] |= (1ULL << (cp & 63));
+            if (cp < 256) ascii_bitmap.set(static_cast<size_t>(cp));
             else has_non_ascii = true;
         }
         size_t i = pos + 1;
@@ -440,7 +440,7 @@
             uint32_t cp = cp_at_byte(cp_byte_offset(i));
             if (cp < 256)
             {
-                if (bitmap[cp >> 6] & (1ULL << (cp & 63))) return i;
+                if (ascii_bitmap.test(cp)) return i;
             }
             else if (has_non_ascii)
             {
@@ -478,19 +478,19 @@
         str.ensure_cp_info();
         if (str.cp_count_ == 0) return pos < cp_count_ ? pos : npos;
         // ASCII 位图 (cp < 256) + 非 ASCII 标志
-        uint64_t bitmap[4] = {0, 0, 0, 0};
+        fixed_bitmap<256> ascii_bitmap{};
         bool has_non_ascii = false;
         for (size_t j = 0; j < str.cp_count_; ++j)
         {
             uint32_t cp = str.cp_at_byte(str.cp_byte_offset(j));
-            if (cp < 256) bitmap[cp >> 6] |= (1ULL << (cp & 63));
+            if (cp < 256) ascii_bitmap.set(static_cast<size_t>(cp));
             else has_non_ascii = true;
         }
         for (size_t i = pos; i < cp_count_; ++i)
         {
             uint32_t cp = cp_at_byte(cp_byte_offset(i));
             bool in_set = (cp < 256)
-                ? (bitmap[cp >> 6] & (1ULL << (cp & 63))) != 0
+                ? ascii_bitmap.test(cp)
                 : (has_non_ascii && [&]{
                     for (size_t j = 0; j < str.cp_count_; ++j)
                         if (str.cp_at_byte(str.cp_byte_offset(j)) == cp) return true;
@@ -534,12 +534,12 @@
         if (pos >= cp_count_) pos = cp_count_ - 1;
         if (str.cp_count_ == 0) return pos;
         // ASCII 位图 (cp < 256) + 非 ASCII 标志
-        uint64_t bitmap[4] = {0, 0, 0, 0};
+        fixed_bitmap<256> ascii_bitmap{};
         bool has_non_ascii = false;
         for (size_t j = 0; j < str.cp_count_; ++j)
         {
             uint32_t cp = str.cp_at_byte(str.cp_byte_offset(j));
-            if (cp < 256) bitmap[cp >> 6] |= (1ULL << (cp & 63));
+            if (cp < 256) ascii_bitmap.set(static_cast<size_t>(cp));
             else has_non_ascii = true;
         }
         size_t i = pos + 1;
@@ -548,7 +548,7 @@
             --i;
             uint32_t cp = cp_at_byte(cp_byte_offset(i));
             bool in_set = (cp < 256)
-                ? (bitmap[cp >> 6] & (1ULL << (cp & 63))) != 0
+                ? ascii_bitmap.test(cp)
                 : (has_non_ascii && [&]{
                     for (size_t j = 0; j < str.cp_count_; ++j)
                         if (str.cp_at_byte(str.cp_byte_offset(j)) == cp) return true;

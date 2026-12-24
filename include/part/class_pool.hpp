@@ -19,6 +19,7 @@
 #include <functional>
 
 #include "force_inline.hpp"
+#include "bitmap.hpp"
 #include "container_views.hpp"
 #include "memory/oom_handler.hpp"
 
@@ -192,16 +193,16 @@ private:
 		}
 	}
 
-	[[nodiscard]] static constexpr bool bitmap_test(const uint64_t* bits, size_t index) noexcept {
-		return (bits[index / BITS_PER_WORD] >> (index % BITS_PER_WORD)) & 1ull;
+	[[nodiscard]] static bool bitmap_test(const uint64_t* bits, size_t index) noexcept {
+		return const_bitmap_view<bitmap_default_config>(bits, index + 1).test(index);
 	}
 
-	static constexpr void bitmap_set(uint64_t* bits, size_t index) noexcept {
-		bits[index / BITS_PER_WORD] |= (1ull << (index % BITS_PER_WORD));
+	static void bitmap_set(uint64_t* bits, size_t index) noexcept {
+		bitmap_view<bitmap_default_config>(bits, index + 1).set(index);
 	}
 
-	static constexpr void bitmap_reset(uint64_t* bits, size_t index) noexcept {
-		bits[index / BITS_PER_WORD] &= ~(1ull << (index % BITS_PER_WORD));
+	static void bitmap_reset(uint64_t* bits, size_t index) noexcept {
+		bitmap_view<bitmap_default_config>(bits, index + 1).reset(index);
 	}
 
 	static void bitmap_shift_right_one(uint64_t* bits, size_t start, size_t end) noexcept;

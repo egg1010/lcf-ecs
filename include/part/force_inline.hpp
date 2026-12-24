@@ -35,10 +35,12 @@
 #endif
 
 // flatten: 内联被调用函数 (MSVC 无等价, 空)
+#ifndef LCF_FLATTEN
 #if defined(__GNUC__) || defined(__clang__)
 #define LCF_FLATTEN [[gnu::flatten]]
 #else
 #define LCF_FLATTEN
+#endif
 #endif
 
 // restrict 限定符: __restrict 在 MSVC/GCC/Clang 均被识别 (C++ 扩展)

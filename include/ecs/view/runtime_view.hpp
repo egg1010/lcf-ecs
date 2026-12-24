@@ -1,8 +1,10 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <limits>
 #include <type_traits>
 #include <cstdint>
 #include "part/dense.hpp"
+#include "part/bitmap.hpp"
 #include "ecs/storage/single_class_set.hpp"
 
 namespace ecs
@@ -37,8 +39,8 @@ class runtime_query
 {
 public:
     dense<int> required_ids_;
-    dense<uint64_t> req_masks_;
-    dense<uint64_t> exc_masks_;
+    bitmap req_masks_;
+    bitmap exc_masks_;
     uint32_t max_block_{0};
     single_class_set* primary_set_{nullptr};
     bool use_mask_path_{true};

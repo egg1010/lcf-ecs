@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include "part/dense.hpp"
 #include "part/type/void_any.hpp"
 #include "part/operating_message.hpp"

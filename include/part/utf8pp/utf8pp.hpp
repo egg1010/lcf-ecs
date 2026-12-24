@@ -20,6 +20,7 @@
 #include <iostream>
 #include <limits>
 #include "../force_inline.hpp"
+#include "../bitmap.hpp"
 #include "../dense.hpp"
 #include "utf8_codec.hpp"
 #include "utf8_view.hpp"

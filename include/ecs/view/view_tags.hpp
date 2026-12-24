@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <type_traits>
 
 namespace ecs

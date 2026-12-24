@@ -1,6 +1,7 @@
 // runtime_view_impl.hpp —— runtime_query / runtime_view / filter_view 的 out-of-line 定义
 // 依赖 manager 完整定义,由 ecs/manager.hpp 在 manager 类定义之后 include
 #pragma once
+#include "config/ecs_config.hpp"
 #include "ecs/view/runtime_view.hpp"
 #include "ecs/storage/single_class_set.hpp"
 
@@ -96,15 +97,19 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const int> required_
     }
     primary_set_ = single_class_set::select_primary_set(req_sets_.data(), req_sets_.size());
 
-    req_masks_.resize_fill(max_block_ + 1, 0);
-    exc_masks_.resize_fill(max_block_ + 1, 0);
+    req_masks_.clear();
+    req_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
+    exc_masks_.clear();
+    exc_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
     for (int tid : required_ids_)
     {
-        req_masks_[type_id::mask_block_of(tid)] |= 1ULL << type_id::mask_offset_of(tid);
+        req_masks_.set(static_cast<size_t>(type_id::mask_block_of(tid)) * 64 +
+                       type_id::mask_offset_of(tid));
     }
     for (int tid : exc_ids_)
     {
-        exc_masks_[type_id::mask_block_of(tid)] |= 1ULL << type_id::mask_offset_of(tid);
+        exc_masks_.set(static_cast<size_t>(type_id::mask_block_of(tid)) * 64 +
+                       type_id::mask_offset_of(tid));
     }
 
     use_mask_path_ = !required_ids_.empty() && ((req_sets_.size() >= 3) || ((max_block_ + 1) <= 5));
@@ -123,9 +128,9 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const runtime_term> 
     }
 
     req_masks_.clear();
-    req_masks_.resize_fill(max_block_ + 1, 0);
+    req_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
     exc_masks_.clear();
-    exc_masks_.resize_fill(max_block_ + 1, 0);
+    exc_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
 
     // term 分发上下文
     struct term_ctx
@@ -142,8 +147,8 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const runtime_term> 
             c.self->required_ids_.emplace_back(t.type_id);
             c.self->req_sets_.emplace_back(set);
             c.self->req_access_.emplace_back(t.access);
-            c.self->req_masks_[type_id::mask_block_of(t.type_id)]
-                |= 1ULL << type_id::mask_offset_of(t.type_id);
+            c.self->req_masks_.set(static_cast<size_t>(type_id::mask_block_of(t.type_id)) * 64 +
+                                   type_id::mask_offset_of(t.type_id));
         },
         // op=1 OR
         [](term_ctx& c, const runtime_term& t, single_class_set* set) noexcept
@@ -157,8 +162,8 @@ inline runtime_query::runtime_query(manager* mgr, std::span<const runtime_term> 
         {
             c.self->exc_sets_.emplace_back(set);
             c.self->exc_ids_.emplace_back(t.type_id);
-            c.self->exc_masks_[type_id::mask_block_of(t.type_id)]
-                |= 1ULL << type_id::mask_offset_of(t.type_id);
+            c.self->exc_masks_.set(static_cast<size_t>(type_id::mask_block_of(t.type_id)) * 64 +
+                                   type_id::mask_offset_of(t.type_id));
         },
         // op=3 OPTIONAL
         [](term_ctx& c, const runtime_term& t, single_class_set* set) noexcept

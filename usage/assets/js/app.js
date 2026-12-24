@@ -1,881 +1,1322 @@
-/* app.js - 文档主应用 (路由/侧边栏/搜索/渲染/粒子) */
-
 (function () {
-  'use strict';
+  "use strict";
 
-  // === 三层导航: 库接口 → 宏配置 → 模块接口 ===
-  var BANDS = [
-    { id: 'api',     name: '库接口', name_en: 'Library API' },
-    { id: 'config',  name: '宏配置', name_en: 'Macros' },
-    { id: 'modules', name: '模块接口', name_en: 'Module API' }
-  ];
-
-  var CATEGORIES = [
-    { id: 'ecs',           name: 'ECS 核心',    name_en: 'ECS Core',       icon: 'E', band: 'api',     entry: 'ecs/manager.hpp' },
-    { id: 'reflection',    name: '反射',        name_en: 'Reflection',     icon: 'R', band: 'api',     entry: 'reflection/manager.hpp' },
-    { id: 'serialization', name: '序列化',      name_en: 'Serialization',  icon: 'Z', band: 'api',     entry: 'serialization/manager.hpp' },
-    { id: 'thread',        name: '多线程',      name_en: 'Threading',      icon: 'X', band: 'api',     entry: 'thread/manager.hpp' },
-    { id: 'config',        name: '宏配置',      name_en: 'Macros',         icon: '#', band: 'config' },
-    { id: 'containers',    name: '容器',        name_en: 'Containers',     icon: 'C', band: 'modules' },
-    { id: 'log',           name: '日志',        name_en: 'Logging',        icon: 'L', band: 'modules' },
-    { id: 'allocators',    name: '内存分配器',  name_en: 'Allocators',     icon: 'A', band: 'modules' },
-    { id: 'algorithms',    name: '算法',        name_en: 'Algorithms',     icon: 'S', band: 'modules' },
-    { id: 'codec',         name: '编解码',      name_en: 'Codec',          icon: 'D', band: 'modules' },
-    { id: 'time',          name: '时间',        name_en: 'Time',           icon: 'T', band: 'modules' },
-    { id: 'type',          name: '类型',        name_en: 'Types',          icon: 'Y', band: 'modules' },
-    { id: 'utf8',          name: 'UTF-8 模块',  name_en: 'UTF-8',          icon: 'U', band: 'modules' },
-    { id: 'tools',         name: '通用工具',    name_en: 'Utilities',      icon: 'K', band: 'modules' }
-  ];
-
-  // 语言状态: 默认中文, 选择写入 localStorage
-  var LANG_KEY = 'lcf-doc-lang';
-  var LANG = 'zh';
-  try {
-    if (localStorage.getItem(LANG_KEY) === 'en') { LANG = 'en'; }
-  } catch (e) { /* 隐私模式忽略 */ }
-
-  var UI_TEXT = {
+  const T = {
     zh: {
-      heroTitle: 'LCF-ECS 接口文档',
-      heroSubtitle: 'C++20 · {n} 个模块 · 零外部依赖',
-      entrySection: '按模块开始',
-      guideSection: '怎么读这份文档',
-      guide: [
-        ['库接口', '先看模块入口与调用方式', '含 ECS、反射、序列化、多线程'],
-        ['宏配置', '需要改默认值或容量时再查', '所有配置在包含头文件前定义'],
-        ['模块接口', '按类型、容器、工具逐页查接口', '每页含接口表、示例与常见错误']
-      ],
-      statTotal: '模块总数', statCategory: '分类', statStandard: '标准', statDeps: '外部依赖',
-      searchPlaceholder: '搜索模块或接口... ( 按 / 聚焦 )',
-      searchEmpty: '未找到匹配的模块或小节',
-      tocTitle: '本页导航', tocCount: '{n} 节',
-      copy: '复制', copied: '已复制', copyFailed: '复制失败', copyTitle: '复制代码',
-      prev: '上一页', next: '下一页', home: '返回首页',
-      headingLevel: '级标题',
-      switchTitle: '切换语言',
-      enFallback: ''
+      docTitle: "LCF-ECS 开发文档",
+      brandSub: "开发文档",
+      searchPlaceholder: "搜索接口、函数…",
+      searchInputPlaceholder: "搜索接口、类型、宏或说明…",
+      bands: { api: "库接口", config: "宏配置", modules: "模块接口" },
+      bandKicker: { api: "上部 · Library API", config: "中部 · Configuration", modules: "下部 · Module Interfaces" },
+      sidebarBands: { api: "上部 · 库接口", config: "中部 · 宏配置", modules: "下部 · 模块接口" },
+      sidebarFoot: "篇接口文档 · 与公开接口同步",
+      heroBadge: "Header-only · C++20 · 跨平台",
+      heroTitle1: "数据驱动的 ",
+      heroTitleGrad: "C++20 引擎库",
+      heroLead: "LCF-ECS 提供实体组件系统（ECS）、运行时反射、对象与世界序列化、标签化多线程调度，以及可独立使用的容器、内存分配器与通用模块接口。",
+      ctaStart: "快速上手",
+      ctaConfig: "查看宏配置",
+      statModules: "核心库",
+      statApis: "模块接口文档",
+      statPages: "接口文档总数",
+      statLang: "语言标准",
+      showcaseCaption: "示例均来自快速上手，可直接编译运行",
+      qsTitle: "5 分钟快速上手",
+      qsDesc: "从创建 ECS 管理器、查询组件到反射、序列化与多线程任务调度的完整可运行示例。",
+      qsGo: "开始阅读",
+      coreTitle: "四大核心库",
+      coreSub: "覆盖实体组件管理、运行时类型反射、序列化存档与多线程任务调度",
+      cfgTitle: "编译期宏配置",
+      cfgSub: "include/config/ 下公开的配置开关，控制栈缓冲、字段容量与分配器行为",
+      cfgMore: "查看完整配置说明",
+      cfgSideTitle: "按需开关，头文件级生效",
+      cfgSideText: "所有配置宏位于 include/config/ 目录下，只需在包含对应头文件前定义（或直接编辑配置文件注释开关），即可调整库行为。",
+      modTitle: "模块接口",
+      modSub: "part/ 下的独立基础模块，可按需单独包含使用",
+      modMore: "浏览模块接口分区",
+      filterAll: "全部",
+      pagesUnit: "页",
+      tocTitle: "本页目录",
+      backTop: "回到顶部",
+      prev: "上一篇",
+      next: "下一篇",
+      copy: "复制",
+      copied: "已复制",
+      inBand: "本分区",
+      allCore: "全部核心库",
+      loading: "正在加载文档…",
+      notFoundTitle: "未找到该页面",
+      notFoundDesc: "该地址对应的页面不存在，请从左侧目录或下方入口重新选择。",
+      goHome: "返回文档首页",
+      searchQuick: "快速入口",
+      searchEmpty: "没有找到匹配“",
+      searchEmptySuffix: "”的内容，试试类名、函数名或英文关键字。",
+      groupTitles: {
+        ecs: "ECS 实体组件",
+        reflection: "Reflection 反射",
+        serialization: "Serialization 序列化",
+        thread: "Thread 多线程",
+        allocators: "内存分配器",
+        containers: "容器",
+        algorithms: "算法",
+        codec: "编解码",
+        log: "日志",
+        resource: "资源管理",
+        time: "时间与定时器",
+        tools: "通用工具",
+        type: "类型工具",
+        utf8: "UTF-8 文本"
+      }
     },
     en: {
-      heroTitle: 'LCF-ECS API Reference',
-      heroSubtitle: 'C++20 · {n} modules · No third-party dependencies',
-      entrySection: 'Start by module',
-      guideSection: 'How to read these docs',
-      guide: [
-        ['Library API', 'Start with module entries and call flow', 'ECS, reflection, serialization, threading'],
-        ['Macros', 'Check only when defaults or capacities change', 'Define before including headers'],
-        ['Module API', 'Look up types, containers and utilities', 'Each page has tables, examples and pitfalls']
-      ],
-      statTotal: 'Modules', statCategory: 'Categories', statStandard: 'Standard', statDeps: 'Dependencies',
-      searchPlaceholder: 'Search modules or sections... ( / to focus )',
-      searchEmpty: 'No matching module or section',
-      tocTitle: 'On this page', tocCount: '{n} sections',
-      copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed', copyTitle: 'Copy code',
-      prev: 'Previous', next: 'Next', home: 'Home',
-      headingLevel: 'heading',
-      switchTitle: 'Switch language',
-      enFallback: 'English translation for this page is in progress. Showing the Chinese original.'
+      docTitle: "LCF-ECS Developer Docs",
+      brandSub: "Developer Docs",
+      searchPlaceholder: "Search API, functions…",
+      searchInputPlaceholder: "Search types, functions, macros or descriptions…",
+      bands: { api: "Library API", config: "Configuration", modules: "Module Interfaces" },
+      bandKicker: { api: "Part I · Library API", config: "Part II · Configuration", modules: "Part III · Module Interfaces" },
+      sidebarBands: { api: "I · Library API", config: "II · Configuration", modules: "III · Module Interfaces" },
+      sidebarFoot: "API documents · synced with public headers",
+      heroBadge: "Header-only · C++20 · Cross-platform",
+      heroTitle1: "Data-driven ",
+      heroTitleGrad: "C++20 Engine Core",
+      heroLead: "LCF-ECS brings together an entity-component system (ECS), runtime reflection, object and world serialization, tag-based multi-threaded scheduling, and standalone containers, allocators, and utilities.",
+      ctaStart: "Quick Start",
+      ctaConfig: "Configuration",
+      statModules: "Core Libraries",
+      statApis: "Module Docs",
+      statPages: "Total Pages",
+      statLang: "Standard",
+      showcaseCaption: "Examples taken from the Quick Start — ready to compile and run",
+      qsTitle: "5-Minute Quick Start",
+      qsDesc: "Runnable examples covering ECS managers, views, reflection, serialization, and thread scheduling.",
+      qsGo: "Start Reading",
+      coreTitle: "Four Core Libraries",
+      coreSub: "Entity-component storage, runtime type metadata, serialization, and task scheduling",
+      cfgTitle: "Compile-time Macros",
+      cfgSub: "Public configuration switches in include/config/ for stack buffers, field limits, and allocators",
+      cfgMore: "Full macro reference",
+      cfgSideTitle: "Header-level switches",
+      cfgSideText: "All configuration macros live in include/config/. Define them before including the relevant header, or toggle them in the configuration header itself.",
+      modTitle: "Module Interfaces",
+      modSub: "Standalone building blocks under part/ — include only what you need",
+      modMore: "Browse module band",
+      filterAll: "All",
+      pagesUnit: "pages",
+      tocTitle: "On this page",
+      backTop: "Back to top",
+      prev: "Previous",
+      next: "Next",
+      copy: "Copy",
+      copied: "Copied",
+      inBand: "In this band",
+      allCore: "All core libraries",
+      loading: "Loading document…",
+      notFoundTitle: "Page not found",
+      notFoundDesc: "The requested page does not exist. Choose a topic from the sidebar below.",
+      goHome: "Back to home",
+      searchQuick: "Quick links",
+      searchEmpty: "No results for “",
+      searchEmptySuffix: "”. Try a class, function, or English keyword.",
+      groupTitles: {
+        ecs: "ECS",
+        reflection: "Reflection",
+        serialization: "Serialization",
+        thread: "Thread",
+        allocators: "Memory Allocators",
+        containers: "Containers",
+        algorithms: "Algorithms",
+        codec: "Codecs",
+        log: "Logging",
+        resource: "Resources",
+        time: "Time & Timers",
+        tools: "Utilities",
+        type: "Type Utilities",
+        utf8: "UTF-8 Text"
+      }
     }
   };
 
-  function t(key) {
-    var table = UI_TEXT[LANG] || UI_TEXT.zh;
-    var value = table[key];
-    return value === undefined ? UI_TEXT.zh[key] : value;
-  }
+  const ICONS = {
+    chevron: '<svg class="sb-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    arrowRight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>',
+    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+    tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>',
+    cube: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
+    branch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9M8.5 5H13a4 4 0 014 4v1M8.5 19H13a4 4 0 004-4v-1"/></svg>',
+    prism: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 17H3L12 3z"/><line x1="12" y1="8" x2="12" y2="15"/><line x1="9.5" y1="12" x2="14.5" y2="12"/></svg>',
+    archive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M5 8v11a2 2 0 002 2h10a2 2 0 002-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2" fill="currentColor"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2" fill="currentColor"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="8" cy="18" r="2" fill="currentColor"/></svg>',
+    cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>',
+    box: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>',
+    sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h11M4 18h6"/><path d="M18 15l3 3-3 3" opacity=".7"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>',
+    wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4.5 4.5 0 00-6 5.6L3 17.6 6.4 21l5.7-5.7a4.5 4.5 0 005.6-6l-3 3-2.5-.5-.5-2.5 3-3z"/></svg>',
+    type: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="8" y1="20" x2="16" y2="20"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 010 18 14 14 0 010-18z"/></svg>',
+    rocket: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2M15 9a2 2 0 100-4 2 2 0 000 4z"/><path d="M9 15l-3-3 4-6c3-3 8-3 11-2 1 3 1 8-2 11l-6 4-3-3"/></svg>',
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 016.5 17H20V3H6.5A2.5 2.5 0 004 5.5v14z"/><path d="M4 19.5A2.5 2.5 0 006.5 22H20v-5"/></svg>'
+  };
 
-  function fmt(text, values) {
-    return text.replace(/\{(\w+)\}/g, function (_, key) {
-      return values[key] !== undefined ? values[key] : '';
-    });
-  }
+  const GROUP_ICON = {
+    start: "rocket", ecs: "cube", reflection: "prism", serialization: "archive", thread: "branch",
+    config: "sliders", allocators: "cpu", containers: "box", algorithms: "sort", codec: "code",
+    log: "terminal", resource: "layers", time: "clock", tools: "wrench", type: "type", utf8: "globe"
+  };
 
-  function bandName(band) {
-    return LANG === 'en' ? (band.name_en || band.name) : band.name;
-  }
-
-  function catName(cat) {
-    return LANG === 'en' ? (cat.name_en || cat.name) : cat.name;
-  }
-
-  function enModule(mod) {
-    return (window.DOCS_DATA_EN || {})[mod.id] || null;
-  }
-
-  function moduleTitle(mod) {
-    if (LANG === 'en') {
-      var en = enModule(mod);
-      if (en && en.title) { return en.title; }
-    }
-    return mod.title;
-  }
-
-  function moduleContent(mod) {
-    if (LANG === 'en') {
-      var en = enModule(mod);
-      if (en && en.content) { return en.content; }
-    }
-    return mod.content;
-  }
-
-  function hasEnglish(mod) {
-    var en = enModule(mod);
-    return !!(en && en.content);
-  }
-
-  // 按模块入口: 用户先选"要做什么", 再看最短使用路径
-  var MODULE_ENTRIES = [
-    {
-      id: 'manager', cat: 'ecs', icon: 'E', name: 'ECS', name_en: 'ECS',
-      desc: '实体、组件存储、视图与分组查询',
-      desc_en: 'Entities, component storage, views and grouped queries',
-      steps: ['创建实体', '添加组件', 'view 遍历'],
-      steps_en: ['Create entity', 'Add components', 'Iterate with view'],
-      entry: 'ecs/manager.hpp'
+  const MODULE_META = {
+    ecs: {
+      accent: "linear-gradient(135deg,#4f46e5,#6366f1)", fg: "#4f46e5", bg: "#eef2ff", darkBg: "rgba(99,102,241,.16)",
+      icon: "cube", entry: "manager",
+      descZh: "轻量实体句柄、密集组件存储与零分支视图/分组查询，配合命令缓冲与延迟信号处理帧级结构变更。",
+      descEn: "Lightweight entity handles, dense component storage, zero-branch views and groups, command buffers, and deferred signals.",
+      tagsZh: ["实体与组件", "多视图查询", "分组缓存", "命令缓冲"],
+      tagsEn: ["Entities", "Views & Groups", "Command Buffer", "Signals"],
+      links: ["manager", "views", "groups", "command_buffer"]
     },
-    {
-      id: 'reflection_usage', cat: 'reflection', icon: 'R', name: '反射', name_en: 'Reflection',
-      desc: '类型元数据：字段读写、方法调用、枚举与继承',
-      desc_en: 'Type metadata: field access, method calls, enums and inheritance',
-      steps: ['注册类型与字段', 'get<T>() 读写', 'invoke 调用'],
-      steps_en: ['Register type and fields', 'Read/write via get<T>()', 'Invoke methods'],
-      entry: 'reflection/manager.hpp'
+    reflection: {
+      accent: "linear-gradient(135deg,#7c3aed,#a855f7)", fg: "#7c3aed", bg: "#f5f3ff", darkBg: "rgba(168,85,247,.16)",
+      icon: "prism", entry: "reflection_usage",
+      descZh: "通过 reflect::manager 注册类型与字段元数据，在运行时完成字段读写、方法调用、枚举互转与属性遍历。",
+      descEn: "Register types and field metadata via reflect::manager for runtime field access, method invocation, enums, and attributes.",
+      tagsZh: ["字段读写", "方法调用", "枚举反射", "字段属性"],
+      tagsEn: ["Fields", "Methods", "Enums", "Attributes"],
+      links: ["reflection_usage", "reflection_meta"]
     },
-    {
-      id: 'serialization', cat: 'serialization', icon: 'Z', name: '序列化', name_en: 'Serialization',
-      desc: '对象、数组与整存档的保存和还原',
-      desc_en: 'Save and load objects, arrays and full world archives',
-      steps: ['注册反射字段', 'save_object / save_world', 'load 还原'],
-      steps_en: ['Register reflected fields', 'save_object / save_world', 'Load back'],
-      entry: 'serialization/manager.hpp'
+    serialization: {
+      accent: "linear-gradient(135deg,#059669,#10b981)", fg: "#059669", bg: "#ecfdf5", darkBg: "rgba(16,185,129,.16)",
+      icon: "archive", entry: "serialization",
+      descZh: "支持通用对象序列化/反序列化以及完整 ECS 世界存档，提供 JSON、Protobuf、FlatBuffers 等编码后端与安全限制。",
+      descEn: "Object serialization and full ECS world archives with JSON, Protobuf, FlatBuffers backends and safety limits.",
+      tagsZh: ["对象序列化", "世界存档", "多编码后端", "安全限制"],
+      tagsEn: ["Object Archive", "World Save/Load", "Multi-Codec", "Safety Limits"],
+      links: ["serialization"]
     },
-    {
-      id: 'thread_manager', cat: 'thread', icon: 'X', name: '多线程', name_en: 'Threading',
-      desc: '标签驱动的多线程任务、调度、异步与协程',
-      desc_en: 'Tag-driven multi-threaded tasks, scheduling, async and coroutines',
-      steps: ['create_thread / add_thread', 'add_task / add_range', 'run / shutdown'],
-      steps_en: ['create_thread / add_thread', 'add_task / add_range', 'run / shutdown'],
-      entry: 'thread/manager.hpp'
+    thread: {
+      accent: "linear-gradient(135deg,#0284c7,#06b6d4)", fg: "#0284c7", bg: "#f0f9ff", darkBg: "rgba(6,182,212,.15)",
+      icon: "branch", entry: "thread_manager",
+      descZh: "标签驱动的多线程任务调度：编译期与运行时任务管理、并行区间、任务改标签、异步结果槽与协程挂起恢复。",
+      descEn: "Tag-driven task scheduling: compile-time and runtime task APIs, parallel ranges, retagging, async slots, and coroutines.",
+      tagsZh: ["任务调度", "并行区间", "异步结果槽", "协程原语"],
+      tagsEn: ["Tasks & Ranges", "Async Slots", "Coroutines", "Tag Policies"],
+      links: ["thread_manager"]
     }
-  ];
+  };
 
-  var DOM = {};
-  var allModules = [];
-  var currentModule = null;
-  var headingIndex = null;          // 全站小节索引, 首次搜索时构建
-  var pendingSectionIndex = null;   // 跨页搜索跳转待定位的小节序号
+  const SHOWCASE = {
+    ecs: {
+      labelZh: "ECS", labelEn: "ECS",
+      code: `#include "ecs/manager.hpp"
 
-  // === 初始化 ===
-  function init() {
-    cacheDom();
-    applyLanguage();
-    buildModuleList();
-    renderSidebar();
-    renderHero();
-    bindEvents();
-    initParticles();
-    route();
-    window.addEventListener('hashchange', route);
-  }
+struct Position { float x, y; };
+struct Velocity { float dx, dy; };
 
-  function applyLanguage() {
-    document.documentElement.lang = LANG === 'en' ? 'en' : 'zh-CN';
-    if (DOM.langToggle) {
-      DOM.langToggle.textContent = LANG === 'en' ? '中文' : 'EN';
-      DOM.langToggle.title = t('switchTitle');
+ecs::manager mgr;
+ecs::entity e = mgr.create_entity();
+mgr.add(e, Position{1.0f, 2.0f});
+mgr.add(e, Velocity{3.0f, 4.0f});
+
+mgr.view<Position, Velocity>().for_each(
+    [](Position& pos, const Velocity& vel) {
+        pos.x += vel.dx;
+        pos.y += vel.dy;
+    });`
+    },
+    thread: {
+      labelZh: "多线程", labelEn: "Thread",
+      code: `#include "thread/manager.hpp"
+
+struct worker_tag {
+    static constexpr thread::execution_mode mode =
+        thread::execution_mode::random;
+};
+
+static int g_count = 0;
+static void work() noexcept { ++g_count; }
+
+thread::manager m;
+auto w = thread::create_thread<worker_tag>("worker-0");
+thread::add_thread<worker_tag>(m, "worker-0", std::move(w));
+thread::add_task<worker_tag, &work>(m, thread::task_config{});
+thread::run<worker_tag>(m);
+thread::shutdown(m);`
+    },
+    reflection: {
+      labelZh: "反射", labelEn: "Reflection",
+      code: `#include "reflection/manager.hpp"
+#include "reflection/ops/views.hpp"
+#include <tuple>
+
+struct Vec3 { float x, y, z; };
+
+reflect::manager m;
+(void)m.add_type<Vec3>();
+(void)m.add_fields<Vec3>(std::tuple{
+    std::pair{"x", &Vec3::x},
+    std::pair{"y", &Vec3::y},
+    std::pair{"z", &Vec3::z},
+});
+
+Vec3 v{1.0f, 2.0f, 3.0f};
+auto q = m.get<Vec3>();
+q.get_by_name<float>(&v, "y") = 20.0f;`
+    },
+    serialization: {
+      labelZh: "序列化", labelEn: "Serialization",
+      code: `#include "serialization/manager.hpp"
+#include "reflection/core/storage.hpp"
+#include <string>
+
+struct item { int id; float weight; };
+
+reflect::global().register_type_only<item>("item");
+reflect::global().register_member_runtime<item>("item", "id", &item::id);
+reflect::global().register_member_runtime<item>("item", "weight", &item::weight);
+
+serialize::manager m;
+m.set_format(serialize::archive_format::json);
+item one{7, 1.5f}, back{};
+std::string out;
+if (!m.save_object(out, one)) return;
+m.load_object(out, back);`
     }
-    if (DOM.searchInput) {
-      DOM.searchInput.placeholder = t('searchPlaceholder');
-    }
+  };
+
+  // State
+  const state = {
+    lang: "zh",
+    theme: "light",
+    route: { view: "overview", id: "", band: "" },
+    expanded: new Set(["ecs"]),
+    loadedScripts: new Set(),
+    loadingPromises: {},
+    filterGroup: "all",
+    showcaseTab: "ecs",
+    searchIndex: { zh: null, en: null },
+    searchResults: [],
+    searchSel: 0,
+    lastDocId: { zh: "", en: "" },
+    tocObserver: null
+  };
+
+  try {
+    const savedLang = localStorage.getItem("lcf-docs-lang");
+    if (savedLang === "en" || savedLang === "zh") state.lang = savedLang;
+    const savedTheme = localStorage.getItem("lcf-docs-theme");
+    if (savedTheme === "dark" || savedTheme === "light") state.theme = savedTheme;
+  } catch (e) {}
+
+  const els = {
+    content: document.getElementById("content"),
+    sidebar: document.getElementById("sidebar"),
+    toc: document.getElementById("toc"),
+    shell: document.getElementById("shell"),
+    bandSwitch: document.getElementById("band-switch"),
+    brandLink: document.getElementById("brand-link"),
+    brandSub: document.getElementById("brand-sub"),
+    searchOpen: document.getElementById("search-open"),
+    searchPlaceholder: document.getElementById("search-placeholder"),
+    themeToggle: document.getElementById("theme-toggle"),
+    sidebarToggle: document.getElementById("sidebar-toggle"),
+    sidebarBackdrop: document.getElementById("sidebar-backdrop"),
+    searchOverlay: document.getElementById("search-overlay"),
+    searchInput: document.getElementById("search-input"),
+    searchResults: document.getElementById("search-results"),
+    searchClose: document.getElementById("search-close"),
+    backTop: document.getElementById("back-top")
+  };
+
+  function t() {
+    return T[state.lang];
   }
 
-  function toggleLanguage() {
-    LANG = LANG === 'en' ? 'zh' : 'en';
-    try { localStorage.setItem(LANG_KEY, LANG); } catch (e) { /* 忽略 */ }
-    headingIndex = null;
-    applyLanguage();
-    renderSidebar();
-    if (currentModule) {
-      renderModule(currentModule);
-    } else {
-      renderHero();
-    }
-    updateSidebarActive();
+  function manifest(lang) {
+    lang = lang || state.lang;
+    return (window.LCF_MANIFEST && window.LCF_MANIFEST[lang]) || { bands: [], groups: [], pages: [] };
   }
 
-  function cacheDom() {
-    DOM.sidebar      = document.querySelector('.sidebar');
-    DOM.main         = document.querySelector('.main');
-    DOM.content      = document.querySelector('.content');
-    DOM.searchInput  = document.querySelector('.search-input');
-    DOM.searchResults= document.querySelector('.search-results');
-    DOM.backToTop    = document.querySelector('.back-to-top');
-    DOM.themeToggle  = document.querySelector('.theme-toggle');
-    DOM.langToggle   = document.querySelector('.lang-toggle');
-    DOM.mobileMenuBtn= document.querySelector('.mobile-menu-btn');
+  function findPageMeta(id, lang) {
+    const m = manifest(lang);
+    return m.pages.find(p => p.id === id) || null;
   }
 
-  // === 构建模块列表 (从 DOCS_DATA) ===
-  function buildModuleList() {
-    var data = window.DOCS_DATA || {};
-    Object.keys(data).forEach(function (k) {
-      allModules.push(data[k]);
-    });
-    allModules.sort(function (a, b) { return a.order - b.order; });
+  function validIdSet(lang) {
+    const m = manifest(lang);
+    const s = new Set();
+    m.pages.forEach(p => s.add(p.id));
+    return s;
   }
 
-  function modulesOf(catId) {
-    return allModules.filter(function (m) { return m.category === catId; });
+  function esc(s) {
+    return window.LCF_MD.escapeHtml(s);
   }
 
-  // === 渲染侧边栏: 库接口 / 宏配置 / 模块接口 ===
-  function renderSidebar() {
-    var html = '';
-    BANDS.forEach(function (band) {
-      var cats = CATEGORIES.filter(function (c) { return c.band === band.id; });
-      var hasItem = cats.some(function (c) { return modulesOf(c.id).length > 0; });
-      if (!hasItem) return;
-
-      html += '<div class="sidebar-band">' + bandName(band) + '</div>';
-
-      // 单分类分组直接平铺条目，避免“宏配置 / 宏配置 / 可选宏配置”三层重复
-      if (cats.length === 1) {
-        modulesOf(cats[0].id).forEach(function (m) {
-          html += '<div class="sidebar-item" data-module="' + m.id + '">';
-          html += '<span class="item-icon">' + m.icon + '</span>';
-          html += '<span class="item-title">' + escapeText(moduleTitle(m)) + '</span>';
-          html += '</div>';
-        });
-        return;
-      }
-
-      cats.forEach(function (cat) {
-        var mods = modulesOf(cat.id);
-        if (mods.length === 0) return;
-
-        html += '<div class="sidebar-section cat-' + cat.id + '">';
-        html += '<div class="sidebar-cat-label collapsed" data-cat="' + cat.id + '">';
-        html += '<span class="dot"></span>';
-        html += '<span>' + catName(cat) + '</span>';
-        html += '<span class="chevron">▼</span>';
-        html += '</div>';
-        html += '<div class="sidebar-items collapsed" data-cat-items="' + cat.id + '">';
-        mods.forEach(function (m) {
-          html += '<div class="sidebar-item" data-module="' + m.id + '">';
-          html += '<span class="item-icon">' + m.icon + '</span>';
-          html += '<span class="item-title">' + escapeText(moduleTitle(m)) + '</span>';
-          html += '</div>';
-        });
-        html += '</div>';
-        html += '</div>';
-      });
-    });
-    DOM.sidebar.innerHTML = html;
+  function applyTheme(theme) {
+    state.theme = theme === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    try { localStorage.setItem("lcf-docs-theme", state.theme); } catch (e) {}
   }
 
-  // === 渲染首页: 上库接口 / 中宏配置 / 下模块接口 ===
-  function renderHero() {
-    pendingSectionIndex = null;
-    var total = allModules.length;
-    var html = '';
-
-    html += '<div class="hero page-transition">';
-    html += '<h1>' + t('heroTitle') + '</h1>';
-    html += '<p>' + fmt(t('heroSubtitle'), { n: total }) + '</p>';
-    html += '</div>';
-
-    // 按模块开始: 先选模块, 再看该模块的最短使用路径
-    html += '<h2 class="home-section">' + t('entrySection') + '</h2>';
-    html += '<div class="entry-grid">';
-    MODULE_ENTRIES.forEach(function (entry) { html += entryCard(entry); });
-    html += '</div>';
-
-    // 阅读路径: 三步定位需要的接口
-    html += '<h2 class="home-section">' + t('guideSection') + '</h2>';
-    html += '<div class="hero-guide">';
-    t('guide').forEach(function (step, index) {
-      html += guideStep(String(index + 1), step[0], step[1], step[2]);
+  function applyLangChrome() {
+    const tr = t();
+    document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+    document.title = tr.docTitle;
+    els.brandSub.textContent = tr.brandSub;
+    els.searchPlaceholder.textContent = tr.searchPlaceholder;
+    els.searchInput.placeholder = tr.searchInputPlaceholder;
+    els.brandLink.href = "#/" + state.lang;
+    document.querySelectorAll(".lang-btn").forEach(btn => {
+      btn.classList.toggle("active", btn.getAttribute("data-lang") === state.lang);
     });
-    html += '</div>';
-
-    html += '<div class="stats-grid">';
-    html += statCard(total, t('statTotal'));
-    html += statCard(CATEGORIES.length, t('statCategory'));
-    html += statCard('C++20', t('statStandard'));
-    html += statCard('0', t('statDeps'));
-    html += '</div>';
-
-    // 上部: 库接口
-    html += '<h2>' + bandName(BANDS[0]) + '</h2>';
-    html += '<div class="cat-grid api-grid">';
-    CATEGORIES.filter(function (c) { return c.band === 'api'; }).forEach(function (cat) {
-      html += catCard(cat, true);
-    });
-    html += '</div>';
-
-    // 中部: 宏配置
-    html += '<h2>' + bandName(BANDS[1]) + '</h2>';
-    html += '<div class="cat-grid">';
-    CATEGORIES.filter(function (c) { return c.band === 'config'; }).forEach(function (cat) {
-      html += catCard(cat, false);
-    });
-    html += '</div>';
-
-    // 下部: 模块接口
-    html += '<h2>' + bandName(BANDS[2]) + '</h2>';
-    html += '<div class="cat-grid">';
-    CATEGORIES.filter(function (c) { return c.band === 'modules'; }).forEach(function (cat) {
-      html += catCard(cat, false);
-    });
-    html += '</div>';
-
-    DOM.content.innerHTML = html;
-
-    DOM.content.querySelectorAll('[data-entry]').forEach(function (el) {
-      el.addEventListener('click', function () {
-        location.hash = '#/' + el.getAttribute('data-entry');
-      });
-    });
-
-    document.querySelectorAll('[data-cat-link]').forEach(function (el) {
-      el.addEventListener('click', function () {
-        var cat = el.getAttribute('data-cat-link');
-        var first = allModules.find(function (m) { return m.category === cat; });
-        if (first) location.hash = '#/' + first.id;
-      });
+    const bandLabels = tr.bands;
+    els.bandSwitch.querySelectorAll(".band-pill").forEach(a => {
+      const b = a.getAttribute("data-band");
+      a.querySelector(".band-pill-text").textContent = bandLabels[b];
+      a.href = b === "config" ? "#/" + state.lang + "/config" : "#/" + state.lang + "/band/" + b;
     });
   }
 
-  function catCard(cat, withEntry) {
-    var count = modulesOf(cat.id).length;
-    var unit;
-    if (LANG === 'en') {
-      unit = cat.band === 'config' ? ' page' : ' modules';
-    } else {
-      unit = cat.band === 'config' ? ' 页' : ' 个模块';
-    }
-    var html = '';
-    html += '<div class="cat-card cat-' + cat.id + '" data-cat-link="' + cat.id + '">';
-    html += '<div class="cat-icon">' + cat.icon + '</div>';
-    html += '<div class="cat-name">' + catName(cat) + '</div>';
-    html += '<div class="cat-count">' + count + unit + '</div>';
-    if (withEntry && cat.entry) {
-      html += '<div class="cat-entry">' + cat.entry + '</div>';
-    }
-    html += '</div>';
-    return html;
-  }
-
-  function statCard(num, label) {
-    return '<div class="stat-card"><div class="num">' + num + '</div><div class="label">' + label + '</div></div>';
-  }
-
-  function guideStep(num, title, desc, note) {
-    return '<div class="guide-step">'
-      + '<span class="guide-num">' + num + '</span>'
-      + '<div class="guide-body"><strong>' + title + '</strong>'
-      + '<p>' + desc + '</p><span class="guide-note">' + note + '</span></div>'
-      + '</div>';
-  }
-
-  function entryCard(entry) {
-    var isEn = LANG === 'en';
-    var name = isEn && entry.name_en ? entry.name_en : entry.name;
-    var desc = isEn && entry.desc_en ? entry.desc_en : entry.desc;
-    var list = isEn && entry.steps_en ? entry.steps_en : entry.steps;
-    var steps = list.map(function (step) {
-      return '<li>' + escapeText(step) + '</li>';
-    }).join('');
-    return '<div class="entry-card cat-' + entry.cat + '" data-entry="' + entry.id + '">'
-      + '<div class="entry-head">'
-      + '<span class="entry-icon">' + entry.icon + '</span>'
-      + '<div class="entry-title"><strong>' + name + '</strong>'
-      + '<span>' + entry.entry + '</span></div>'
-      + '<span class="entry-go">' + (isEn ? 'Open →' : '进入 →') + '</span>'
-      + '</div>'
-      + '<p class="entry-desc">' + escapeText(desc) + '</p>'
-      + '<ul class="entry-steps">' + steps + '</ul>'
-      + '</div>';
-  }
-
-  // === 渲染模块内容 ===
-  function renderModule(mod) {
-    currentModule = mod;
-    var cat = CATEGORIES.find(function (c) { return c.id === mod.category; });
-
-    var html = '';
-    html += '<div class="breadcrumb cat-' + mod.category + '">';
-    html += '<span>' + (cat ? catName(cat) : mod.category) + '</span>';
-    html += '<span class="sep">/</span>';
-    html += '<span class="current">' + escapeText(moduleTitle(mod)) + '</span>';
-    html += '<button class="btn home-btn" title="' + t('home') + '">';
-    html += '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>';
-    html += '<span>' + t('home') + '</span>';
-    html += '</button>';
-    html += '</div>';
-
-    html += '<div class="doc-content page-transition cat-' + mod.category + '">';
-    if (LANG === 'en' && !hasEnglish(mod)) {
-      html += '<div class="doc-notice">' + t('enFallback') + '</div>';
-    }
-    html += window.MD.parse(moduleContent(mod));
-    html += '</div>';
-
-    DOM.content.innerHTML = html;
-    DOM.main.scrollTop = 0;
-
-    buildPageToc();
-    enhanceCodeBlocks();
-    buildPageFooter(mod);
-
-    var homeBtn = DOM.content.querySelector('.home-btn');
-    if (homeBtn) {
-      homeBtn.addEventListener('click', function () {
-        location.hash = '';
-      });
-    }
-
-    DOM.content.querySelectorAll('.doc-content a[href^="#"]').forEach(function (link) {
-      link.addEventListener('click', function (event) {
-        var href = link.getAttribute('href');
-        if (!href || href.indexOf('#/') === 0) return;
-        var targetId = decodeURIComponent(href.slice(1));
-        var target = document.getElementById(targetId);
-        if (!target) {
-          var compact = function (value) {
-            return value.replace(/[^0-9a-zA-Z\u4e00-\u9fff]/g, '').toLowerCase();
-          };
-          var wanted = compact(targetId);
-          target = Array.prototype.find.call(
-            DOM.content.querySelectorAll('.doc-content [id]'),
-            function (el) { return compact(el.id) === wanted; }
-          );
-        }
-        if (!target) return;
-        event.preventDefault();
-        scrollToElement(target);
-      });
+  function loadScriptOnce(src) {
+    if (state.loadedScripts.has(src)) return Promise.resolve();
+    if (state.loadingPromises[src]) return state.loadingPromises[src];
+    state.loadingPromises[src] = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.onload = function () {
+        state.loadedScripts.add(src);
+        delete state.loadingPromises[src];
+        resolve();
+      };
+      s.onerror = function () {
+        delete state.loadingPromises[src];
+        reject(new Error("Failed to load " + src));
+      };
+      document.head.appendChild(s);
     });
-
-    updateSidebarActive();
-
-    if (pendingSectionIndex !== null) {
-      var sectionIndex = pendingSectionIndex;
-      pendingSectionIndex = null;
-      requestAnimationFrame(function () { revealSection(sectionIndex); });
-    }
+    return state.loadingPromises[src];
   }
 
-  // === 页内导航: 从标题自动生成, 长页面默认折叠 ===
-  function buildPageToc() {
-    var doc = DOM.content.querySelector('.doc-content');
-    if (!doc) return;
-
-    var heads = doc.querySelectorAll('h1, h2, h3');
-    if (heads.length < 2) return;
-
-    var nav = document.createElement('nav');
-    nav.className = 'page-toc';
-    if (heads.length > 18) nav.classList.add('collapsed');
-
-    var head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'page-toc-head';
-    head.innerHTML = '<span class="toc-label">' + t('tocTitle') + '</span>'
-      + '<span class="toc-count">' + fmt(t('tocCount'), { n: heads.length }) + '</span>'
-      + '<span class="toc-chevron">▼</span>';
-
-    var body = document.createElement('div');
-    body.className = 'page-toc-body';
-
-    var links = '';
-    Array.prototype.forEach.call(heads, function (node) {
-      var level = parseInt(node.tagName.slice(1), 10);
-      links += '<a class="toc-link toc-l' + level + '" href="#' + node.id + '">'
-        + escapeText(node.textContent) + '</a>';
-    });
-    body.innerHTML = links;
-
-    head.addEventListener('click', function () {
-      nav.classList.toggle('collapsed');
-    });
-
-    nav.appendChild(head);
-    nav.appendChild(body);
-    doc.insertBefore(nav, doc.firstChild);
-  }
-
-  // === 代码块: 一键复制 ===
-  function enhanceCodeBlocks() {
-    Array.prototype.forEach.call(DOM.content.querySelectorAll('.doc-content pre'), function (pre) {
-      if (pre.querySelector('.code-copy')) return;
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'code-copy';
-      btn.textContent = t('copy');
-      btn.title = t('copyTitle');
-      btn.addEventListener('click', function () {
-        var code = pre.querySelector('code');
-        copyCode(code ? code.textContent : '', btn);
-      });
-      pre.classList.add('has-copy');
-      pre.appendChild(btn);
+  function loadPageData(lang, id) {
+    const key = lang + "/" + id;
+    if (window.LCF_PAGES && window.LCF_PAGES[key]) return Promise.resolve(window.LCF_PAGES[key]);
+    const meta = findPageMeta(id, lang);
+    if (!meta) return Promise.reject(new Error("Unknown page id: " + id));
+    return loadScriptOnce(meta.file).then(() => {
+      if (window.LCF_PAGES && window.LCF_PAGES[key]) return window.LCF_PAGES[key];
+      throw new Error("Page payload missing for " + key);
     });
   }
 
-  function copyCode(text, btn) {
-    function done(ok) {
-      btn.textContent = ok ? t('copied') : t('copyFailed');
-      btn.classList.toggle('ok', ok);
-      setTimeout(function () {
-        btn.textContent = t('copy');
-        btn.classList.remove('ok');
-      }, 1200);
+  function ensureLangScripts(lang) {
+    return Promise.all([loadPageData(lang, "quickstart"), loadPageData(lang, "config")]);
+  }
+
+  function navLabel(p, group) {
+    let title = p.title;
+    if (title.indexOf(" — ") !== -1) {
+      title = title.split(" — ")[0].trim();
     }
-    if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(function () { done(true); },
-        function () { done(legacyCopy(text)); });
-      return;
+    if (group !== "start" && group !== "config") {
+      title = title.replace(/^ecs::/, "").replace(/^reflect::/, "");
     }
-    done(legacyCopy(text));
+    return title;
   }
 
-  function legacyCopy(text) {
-    var area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    var ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-    document.body.removeChild(area);
-    return ok;
+  function isProseTitle(title) {
+    return title.indexOf(" — ") === -1;
   }
 
-  // === 页尾: 上一页 / 下一页 ===
-  function buildPageFooter(mod) {
-    var doc = DOM.content.querySelector('.doc-content');
-    var index = allModules.indexOf(mod);
-    if (!doc || index < 0) return;
-
-    var prev = index > 0 ? allModules[index - 1] : null;
-    var next = index + 1 < allModules.length ? allModules[index + 1] : null;
-
-    var html = '<nav class="page-nav">';
-    html += prev
-      ? '<a class="page-nav-item prev" href="#/' + prev.id + '"><span>' + t('prev') + '</span><strong>'
-        + escapeText(moduleTitle(prev)) + '</strong></a>'
-      : '<span class="page-nav-item empty"></span>';
-    html += next
-      ? '<a class="page-nav-item next" href="#/' + next.id + '"><span>' + t('next') + '</span><strong>'
-        + escapeText(moduleTitle(next)) + '</strong></a>'
-      : '<span class="page-nav-item empty"></span>';
-    html += '</nav>';
-
-    doc.insertAdjacentHTML('beforeend', html);
+  function groupTitle(g) {
+    const tr = t();
+    return tr.groupTitles[g.group] || (state.lang === "zh" ? g.title_zh : g.title_en);
   }
 
-  // === 搜索跳转: 定位到指定小节 ===
-  function scrollToElement(node) {
-    if (!node) return;
-    var main = DOM.main;
-    var offset = node.getBoundingClientRect().top
-      - main.getBoundingClientRect().top + main.scrollTop - 12;
-    if (offset < 0) offset = 0;
+  function renderSidebar(activeId) {
+    const m = manifest();
+    const tr = t();
+    const dotClass = { api: "dot-indigo", config: "dot-amber", modules: "dot-cyan" };
+    let html = "";
 
-    var reduceMotion = window.matchMedia
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduceMotion) {
-      main.scrollTop = offset;
-      return;
-    }
-
-    var before = main.scrollTop;
-    main.scrollTo({ top: offset, behavior: 'smooth' });
-    // 部分环境不支持容器内平滑滚动, 未产生位移时回退为立即定位
-    setTimeout(function () {
-      if (Math.abs(main.scrollTop - before) < 2 && Math.abs(before - offset) > 2) {
-        main.scrollTop = offset;
-      }
-    }, 240);
-  }
-
-  function revealSection(ordinal) {
-    var heads = DOM.content.querySelectorAll('.doc-content h1, .doc-content h2, .doc-content h3');
-    var node = heads[ordinal];
-    if (!node) return;
-    scrollToElement(node);
-    node.classList.remove('section-flash');
-    void node.offsetWidth;
-    node.classList.add('section-flash');
-    setTimeout(function () { node.classList.remove('section-flash'); }, 1600);
-  }
-
-  function buildHeadingIndex() {
-    if (headingIndex !== null) return headingIndex;
-    headingIndex = [];
-    allModules.forEach(function (mod) {
-      var re = /^(#{1,3})\s+(.+)$/gm;
-      var match;
-      var ordinal = 0;
-      var body = moduleContent(mod);
-      while ((match = re.exec(body)) !== null) {
-        var text = match[2].replace(/`/g, '').replace(/\*\*/g, '').trim();
-        headingIndex.push({ mod: mod, text: text, level: match[1].length, ordinal: ordinal });
-        ordinal++;
-      }
-    });
-    return headingIndex;
-  }
-
-  function updateSidebarActive() {
-    document.querySelectorAll('.sidebar-item').forEach(function (el) {
-      el.classList.toggle('active', el.getAttribute('data-module') === (currentModule ? currentModule.id : ''));
-    });
-    if (currentModule) {
-      var items = document.querySelector('[data-cat-items="' + currentModule.category + '"]');
-      var label = document.querySelector('[data-cat="' + currentModule.category + '"]');
-      if (items) items.classList.remove('collapsed');
-      if (label) label.classList.remove('collapsed');
-    }
-  }
-
-  // === 路由 ===
-  function route() {
-    var hash = location.hash.slice(2);
-    if (!hash) {
-      renderHero();
-      currentModule = null;
-      updateSidebarActive();
-      return;
-    }
-    var mod = window.DOCS_DATA && window.DOCS_DATA[hash];
-    if (mod) {
-      renderModule(mod);
-    } else {
-      renderHero();
-    }
-  }
-
-  // === 搜索 ===
-  var searchTimer = null;
-  function positionSearchResults() {
-    var rect = DOM.searchInput.getBoundingClientRect();
-    DOM.searchResults.style.top = (rect.bottom + 4) + 'px';
-    DOM.searchResults.style.left = rect.left + 'px';
-    DOM.searchResults.style.width = rect.width + 'px';
-  }
-
-  function onSearch() {
-    var q = DOM.searchInput.value.trim().toLowerCase();
-    if (!q) {
-      DOM.searchResults.classList.remove('show');
-      return;
-    }
-
-    positionSearchResults();
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(function () {
-      var results = [];
-      allModules.forEach(function (m) {
-        var titleText = moduleTitle(m);
-        var bodyText = moduleContent(m);
-        var titleMatch = titleText.toLowerCase().indexOf(q);
-        var contentMatch = bodyText.toLowerCase().indexOf(q);
-
-        if (titleMatch >= 0) {
-          results.push({ mod: m, rank: 0, snippet: '' });
-        } else if (contentMatch >= 0) {
-          var start = Math.max(0, contentMatch - 40);
-          var snippet = (start > 0 ? '...' : '')
-            + bodyText.substr(start, 100).replace(/\n/g, ' ') + '...';
-          results.push({ mod: m, rank: 2, snippet: snippet });
-        }
-      });
-
-      // 小节命中: 直接定位到对应标题
-      buildHeadingIndex().forEach(function (h) {
-        if (h.text.toLowerCase().indexOf(q) >= 0) {
-          results.push({ mod: h.mod, rank: 1, heading: h, snippet: '' });
-        }
-      });
-
-      results.sort(function (a, b) {
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        return a.mod.order - b.mod.order;
-      });
-
-      renderSearchResults(results, q);
-    }, 150);
-  }
-
-  function renderSearchResults(results, q) {
-    positionSearchResults();
-    if (results.length === 0) {
-      DOM.searchResults.innerHTML = '<div class="search-empty">' + t('searchEmpty') + '</div>';
-      DOM.searchResults.classList.add('show');
-      return;
-    }
-
-    var html = '';
-    results.slice(0, 20).forEach(function (r) {
-      var title = r.heading ? highlight(r.heading.text, q) : highlight(moduleTitle(r.mod), q);
-      var snippet = '';
-      if (r.heading) {
-        snippet = escapeText(moduleTitle(r.mod)) + ' · ' + r.heading.level + ' ' + t('headingLevel');
-      } else if (r.snippet) {
-        snippet = highlight(r.snippet, q);
-      } else {
-        snippet = escapeText(categoryName(r.mod));
-      }
-      html += '<div class="search-result-item" data-module="' + r.mod.id + '"';
-      if (r.heading) html += ' data-heading="' + r.heading.ordinal + '"';
-      html += '>';
-      html += '<div class="search-result-title">' + title + '</div>';
-      html += '<div class="search-result-snippet">' + snippet + '</div>';
-      html += '</div>';
-    });
-
-    DOM.searchResults.innerHTML = html;
-    DOM.searchResults.classList.add('show');
-
-    DOM.searchResults.querySelectorAll('.search-result-item').forEach(function (el) {
-      el.addEventListener('click', function () {
-        var id = el.getAttribute('data-module');
-        var heading = el.getAttribute('data-heading');
-        DOM.searchInput.value = '';
-        DOM.searchResults.classList.remove('show');
-
-        if (heading !== null) {
-          if (currentModule && currentModule.id === id) {
-            revealSection(parseInt(heading, 10));
-          } else {
-            pendingSectionIndex = parseInt(heading, 10);
-            location.hash = '#/' + id;
-          }
+    ["api", "config", "modules"].forEach(band => {
+      html += '<div class="sb-band" data-band-section="' + band + '">';
+      html += '<div class="sb-band-label"><span class="band-dot ' + dotClass[band] + '"></span>' + esc(tr.sidebarBands[band]) + "</div>";
+      const groups = m.groups.filter(g => g.band === band);
+      groups.forEach(g => {
+        // Single-page groups without dedicated section (start, config) render direct links
+        if (g.pages.length === 1 && (g.group === "start" || g.group === "config")) {
+          const p = g.pages[0];
+          const active = p.id === activeId ? " active" : "";
+          const titleLabel = g.group === "config"
+            ? (state.lang === "zh" ? "宏配置（编译期开关）" : "Configuration Macros")
+            : (state.lang === "zh" ? "快速上手" : "Quick Start");
+          html += '<a class="sb-link prose-link' + active + '" href="#/' + state.lang + "/doc/" + p.id + '">' + esc(titleLabel) + "</a>";
           return;
         }
-        location.hash = '#/' + id;
+        const expanded = state.expanded.has(g.group) ? " expanded" : "";
+        html += '<div class="sb-group' + expanded + '" data-group="' + esc(g.group) + '">';
+        html += '<button type="button" class="sb-group-btn" data-toggle-group="' + esc(g.group) + '" aria-expanded="' + (state.expanded.has(g.group) ? "true" : "false") + '">';
+        html += '<span class="sb-group-btn-left"><span class="sb-group-icon">' + (ICONS[GROUP_ICON[g.group]] || ICONS.box) + "</span><span>" + esc(groupTitle(g)) + '</span></span>' + ICONS.chevron;
+        html += "</button>";
+        html += '<div class="sb-group-items">';
+        g.pages.forEach(p => {
+          const active = p.id === activeId ? " active" : "";
+          const metaFull = findPageMeta(p.id) || p;
+          const label = navLabel(metaFull, g.group);
+          const prose = isProseTitle(metaFull.title) ? " prose-link" : "";
+          html += '<a class="sb-link' + prose + active + '" title="' + esc(metaFull.title) + '" href="#/' + state.lang + "/doc/" + p.id + '">' + esc(label) + "</a>";
+        });
+        html += "</div></div>";
+      });
+      html += "</div>";
+    });
+
+    const docCount = m.pages.length;
+    html += '<div class="sb-footer"><span class="sb-backdrop-dot"></span>' + docCount + " " + esc(tr.sidebarFoot) + "</div>";
+    els.sidebar.innerHTML = html;
+
+    if (activeId) {
+      const activeEl = els.sidebar.querySelector(".sb-link.active");
+      if (activeEl) {
+        const rect = activeEl.getBoundingClientRect();
+        const sbRect = els.sidebar.getBoundingClientRect();
+        if (rect.top < sbRect.top + 40 || rect.bottom > sbRect.bottom - 60) {
+          activeEl.scrollIntoView({ block: "center" });
+        }
+      }
+    }
+  }
+
+  function highlightActiveBandPill(band) {
+    els.bandSwitch.querySelectorAll(".band-pill").forEach(a => {
+      a.classList.toggle("active", a.getAttribute("data-band") === band);
+    });
+  }
+
+  function closeMobileSidebar() {
+    document.body.classList.remove("sidebar-open");
+    els.sidebarBackdrop.hidden = true;
+  }
+
+  function parseRoute() {
+    let h = location.hash || "";
+    if (!h.startsWith("#/")) return null;
+    h = h.slice(2);
+    const qIdx = h.indexOf("?");
+    let anchor = "";
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(h.slice(qIdx + 1));
+      anchor = params.get("a") || "";
+      h = h.slice(0, qIdx);
+    }
+    const parts = h.split("/").filter(Boolean);
+    const lang = (parts[0] === "en" || parts[0] === "zh") ? parts.shift() : state.lang;
+    if (!parts.length) return { view: "overview", lang: lang, id: "", band: "", anchor: anchor };
+    if (parts[0] === "band" && parts[1]) return { view: "band", lang: lang, band: parts[1], id: "", anchor: anchor };
+    if (parts[0] === "doc" && parts[1]) {
+      return { view: "doc", lang: lang, id: decodeURIComponent(parts[1]), band: "", anchor: anchor };
+    }
+    if (findPageMeta(parts[0], lang)) {
+      return { view: "doc", lang: lang, id: parts[0], band: "", anchor: anchor };
+    }
+    return { view: "notfound", lang: lang, id: "", band: "", anchor: "" };
+  }
+
+  function renderLoading() {
+    let html = '<div class="skeleton" style="padding-top:12px">';
+    html += '<div class="sk-line" style="width:45%;height:28px;margin-bottom:22px"></div>';
+    for (let i = 0; i < 7; i++) {
+      html += '<div class="sk-line" style="width:' + (85 - (i % 3) * 14) + '%"></div>';
+    }
+    html += "</div>";
+    els.content.innerHTML = html;
+    els.toc.innerHTML = "";
+  }
+
+  function renderNotFound() {
+    const tr = t();
+    els.shell.classList.add("is-overview");
+    els.content.innerHTML =
+      '<div class="band-hero"><div class="band-hero-icon">' + ICONS.book + "</div><div><h1>" + esc(tr.notFoundTitle) + "</h1><p>" + esc(tr.notFoundDesc) + '</p></div></div>' +
+      '<p><a class="btn-primary" href="#/' + state.lang + '">' + esc(tr.goHome) + ICONS.arrowRight + "</a></p>";
+  }
+
+  function shortDesc(metaFull, pageMarkdownCache) {
+    const md = pageMarkdownCache || "";
+    if (!md) return "";
+    const firstPara = md.split(/\n\s*\n/).find(block => {
+      const s = block.trim();
+      return s && !s.startsWith("#") && !s.startsWith("|") && !s.startsWith("```") && !s.startsWith(">");
+    });
+    if (!firstPara) return "";
+    return firstPara.replace(/`([^`]*)`/g, "$1").replace(/\s+/g, " ").trim().slice(0, 90);
+  }
+
+  const descCache = { zh: {}, en: {} };
+
+  function warmDescriptions(lang) {
+    // Preload group first pages to fill descriptions for directory cards lazily without blocking.
+    const m = manifest(lang);
+    const ids = ["manager", "views", "reflection_usage", "serialization", "thread_manager"];
+    ids.forEach(id => {
+      if (m.pages.some(p => p.id === id) && !descCache[lang][id]) {
+        loadPageData(lang, id).then(p => {
+          descCache[lang][id] = shortDesc(p, p.markdown);
+        }).catch(() => {});
+      }
+    });
+  }
+
+  function renderOverview() {
+    const tr = t();
+    const m = manifest();
+    els.shell.classList.add("is-overview");
+    els.toc.innerHTML = "";
+    highlightActiveBandPill("api");
+
+    const modCount = m.groups.filter(g => g.band === "modules").reduce((acc, g) => acc + g.pages.length, 0);
+
+    // Core module cards
+    let coreCards = "";
+    ["ecs", "reflection", "serialization", "thread"].forEach(key => {
+      const mm = MODULE_META[key];
+      const tags = (state.lang === "zh" ? mm.tagsZh : mm.tagsEn).map(tg => '<span class="mc-tag">' + esc(tg) + "</span>").join("");
+      const links = mm.links.map(lid => {
+        const pmeta = findPageMeta(lid);
+        if (!pmeta) return "";
+        const lbl = navLabel(pmeta, key);
+        return '<a href="#/' + state.lang + "/doc/" + lid + '">' + esc(lbl) + "</a>";
+      }).join("");
+      coreCards +=
+        '<div class="module-card" style="--card-accent:' + mm.accent + '">' +
+          '<div class="mc-head">' +
+            '<div class="mc-icon" style="color:' + mm.fg + ';background:' + (state.theme === "dark" ? mm.darkBg : mm.bg) + '">' + ICONS[mm.icon] + "</div>" +
+            "<div>" +
+              '<div class="mc-title">' + esc(groupTitle({ group: key, title_zh: key, title_en: key })) + "</div>" +
+              '<div class="mc-sub">' + esc(mm.entry === "thread_manager" ? "include/thread/manager.hpp" : "include/" + (key === "ecs" ? "ecs/" : key + "/")) + "</div>" +
+            "</div>" +
+          "</div>" +
+          '<p class="mc-desc">' + esc(state.lang === "zh" ? mm.descZh : mm.descEn) + "</p>" +
+          '<div class="mc-tags">' + tags + "</div>" +
+          '<div class="mc-links">' + links + '<a class="mc-enter" href="#/' + state.lang + "/doc/" + mm.entry + '">' + (state.lang === "zh" ? "进入文档" : "Open docs") + " →</a></div>" +
+        "</div>";
+    });
+
+    // Config preview table (verified defaults)
+    const cfgRows = [
+      ["LCF_MINIMAL_STACK", "0", state.lang === "zh" ? "启用最小栈缓冲模式" : "Minimal stack buffer mode"],
+      ["REFLECT_MAX_FIELDS", "64", state.lang === "zh" ? "单个类型可注册的字段数上限" : "Maximum fields per reflected type"],
+      ["UTF8PP_USE_LAYERED_ALLOCATOR", "ON", state.lang === "zh" ? "UTF-8 字符串使用分层分配器" : "Use layered allocator in utf8pp"],
+      ["VOID_ANY_ENABLE_SSO", "ON", state.lang === "zh" ? "void_any 小对象内联存储" : "Enable small-object optimization"],
+      ["VOID_ANY_USE_LAYERED_ALLOCATOR", "ON", state.lang === "zh" ? "void_any 使用分层分配器" : "Use layered allocator in void_any"]
+    ];
+    let cfgTableHtml = '<table><thead><tr><th>' + (state.lang === "zh" ? "宏名称" : "Macro") + "</th><th>" + (state.lang === "zh" ? "默认" : "Default") + "</th><th>" + (state.lang === "zh" ? "作用" : "Purpose") + "</th></tr></thead><tbody>";
+    cfgRows.forEach(r => {
+      cfgTableHtml += '<tr><td><code style="font-family:var(--font-mono);font-size:12px;color:var(--inline-code-fg)">' + r[0] + '</code></td><td><span class="mc-tag" style="font-family:var(--font-mono)">' + r[1] + "</span></td><td>" + esc(r[2]) + "</td></tr>";
+    });
+    cfgTableHtml += "</tbody></table>";
+
+    // Directory cards grouped by group
+    const modGroups = m.groups.filter(g => g.band === "modules");
+    let filterHtml = '<button type="button" class="filter-chip' + (state.filterGroup === "all" ? " active" : "") + '" data-filter-group="all">' + esc(tr.filterAll) + "</button>";
+    modGroups.forEach(g => {
+      filterHtml += '<button type="button" class="filter-chip' + (state.filterGroup === g.group ? " active" : "") + '" data-filter-group="' + esc(g.group) + '">' + esc(groupTitle(g)) + "</button>";
+    });
+
+    function dirCardsHtml(filter) {
+      let cards = "";
+      modGroups.forEach(g => {
+        if (filter !== "all" && g.group !== filter) return;
+        const items = g.pages.map(p => {
+          const metaFull = findPageMeta(p.id) || p;
+          const sym = metaFull.title.indexOf(" — ") !== -1 ? metaFull.title.split(" — ")[0].trim() : metaFull.title;
+          const descPart = metaFull.title.indexOf(" — ") !== -1 ? metaFull.title.split(" — ").slice(1).join(" — ") : "";
+          return '<li><a href="#/' + state.lang + "/doc/" + p.id + '"><span class="dir-sym">' + esc(sym) + '</span><span class="dir-desc">' + esc(descPart) + "</span></a></li>";
+        }).join("");
+        cards +=
+          '<div class="dir-card">' +
+            '<div class="dir-card-head"><div class="dir-card-title">' + (ICONS[GROUP_ICON[g.group]] || ICONS.box) + "<span>" + esc(groupTitle(g)) + '</span></div><span class="dir-card-count">' + g.pages.length + " " + esc(tr.pagesUnit) + "</span></div>" +
+            '<ul class="dir-links">' + items + "</ul>" +
+          "</div>";
+      });
+      return cards;
+    }
+
+    els.content.innerHTML =
+      '<section class="hero">' +
+        '<div class="hero-copy">' +
+          '<div class="hero-badge"><span class="pulse"></span>' + esc(tr.heroBadge) + "</div>" +
+          "<h1>" + esc(tr.heroTitle1) + '<span class="grad-text">' + esc(tr.heroTitleGrad) + "</span></h1>" +
+          '<p class="hero-lead">' + esc(tr.heroLead) + "</p>" +
+          '<div class="hero-cta">' +
+            '<a class="btn-primary" href="#/' + state.lang + '/doc/quickstart">' + esc(tr.ctaStart) + ICONS.arrowRight + "</a>" +
+            '<a class="btn-secondary" href="#/' + state.lang + '/doc/config">' + esc(tr.ctaConfig) + "</a>" +
+          "</div>" +
+          '<div class="hero-stats">' +
+            '<div class="hero-stat"><div class="hero-stat-val">4</div><div class="hero-stat-lbl">' + esc(tr.statModules) + "</div></div>" +
+            '<div class="hero-stat"><div class="hero-stat-val">' + modCount + "</div><div class=\"hero-stat-lbl\">" + esc(tr.statApis) + "</div></div>" +
+            '<div class="hero-stat"><div class="hero-stat-val">' + m.pages.length + "</div><div class=\"hero-stat-lbl\">" + esc(tr.statPages) + "</div></div>" +
+            '<div class="hero-stat"><div class="hero-stat-val">C++20</div><div class="hero-stat-lbl">' + esc(tr.statLang) + "</div></div>" +
+          "</div>" +
+        "</div>" +
+        '<div class="hero-showcase">' +
+          '<div class="code-window" id="hero-code-window">' +
+            '<div class="code-window-bar"><div class="win-dots"><span></span><span></span><span></span></div><div class="win-tabs" id="showcase-tabs"></div></div>' +
+            '<pre class="code-body"><code id="showcase-code"></code></pre>' +
+          "</div>" +
+          '<div class="showcase-caption">' + esc(tr.showcaseCaption) + "</div>" +
+        "</div>" +
+      "</section>" +
+
+      // 上部 库接口
+      '<section class="ov-section" id="band-api-section">' +
+        '<div class="ov-band-head"><div>' +
+          '<div class="ov-band-kicker k-api">' + esc(tr.bandKicker.api) + "</div>" +
+          '<h2 class="ov-band-title">' + esc(tr.coreTitle) + "</h2>" +
+          '<p class="ov-band-desc">' + esc(tr.coreSub) + "</p>" +
+        '</div><a class="ov-more-link" href="#/' + state.lang + '/band/api">' + esc(tr.allCore) + " →</a></div>" +
+        '<a class="qs-card" href="#/' + state.lang + '/doc/quickstart">' +
+          '<div class="qs-card-left"><div class="qs-card-icon">' + ICONS.rocket + "</div><div><div class=\"qs-card-title\">" + esc(tr.qsTitle) + '</div><div class="qs-card-desc">' + esc(tr.qsDesc) + "</div></div></div>" +
+          '<span class="mc-enter" style="color:var(--brand);font-weight:600;font-size:13px;display:inline-flex;align-items:center;gap:6px">' + esc(tr.qsGo) + " →</span>" +
+        "</a>" +
+        '<div class="module-grid">' + coreCards + "</div>" +
+      "</section>" +
+
+      // 中部 宏配置
+      '<section class="ov-section" id="band-config-section">' +
+        '<div class="ov-band-head"><div>' +
+          '<div class="ov-band-kicker k-config">' + esc(tr.bandKicker.config) + "</div>" +
+          '<h2 class="ov-band-title">' + esc(tr.cfgTitle) + "</h2>" +
+          '<p class="ov-band-desc">' + esc(tr.cfgSub) + "</p>" +
+        '</div><a class="ov-more-link" href="#/' + state.lang + '/doc/config">' + esc(tr.cfgMore) + " →</a></div>" +
+        '<div class="cfg-panel">' +
+          '<div class="cfg-table-wrap">' + cfgTableHtml + "</div>" +
+          '<div class="cfg-side"><h4>' + esc(tr.cfgSideTitle) + "</h4><p>" + esc(tr.cfgSideText) + '</p><a class="btn-secondary" style="align-self:flex-start;padding:7px 14px;font-size:13px" href="#/' + state.lang + '/doc/config">' + esc(tr.cfgMore) + "</a></div>" +
+        "</div>" +
+      "</section>" +
+
+      // 下部 模块接口
+      '<section class="ov-section" id="band-modules-section">' +
+        '<div class="ov-band-head"><div>' +
+          '<div class="ov-band-kicker k-modules">' + esc(tr.bandKicker.modules) + "</div>" +
+          '<h2 class="ov-band-title">' + esc(tr.modTitle) + "</h2>" +
+          '<p class="ov-band-desc">' + esc(tr.modSub) + "</p>" +
+        '</div><a class="ov-more-link" href="#/' + state.lang + '/band/modules">' + esc(tr.modMore) + " →</a></div>" +
+        '<div class="filter-chips" id="module-filters">' + filterHtml + "</div>" +
+        '<div class="dir-grid" id="module-dir-grid">' + dirCardsHtml(state.filterGroup) + "</div>" +
+      "</section>" + footerHtml();
+
+    // Populate showcase tabs
+    function renderShowcase() {
+      const tabsEl = document.getElementById("showcase-tabs");
+      const codeEl = document.getElementById("showcase-code");
+      if (!tabsEl || !codeEl) return;
+      tabsEl.innerHTML = ["ecs", "thread", "reflection", "serialization"].map(k => {
+        const label = state.lang === "zh" ? SHOWCASE[k].labelZh : SHOWCASE[k].labelEn;
+        return '<button type="button" class="win-tab' + (state.showcaseTab === k ? " active" : "") + '" data-showcase="' + k + '">' + esc(label) + "</button>";
+      }).join("");
+      codeEl.innerHTML = window.LCF_MD.highlightCpp(SHOWCASE[state.showcaseTab].code);
+    }
+    renderShowcase();
+
+    // Filter chips interaction (delegated via content click handler too, explicit binding here)
+    document.getElementById("module-filters").addEventListener("click", function (e) {
+      const btn = e.target.closest("[data-filter-group]");
+      if (!btn) return;
+      state.filterGroup = btn.getAttribute("data-filter-group");
+      document.querySelectorAll("#module-filters .filter-chip").forEach(c => c.classList.toggle("active", c === btn));
+      document.getElementById("module-dir-grid").innerHTML = dirCardsHtml(state.filterGroup);
+    });
+
+    document.getElementById("showcase-tabs").addEventListener("click", function (e) {
+      const btn = e.target.closest("[data-showcase]");
+      if (!btn) return;
+      state.showcaseTab = btn.getAttribute("data-showcase");
+      renderShowcase();
+    });
+
+    warmDescriptions(state.lang);
+  }
+
+  function renderBandLanding(band) {
+    const tr = t();
+    const m = manifest();
+    els.shell.classList.add("is-overview");
+    els.toc.innerHTML = "";
+    highlightActiveBandPill(band);
+
+    if (band === "config") {
+      location.hash = "#/" + state.lang + "/doc/config";
+      return;
+    }
+
+    const groups = m.groups.filter(g => g.band === band);
+    const icon = band === "modules" ? "box" : "cube";
+    let html =
+      '<div class="band-hero"><div class="band-hero-icon">' + ICONS[icon] + "</div><div>" +
+        "<h1>" + esc(tr.bands[band]) + "</h1><p>" + esc(tr.bandKicker[band]) + " · " + esc(groups.reduce((a, g) => a + g.pages.length, 0) + " " + tr.pagesUnit) + "</p>" +
+      "</div></div>";
+
+    if (band === "api") {
+      html += '<a class="qs-card" href="#/' + state.lang + '/doc/quickstart">' +
+        '<div class="qs-card-left"><div class="qs-card-icon">' + ICONS.rocket + "</div><div><div class=\"qs-card-title\">" + esc(tr.qsTitle) + '</div><div class="qs-card-desc">' + esc(tr.qsDesc) + "</div></div></div>" +
+        '<span style="color:var(--brand);font-weight:600;font-size:13px">' + esc(tr.qsGo) + " →</span></a>";
+    }
+
+    html += '<div class="dir-grid">';
+    groups.forEach(g => {
+      if (g.group === "start") return;
+      const items = g.pages.map(p => {
+        const metaFull = findPageMeta(p.id) || p;
+        const sym = metaFull.title.indexOf(" — ") !== -1 ? metaFull.title.split(" — ")[0].trim() : metaFull.title;
+        const descPart = metaFull.title.indexOf(" — ") !== -1 ? metaFull.title.split(" — ").slice(1).join(" — ") : "";
+        return '<li><a href="#/' + state.lang + "/doc/" + p.id + '"><span class="dir-sym">' + esc(sym) + '</span><span class="dir-desc">' + esc(descPart) + "</span></a></li>";
+      }).join("");
+      html +=
+        '<div class="dir-card">' +
+          '<div class="dir-card-head"><div class="dir-card-title">' + (ICONS[GROUP_ICON[g.group]] || ICONS.box) + "<span>" + esc(groupTitle(g)) + '</span></div><span class="dir-card-count">' + g.pages.length + " " + esc(tr.pagesUnit) + "</span></div>" +
+          '<ul class="dir-links">' + items + "</ul>" +
+        "</div>";
+    });
+    html += "</div>";
+    html += footerHtml();
+
+    els.content.innerHTML = html;
+  }
+
+  function footerHtml() {
+    const tr = t();
+    return '<footer class="site-footer">' +
+      '<div class="sf-left"><strong>LCF-ECS</strong><span>' + esc(tr.brandSub) + '</span><span class="sf-dot">·</span><span>C++20 Header-Only</span></div>' +
+      '<div class="sf-links">' +
+        '<a href="#/' + state.lang + '/doc/quickstart">' + (state.lang === "zh" ? "快速上手" : "Quick Start") + '</a>' +
+        '<a href="#/' + state.lang + '/doc/config">' + esc(tr.bands.config) + '</a>' +
+        '<a href="#/' + state.lang + '/band/modules">' + esc(tr.bands.modules) + '</a>' +
+      "</div>" +
+    "</footer>";
+  }
+
+  function renderToc(tocItems) {
+    if (state.tocObserver) {
+      state.tocObserver.disconnect();
+      state.tocObserver = null;
+    }
+    const tr = t();
+    if (!tocItems || tocItems.length === 0) {
+      els.toc.innerHTML = "";
+      return;
+    }
+    let html = '<div class="toc-title">' + esc(tr.tocTitle) + '</div><ul class="toc-list">';
+    tocItems.forEach(h => {
+      html += '<li class="toc-item lv' + h.level + '"><a href="#' + esc(h.id) + '" class="toc-anchor" data-anchor="' + esc(h.id) + '">' + esc(h.title) + "</a></li>";
+    });
+    html += '</ul><div class="toc-top"><a href="#" id="toc-back-top" style="color:var(--text-muted)">↑ ' + esc(tr.backTop) + "</a></div>";
+    els.toc.innerHTML = html;
+
+    if ("IntersectionObserver" in window) {
+      const links = {};
+      els.toc.querySelectorAll(".toc-anchor").forEach(a => { links[a.getAttribute("data-anchor")] = a; });
+      let currentId = null;
+      state.tocObserver = new IntersectionObserver(function (entries) {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) currentId = entry.target.id;
+        });
+        if (currentId && links[currentId]) {
+          els.toc.querySelectorAll(".toc-anchor.active").forEach(a => a.classList.remove("active"));
+          links[currentId].classList.add("active");
+        }
+      }, { rootMargin: "-76px 0px -70% 0px", threshold: 0 });
+      tocItems.forEach(h => {
+        const el = document.getElementById(h.id);
+        if (el) state.tocObserver.observe(el);
+      });
+    }
+  }
+
+  function findAnchorTarget(frag) {
+    if (!frag) return null;
+    let el = document.getElementById(frag);
+    if (el) return el;
+    // Try normalized matching for legacy Chinese fragments
+    const headings = els.content.querySelectorAll("h2, h3, h4");
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].textContent.replace(/\s+/g, "") === frag.replace(/\s+/g, "")) return headings[i];
+    }
+    return null;
+  }
+
+  function renderDocContent(data) {
+    const tr = t();
+    const m = manifest();
+    const pageMeta = findPageMeta(data.id) || {};
+    els.shell.classList.remove("is-overview");
+
+    const groupObj = m.groups.find(g => g.band === data.band && g.group === data.group);
+    const groupLabel = groupObj ? groupTitle(groupObj) : data.group;
+    const bandLabel = tr.bands[data.band] || data.band;
+
+    let titleHtml = esc(data.title);
+    if (data.title.indexOf(" — ") !== -1) {
+      const parts = data.title.split(" — ");
+      const sym = parts.shift();
+      const sub = parts.join(" — ");
+      titleHtml = '<span class="title-symbol">' + esc(sym) + '</span><span class="title-sub">' + esc(sub) + "</span>";
+    }
+
+    const breadcrumb =
+      '<nav class="breadcrumb">' +
+        '<a href="#/' + state.lang + '">' + esc(state.lang === "zh" ? "文档首页" : "Docs Home") + "</a><span class=\"sep\">/</span>" +
+        (data.band === "config"
+          ? '<a href="#/' + state.lang + '/doc/config">' + esc(bandLabel) + "</a>"
+          : '<a href="#/' + state.lang + '/band/' + data.band + '">' + esc(bandLabel) + "</a>") +
+        '<span class="sep">/</span><span>' + esc(groupLabel) + "</span>" +
+      "</nav>";
+
+    let metaChips = '<div class="article-meta">';
+    if (pageMeta.header) {
+      pageMeta.header.split(/\s+/).filter(Boolean).forEach(function (h) {
+        metaChips += '<span class="meta-chip mono">' + ICONS.file + esc(h) + "</span>";
+      });
+    }
+    metaChips += '<span class="meta-chip">' + esc(groupLabel) + "</span></div>";
+
+    // Flatten page list in manifest order for prev/next within band
+    const bandPages = m.pages.filter(p => p.band === data.band);
+    const idx = bandPages.findIndex(p => p.id === data.id);
+    let prevCard = "<div></div>";
+    let nextCard = "<div></div>";
+    if (idx > 0) {
+      const p = bandPages[idx - 1];
+      prevCard = '<a class="pager-card" href="#/' + state.lang + "/doc/" + p.id + '"><span class="pager-dir">← ' + esc(tr.prev) + '</span><span class="pager-title">' + esc(p.title.indexOf(" — ") !== -1 ? p.title.split(" — ")[0] : p.title) + "</span></a>";
+    }
+    if (idx >= 0 && idx < bandPages.length - 1) {
+      const p = bandPages[idx + 1];
+      nextCard = '<a class="pager-card next" href="#/' + state.lang + "/doc/" + p.id + '"><span class="pager-dir">' + esc(tr.next) + ' →</span><span class="pager-title">' + esc(p.title.indexOf(" — ") !== -1 ? p.title.split(" — ")[0] : p.title) + "</span></a>";
+    }
+
+    const rendered = window.LCF_MD.render(data.markdown, {
+      lang: state.lang,
+      validIds: validIdSet(state.lang)
+    });
+
+    els.content.innerHTML =
+      breadcrumb +
+      '<header class="article-header"><h1 class="page-title">' + titleHtml + "</h1>" + metaChips + "</header>" +
+      '<article class="md-body">' + rendered.html + "</article>" +
+      '<nav class="pager">' + prevCard + nextCard + "</nav>" + footerHtml();
+
+    document.title = data.title + " · " + tr.docTitle;
+    renderToc(rendered.toc);
+
+    // Bind code copy buttons
+    els.content.querySelectorAll(".md-copy").forEach(btn => {
+      btn.addEventListener("click", function () {
+        const wrap = btn.closest(".md-code");
+        const codeEl = wrap ? wrap.querySelector("code") : null;
+        const text = codeEl ? codeEl.textContent : "";
+        copyText(text, function () {
+          btn.classList.add("copied");
+          btn.querySelector("span").textContent = tr.copied;
+          setTimeout(() => {
+            btn.classList.remove("copied");
+            btn.querySelector("span").textContent = tr.copy;
+          }, 1600);
+        });
       });
     });
   }
 
-  function categoryName(mod) {
-    var cat = CATEGORIES.find(function (c) { return c.id === mod.category; });
-    return cat ? catName(cat) : mod.category;
+  function copyText(text, done) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else {
+      fallbackCopy(text, done);
+    }
   }
 
-  function highlight(text, q) {
-    var escaped = escapeText(text);
-    var re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
-    return escaped.replace(re, '<mark>$1</mark>');
+  function fallbackCopy(text, done) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    done();
   }
 
-  // === 事件绑定 ===
-  function bindEvents() {
-    DOM.sidebar.addEventListener('click', function (e) {
-      var item = e.target.closest('.sidebar-item');
-      if (item) {
-        var id = item.getAttribute('data-module');
-        location.hash = '#/' + id;
-        DOM.sidebar.classList.remove('open');
+  function navigateToAnchor(frag, replaceHash) {
+    const el = findAnchorTarget(frag);
+    if (el) {
+      el.scrollIntoView({ behavior: "instant", block: "start" });
+      if (replaceHash) {
+        try {
+          history.replaceState(null, "", "#" + frag);
+        } catch (e) {}
+      }
+    }
+  }
+
+  let routeSeq = 0;
+
+  function handleRoute() {
+    const r = parseRoute();
+    if (!r) {
+      if (location.hash && !location.hash.startsWith("#/") && els.content.querySelector(".doc-page, .hero")) {
+        navigateToAnchor(decodeURIComponent(location.hash.slice(1)), false);
         return;
       }
-      var label = e.target.closest('.sidebar-cat-label');
-      if (label) {
-        var cat = label.getAttribute('data-cat');
-        var items = document.querySelector('[data-cat-items="' + cat + '"]');
-        if (items) items.classList.toggle('collapsed');
-        label.classList.toggle('collapsed');
-      }
-    });
+      location.hash = "#/" + state.lang;
+      return;
+    }
+    const seq = ++routeSeq;
+    if (r.lang !== state.lang) {
+      state.lang = r.lang;
+      try { localStorage.setItem("lcf-docs-lang", state.lang); } catch (e) {}
+      applyLangChrome();
+    }
 
-    DOM.searchInput.addEventListener('input', onSearch);
-    DOM.searchInput.addEventListener('focus', onSearch);
-    document.addEventListener('click', function (e) {
-      if (!e.target.closest('.search-box')) {
-        DOM.searchResults.classList.remove('show');
-      }
-    });
+    if (r.view === "overview") {
+      state.route = { view: "overview", id: "", band: "api" };
+      renderSidebar("");
+      renderOverview();
+      document.title = t().docTitle;
+      closeMobileSidebar();
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
 
-    window.addEventListener('scroll', function () {
-      if (DOM.searchResults.classList.contains('show')) {
-        DOM.searchResults.classList.remove('show');
-      }
-    }, true);
-    window.addEventListener('resize', function () {
-      if (DOM.searchResults.classList.contains('show')) {
-        DOM.searchResults.classList.remove('show');
-      }
-    });
+    if (r.view === "band") {
+      state.route = { view: "band", id: "", band: r.band };
+      renderSidebar("");
+      renderBandLanding(r.band);
+      closeMobileSidebar();
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
 
-    DOM.main.addEventListener('scroll', function () {
-      DOM.backToTop.classList.toggle('show', DOM.main.scrollTop > 300);
-      if (DOM.searchResults.classList.contains('show')) {
-        DOM.searchResults.classList.remove('show');
-      }
-    });
-    DOM.backToTop.addEventListener('click', function () {
-      DOM.main.scrollTo({ top: 0, behavior: 'smooth' });
-    });
+    if (r.view === "notfound") {
+      renderNotFound();
+      renderSidebar("");
+      return;
+    }
 
-    if (DOM.themeToggle) {
-      DOM.themeToggle.addEventListener('click', function () {
-        var cur = document.body.getAttribute('data-theme');
-        document.body.setAttribute('data-theme', cur === 'light' ? '' : 'light');
-        DOM.themeToggle.textContent = cur === 'light' ? '🌙' : '☀️';
+    // Doc view
+    const meta = findPageMeta(r.id, state.lang);
+    if (!meta) {
+      renderSidebar("");
+      renderNotFound();
+      return;
+    }
+    if (meta.group && !state.expanded.has(meta.group)) {
+      state.expanded.add(meta.group);
+    }
+    state.route = { view: "doc", id: r.id, band: meta.band };
+    renderSidebar(r.id);
+    highlightActiveBandPill(meta.band);
+    closeMobileSidebar();
+    renderLoading();
+
+    loadPageData(state.lang, r.id).then(data => {
+      if (seq !== routeSeq) return;
+      renderDocContent(data);
+      if (r.anchor) {
+        setTimeout(() => navigateToAnchor(r.anchor, false), 30);
+      } else {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    }).catch(err => {
+      if (seq !== routeSeq) return;
+      console.error(err);
+      renderNotFound();
+    });
+  }
+
+  // ---------- Search ----------
+  function openSearch() {
+    els.searchOverlay.hidden = false;
+    els.searchInput.value = "";
+    runSearch("");
+    setTimeout(() => els.searchInput.focus(), 20);
+    if (!state.searchIndex[state.lang]) {
+      loadScriptOnce("data/search_" + state.lang + ".js").then(() => {
+        state.searchIndex[state.lang] = window.LCF_SEARCH[state.lang] || [];
+        runSearch(els.searchInput.value);
+      }).catch(() => {});
+    }
+  }
+
+  function closeSearch() {
+    els.searchOverlay.hidden = true;
+  }
+
+  function escapeReg(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function makeSnippet(text, q) {
+    const idx = text.toLowerCase().indexOf(q.toLowerCase());
+    let start = idx > 40 ? idx - 40 : 0;
+    const slice = text.slice(start, start + 170);
+    const escaped = esc(slice);
+    if (!q) return escaped;
+    return escaped.replace(new RegExp("(" + escapeReg(esc(q)) + ")", "ig"), "<mark>$1</mark>");
+  }
+
+  function runSearch(rawQuery) {
+    const tr = t();
+    const q = rawQuery.trim();
+    state.searchSel = 0;
+    if (!q) {
+      const quick = ["quickstart", "manager", "config", "thread_manager", "serialization", "reflection_usage", "bitmap", "list_memory_pool"];
+      state.searchResults = quick.map(id => {
+        const pm = findPageMeta(id);
+        return pm ? { id: id, title: pm.title, band: pm.band, group: pm.group, text: "" } : null;
+      }).filter(Boolean);
+      state.searchResults._isQuick = true;
+    } else {
+      const index = state.searchIndex[state.lang] || [];
+      const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const scored = [];
+      index.forEach(item => {
+        const titleLower = item.title.toLowerCase();
+        let score = 0;
+        let allMatch = true;
+        tokens.forEach(tok => {
+          let ts = 0;
+          if (titleLower === tok) ts = 120;
+          else if (titleLower.startsWith(tok)) ts = 70;
+          else if (titleLower.indexOf(tok) !== -1) ts = 40;
+          const tl = item.text.toLowerCase();
+          let pos = tl.indexOf(tok);
+          let occ = 0;
+          while (pos !== -1 && occ < 4) {
+            occ++;
+            pos = tl.indexOf(tok, pos + tok.length);
+          }
+          ts += occ * 6;
+          if (ts === 0) allMatch = false;
+          score += ts;
+        });
+        if (allMatch && score > 0) scored.push({ item: item, score: score });
       });
+      scored.sort((a, b) => b.score - a.score);
+      state.searchResults = scored.slice(0, 24).map(s => s.item);
+      state.searchResults._isQuick = false;
     }
+    renderSearchResults(q);
+  }
 
-    if (DOM.langToggle) {
-      DOM.langToggle.addEventListener('click', toggleLanguage);
+  function renderSearchResults(q) {
+    const tr = t();
+    const items = state.searchResults;
+    if (!items.length) {
+      els.searchResults.innerHTML = '<div class="sr-empty">' + esc(tr.searchEmpty) + esc(q) + esc(tr.searchEmptySuffix) + "</div>";
+      return;
     }
-
-    if (DOM.mobileMenuBtn) {
-      DOM.mobileMenuBtn.addEventListener('click', function () {
-        DOM.sidebar.classList.toggle('open');
-      });
+    let html = "";
+    if (items._isQuick) {
+      html += '<div class="sr-section-label">' + esc(tr.searchQuick) + "</div>";
     }
+    items.forEach((it, i) => {
+      const bandLabel = tr.bands[it.band] || it.band;
+      const titleHtml = q
+        ? esc(it.title).replace(new RegExp("(" + escapeReg(esc(q)) + ")", "ig"), "<mark>$1</mark>")
+        : esc(it.title);
+      html +=
+        '<button type="button" class="sr-item' + (i === state.searchSel ? " selected" : "") + '" data-sr-idx="' + i + '">' +
+          '<div class="sr-item-top"><span class="sr-title">' + titleHtml + '</span><span class="sr-band-badge">' + esc(bandLabel) + "</span></div>" +
+          (it.text && q ? '<div class="sr-snippet">' + makeSnippet(it.text, q) + "</div>" : "") +
+        "</button>";
+    });
+    els.searchResults.innerHTML = html;
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key === '/' && document.activeElement !== DOM.searchInput) {
+    const sel = els.searchResults.querySelector(".sr-item.selected");
+    if (sel) sel.scrollIntoView({ block: "nearest" });
+  }
+
+  function activateSearchItem(idx) {
+    const items = state.searchResults;
+    if (!items || !items[idx]) return;
+    const target = items[idx];
+    closeSearch();
+    const targetHash = "#/" + state.lang + "/doc/" + target.id;
+    if (location.hash === targetHash) handleRoute();
+    else location.hash = targetHash;
+  }
+
+  // ---------- Events ----------
+  function bindEvents() {
+    window.addEventListener("hashchange", function () {
+      // If hash is an in-page anchor (does not start with #/), handle as anchor scroll
+      if (location.hash && !location.hash.startsWith("#/")) {
+        const frag = decodeURIComponent(location.hash.slice(1));
+        navigateToAnchor(frag, true);
+        return;
+      }
+      handleRoute();
+    });
+
+    // Global click delegation for anchor links & TOC links
+    document.addEventListener("click", function (e) {
+      const a = e.target.closest("a");
+      if (!a) return;
+      const anchor = a.getAttribute("data-anchor");
+      if (anchor !== null && anchor !== "") {
         e.preventDefault();
-        DOM.searchInput.focus();
+        navigateToAnchor(anchor, true);
+        return;
       }
-      if (e.key === 'Escape') {
-        DOM.searchResults.classList.remove('show');
-        DOM.searchInput.blur();
+      if (a.id === "toc-back-top") {
+        e.preventDefault();
+        window.scrollTo({ top: 0, behavior: "smooth" });
       }
+    });
+
+    // Sidebar group toggle
+    els.sidebar.addEventListener("click", function (e) {
+      const btn = e.target.closest("[data-toggle-group]");
+      if (!btn) return;
+      const g = btn.getAttribute("data-toggle-group");
+      if (state.expanded.has(g)) state.expanded.delete(g);
+      else state.expanded.add(g);
+      const groupEl = els.sidebar.querySelector('[data-group="' + g + '"]');
+      if (groupEl) {
+        groupEl.classList.toggle("expanded", state.expanded.has(g));
+        btn.setAttribute("aria-expanded", state.expanded.has(g) ? "true" : "false");
+      }
+    });
+
+    // Band switch clicks: if already on target band landing, scroll sidebar to that band
+    els.bandSwitch.addEventListener("click", function (e) {
+      const pill = e.target.closest(".band-pill");
+      if (!pill) return;
+      const band = pill.getAttribute("data-band");
+      if (band === "config") {
+        // direct page, handled by hashchange
+      }
+    });
+
+    // Language buttons
+    document.querySelectorAll(".lang-btn").forEach(btn => {
+      btn.addEventListener("click", function () {
+        const nextLang = btn.getAttribute("data-lang");
+        if (nextLang === state.lang) return;
+        let targetHash = "#/" + nextLang;
+        if (state.route.view === "doc" && state.route.id) {
+          targetHash = findPageMeta(state.route.id, nextLang)
+            ? "#/" + nextLang + "/doc/" + state.route.id
+            : "#/" + nextLang;
+        } else if (state.route.view === "band" && state.route.band) {
+          targetHash = "#/" + nextLang + "/band/" + state.route.band;
+        }
+        state.expanded = new Set();
+        location.hash = targetHash;
+      });
+    });
+
+    els.themeToggle.addEventListener("click", function () {
+      applyTheme(state.theme === "dark" ? "light" : "dark");
+      if (state.route.view === "overview") renderOverview();
+    });
+
+    els.sidebarToggle.addEventListener("click", function () {
+      const open = !document.body.classList.contains("sidebar-open");
+      document.body.classList.toggle("sidebar-open", open);
+      els.sidebarBackdrop.hidden = !open;
+    });
+    els.sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+
+    els.searchOpen.addEventListener("click", openSearch);
+    els.searchClose.addEventListener("click", closeSearch);
+    els.searchOverlay.addEventListener("click", function (e) {
+      if (e.target === els.searchOverlay) closeSearch();
+    });
+
+    els.searchInput.addEventListener("input", function () {
+      runSearch(els.searchInput.value);
+    });
+
+    els.searchResults.addEventListener("click", function (e) {
+      const item = e.target.closest("[data-sr-idx]");
+      if (!item) return;
+      activateSearchItem(parseInt(item.getAttribute("data-sr-idx"), 10));
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (els.searchOverlay.hidden) openSearch();
+        else closeSearch();
+        return;
+      }
+      if (e.key === "/" && !els.searchOverlay.hidden === false) return;
+      if (e.key === "/" && els.searchOverlay.hidden) {
+        const tag = (document.activeElement && document.activeElement.tagName) || "";
+        if (tag !== "INPUT" && tag !== "TEXTAREA") {
+          e.preventDefault();
+          openSearch();
+          return;
+        }
+      }
+      if (!els.searchOverlay.hidden) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeSearch();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (state.searchResults.length) {
+            state.searchSel = (state.searchSel + 1) % state.searchResults.length;
+            renderSearchResults(els.searchInput.value.trim());
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (state.searchResults.length) {
+            state.searchSel = (state.searchSel - 1 + state.searchResults.length) % state.searchResults.length;
+            renderSearchResults(els.searchInput.value.trim());
+          }
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          activateSearchItem(state.searchSel);
+        }
+      } else if (e.key === "Escape" && document.body.classList.contains("sidebar-open")) {
+        closeMobileSidebar();
+      }
+    });
+
+    window.addEventListener("scroll", function () {
+      els.backTop.hidden = window.scrollY < 480;
+    }, { passive: true });
+
+    els.backTop.addEventListener("click", function () {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     });
   }
 
-  // === 粒子背景 ===
-  function initParticles() {
-    var bg = document.querySelector('.particle-bg');
-    if (!bg) return;
-    var count = 30;
-    for (var i = 0; i < count; i++) {
-      var p = document.createElement('div');
-      p.className = 'particle';
-      p.style.left = Math.random() * 100 + '%';
-      p.style.animationDuration = (15 + Math.random() * 15) + 's';
-      p.style.animationDelay = (Math.random() * 15) + 's';
-      var colors = ['#00e5ff', '#4d7cff', '#a855f7', '#ec4899'];
-      p.style.background = colors[i % colors.length];
-      p.style.boxShadow = '0 0 4px ' + colors[i % colors.length];
-      bg.appendChild(p);
+  function init() {
+    applyTheme(state.theme);
+    applyLangChrome();
+    bindEvents();
+
+    // Ensure direct doc routes show sidebar from the beginning
+    if (!location.hash || location.hash === "#/") {
+      history.replaceState(null, "", "#/" + state.lang);
     }
+    const r = parseRoute();
+    if (r && r.lang) {
+      state.lang = r.lang;
+      applyLangChrome();
+    }
+    handleRoute();
   }
 
-  // === 工具 ===
-  function escapeText(s) {
-    var div = document.createElement('div');
-    div.textContent = s;
-    return div.innerHTML;
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
   } else {
     init();
   }

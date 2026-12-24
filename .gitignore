@@ -16,6 +16,8 @@ build_clang_o2/
 build_msvc_o2/
 _verify_tmp/
 
+__pycache__
+
 .vscode
 临时/
 临时测试/

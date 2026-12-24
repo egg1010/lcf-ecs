@@ -484,8 +484,7 @@
             if (max_idx == 0) return;
             // 迭代期延迟所有集结构变更 → indices/visited 稳定
             iteration_guard guard(sets_);
-            dense<uint64_t> visited;
-            visited.resize_fill((max_idx >> 6) + 1, 0);
+            bitmap visited(max_idx + 1);
 
             for (size_t set_idx = 0; set_idx < N; ++set_idx)
             {
@@ -503,10 +502,8 @@
                         if (tomb && !set->is_dense_slot_live(i)) [[unlikely]] continue;
                     }
                     uint32_t idx = indices[i];
-                    size_t word = idx >> 6;
-                    uint64_t bit = uint64_t{1} << (idx & 63);
-                    if (visited[word] & bit) continue;
-                    visited[word] |= bit;
+                    if (visited.test(idx)) continue;
+                    visited.set(idx);
 
                     entity e(idx, set->get_version_unchecked(idx));
 

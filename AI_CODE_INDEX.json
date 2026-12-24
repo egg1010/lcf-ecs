@@ -3,7 +3,7 @@
   "title": "lcf-ecs 代码文件索引（给 AI 看）",
   "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位；新增/改名/删除代码文件时请同步维护本文件。",
   "root": ".",
-  "file_count": 250,
+  "file_count": 322,
   "series": [
     {
       "id": "config",
@@ -108,6 +108,10 @@
         {
           "path": "include/part/bit_ops.hpp",
           "description": "位操作辅助函数"
+        },
+        {
+          "path": "include/part/bitmap.hpp",
+          "description": "通用动态位图、固定位图与非拥有位视图（bitmap / fixed_bitmap / bitmap_view），支持区间批量操作与置位查找"
         },
         {
           "path": "include/part/class_pool.hpp",
@@ -486,51 +490,51 @@
       "description": "thread 多线程模块系列",
       "files": [
         {
-          "path": "include/thread/coroutine.hpp",
+          "path": "include/thread/base/coroutine.hpp",
           "description": "thread 协程等待原语"
         },
         {
-          "path": "include/thread/detail/manager_async.hpp",
+          "path": "include/thread/ops/manager_async.hpp",
           "description": "thread async 系列实现"
         },
         {
-          "path": "include/thread/detail/manager_claim.hpp",
+          "path": "include/thread/core/manager_claim.hpp",
           "description": "thread 任务认领与完成实现"
         },
         {
-          "path": "include/thread/detail/manager_core.hpp",
+          "path": "include/thread/core/manager_core.hpp",
           "description": "thread 核心数据结构（core/runtime_region/task_record 等）"
         },
         {
-          "path": "include/thread/detail/manager_engine.hpp",
+          "path": "include/thread/ops/manager_engine.hpp",
           "description": "thread 引擎扩展实现"
         },
         {
-          "path": "include/thread/detail/manager_lifecycle.hpp",
+          "path": "include/thread/ops/manager_lifecycle.hpp",
           "description": "thread 生命周期实现"
         },
         {
-          "path": "include/thread/detail/manager_loop.hpp",
+          "path": "include/thread/core/manager_loop.hpp",
           "description": "thread worker 循环与 run_loop 实现"
         },
         {
-          "path": "include/thread/detail/manager_run.hpp",
+          "path": "include/thread/ops/manager_run.hpp",
           "description": "thread run/设置/统计实现"
         },
         {
-          "path": "include/thread/detail/manager_state.hpp",
+          "path": "include/thread/core/manager_state.hpp",
           "description": "thread 状态与标签辅助实现"
         },
         {
-          "path": "include/thread/detail/manager_tasks.hpp",
+          "path": "include/thread/ops/manager_tasks.hpp",
           "description": "thread 任务增删改排序实现"
         },
         {
-          "path": "include/thread/detail/task_slot_pool.hpp",
+          "path": "include/thread/core/task_slot_pool.hpp",
           "description": "thread 任务槽池（layered_allocator 分配）"
         },
         {
-          "path": "include/thread/engine.hpp",
+          "path": "include/thread/base/engine.hpp",
           "description": "thread 引擎扩展（range/post/add_after/observer 等）"
         },
         {
@@ -538,11 +542,11 @@
           "description": "thread 模块唯一入口（汇总 include）"
         },
         {
-          "path": "include/thread/strategy.hpp",
+          "path": "include/thread/base/strategy.hpp",
           "description": "thread 调度策略与策略注册表"
         },
         {
-          "path": "include/thread/thread_types.hpp",
+          "path": "include/thread/base/thread_types.hpp",
           "description": "thread 公共类型定义"
         }
       ]
@@ -920,12 +924,16 @@
         {
           "path": "tools/perf_gate.py",
           "description": "性能门禁检查脚本"
+        },
+        {
+          "path": "tools/docs_build.py",
+          "description": "usage 文档构建与校验脚本"
         }
       ]
     },
     {
       "id": "usage",
-      "description": "usage 文档系列",
+      "description": "文档站前端框架、样式与渲染脚本（usage/docs_src 经 tools/docs_build.py 生成 usage/data 数据）",
       "files": [
         {
           "path": "usage/assets/css/base.css",
@@ -933,10 +941,6 @@
         },
         {
           "path": "usage/assets/css/components.css",
-          "description": "usage 页面样式"
-        },
-        {
-          "path": "usage/assets/css/effects.css",
           "description": "usage 页面样式"
         },
         {
@@ -952,152 +956,442 @@
           "description": "usage 页面脚本"
         },
         {
-          "path": "usage/assets/js/md.js",
-          "description": "usage 页面脚本"
-        },
-        {
-          "path": "usage/content/api/ecs.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/api/reflection.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/api/serialization.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/api/spatial.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/api/thread.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/config/macros.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/algorithms.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/allocators.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/codec.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/containers.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/log.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/resource.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/time.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/tools.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/type.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content/modules/utf8.js",
-          "description": "中文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/ecs_entity.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/ecs_manager.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/ecs_misc.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/ecs_views.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/reflection.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/serialization.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/spatial.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/api/thread.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/config/macros.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/algorithms.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/allocators.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/codec.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/containers.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/log.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/resource.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/time.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/tools.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/type.js",
-          "description": "英文 usage 文档数据"
-        },
-        {
-          "path": "usage/content_en/modules/utf8.js",
-          "description": "英文 usage 文档数据"
+          "path": "usage/assets/js/markdown.js",
+          "description": "文档站自研零依赖 Markdown 渲染器与 C++ 代码语法高亮"
         },
         {
           "path": "usage/index.html",
           "description": "usage 文档入口页面"
+        }
+      ]
+    },
+    {
+      "id": "docs-src",
+      "description": "usage 文档源文件（上部库接口 / 中部宏配置 / 下部所有模块接口）",
+      "files": [
+        {
+          "path": "usage/docs_src/en/api/ecs/command_buffer.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/entity.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/function_storage.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/groups.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/manager.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/reorder.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/runtime_view.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/signals.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/single_class_set.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/spatial_hash.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/view_tags.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/ecs/views.md",
+          "description": "usage 源文档（en）：ecs"
+        },
+        {
+          "path": "usage/docs_src/en/api/reflection/reflection_meta.md",
+          "description": "usage 源文档（en）：reflection"
+        },
+        {
+          "path": "usage/docs_src/en/api/reflection/reflection_usage.md",
+          "description": "usage 源文档（en）：reflection"
+        },
+        {
+          "path": "usage/docs_src/en/api/serialization/serialization.md",
+          "description": "usage 源文档（en）：serialization"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/quickstart.md",
+          "description": "usage 源文档（en）：start"
+        },
+        {
+          "path": "usage/docs_src/en/api/thread/thread_manager.md",
+          "description": "usage 源文档（en）：thread"
+        },
+        {
+          "path": "usage/docs_src/en/config/config/config.md",
+          "description": "usage 源文档（en）：config"
+        },
+        {
+          "path": "usage/docs_src/en/modules/algorithms/radix_sort.md",
+          "description": "usage 源文档（en）：algorithms"
+        },
+        {
+          "path": "usage/docs_src/en/modules/algorithms/tiered_sort.md",
+          "description": "usage 源文档（en）：algorithms"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/arena_allocator.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/layered_allocator.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/list_memory_pool.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/memory_pool.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/oom_handler.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/slab_allocator.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/allocators/stl_allocator.md",
+          "description": "usage 源文档（en）：allocators"
+        },
+        {
+          "path": "usage/docs_src/en/modules/codec/codec.md",
+          "description": "usage 源文档（en）：codec"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/bitmap.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/class_pool.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/class_pool_views.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/dense.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/multi_block_bitmask.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/ring_buffer.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/signal_queue.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/containers/stable_array.md",
+          "description": "usage 源文档（en）：containers"
+        },
+        {
+          "path": "usage/docs_src/en/modules/log/logger.md",
+          "description": "usage 源文档（en）：log"
+        },
+        {
+          "path": "usage/docs_src/en/modules/resource/resource_cache.md",
+          "description": "usage 源文档（en）：resource"
+        },
+        {
+          "path": "usage/docs_src/en/modules/time/time.md",
+          "description": "usage 源文档（en）：time"
+        },
+        {
+          "path": "usage/docs_src/en/modules/time/timing_wheel.md",
+          "description": "usage 源文档（en）：time"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/analysis.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/force_inline.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/hash.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/id_allocation.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/om_extensions.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/operating_message.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/part_generic.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/tools/string_to_code.md",
+          "description": "usage 源文档（en）：tools"
+        },
+        {
+          "path": "usage/docs_src/en/modules/type/t_fun.md",
+          "description": "usage 源文档（en）：type"
+        },
+        {
+          "path": "usage/docs_src/en/modules/type/type_id.md",
+          "description": "usage 源文档（en）：type"
+        },
+        {
+          "path": "usage/docs_src/en/modules/type/void_any.md",
+          "description": "usage 源文档（en）：type"
+        },
+        {
+          "path": "usage/docs_src/en/modules/utf8/utf8_view.md",
+          "description": "usage 源文档（en）：utf8"
+        },
+        {
+          "path": "usage/docs_src/en/modules/utf8/utf8pp.md",
+          "description": "usage 源文档（en）：utf8"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/command_buffer.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/entity.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/function_storage.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/groups.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/manager.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/reorder.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/runtime_view.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/signals.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/single_class_set.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/spatial_hash.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/view_tags.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/ecs/views.md",
+          "description": "usage 源文档（zh）：ecs"
+        },
+        {
+          "path": "usage/docs_src/zh/api/reflection/reflection_meta.md",
+          "description": "usage 源文档（zh）：reflection"
+        },
+        {
+          "path": "usage/docs_src/zh/api/reflection/reflection_usage.md",
+          "description": "usage 源文档（zh）：reflection"
+        },
+        {
+          "path": "usage/docs_src/zh/api/serialization/serialization.md",
+          "description": "usage 源文档（zh）：serialization"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/quickstart.md",
+          "description": "usage 源文档（zh）：start"
+        },
+        {
+          "path": "usage/docs_src/zh/api/thread/thread_manager.md",
+          "description": "usage 源文档（zh）：thread"
+        },
+        {
+          "path": "usage/docs_src/zh/config/config/config.md",
+          "description": "usage 源文档（zh）：config"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/algorithms/radix_sort.md",
+          "description": "usage 源文档（zh）：algorithms"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/algorithms/tiered_sort.md",
+          "description": "usage 源文档（zh）：algorithms"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/arena_allocator.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/layered_allocator.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/list_memory_pool.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/memory_pool.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/oom_handler.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/slab_allocator.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/allocators/stl_allocator.md",
+          "description": "usage 源文档（zh）：allocators"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/codec/codec.md",
+          "description": "usage 源文档（zh）：codec"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/bitmap.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/class_pool.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/class_pool_views.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/dense.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/multi_block_bitmask.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/ring_buffer.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/signal_queue.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/containers/stable_array.md",
+          "description": "usage 源文档（zh）：containers"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/log/logger.md",
+          "description": "usage 源文档（zh）：log"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/resource/resource_cache.md",
+          "description": "usage 源文档（zh）：resource"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/time/time.md",
+          "description": "usage 源文档（zh）：time"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/time/timing_wheel.md",
+          "description": "usage 源文档（zh）：time"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/analysis.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/force_inline.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/hash.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/id_allocation.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/om_extensions.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/operating_message.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/part_generic.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/tools/string_to_code.md",
+          "description": "usage 源文档（zh）：tools"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/type/t_fun.md",
+          "description": "usage 源文档（zh）：type"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/type/type_id.md",
+          "description": "usage 源文档（zh）：type"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/type/void_any.md",
+          "description": "usage 源文档（zh）：type"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/utf8/utf8_view.md",
+          "description": "usage 源文档（zh）：utf8"
+        },
+        {
+          "path": "usage/docs_src/zh/modules/utf8/utf8pp.md",
+          "description": "usage 源文档（zh）：utf8"
         }
       ]
     }

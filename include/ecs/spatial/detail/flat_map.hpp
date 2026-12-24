@@ -1,6 +1,7 @@
 // flat_map.hpp - 开放寻址哈希表 key→uint32（线性探测 + 回移删除）
 // spatial 内部映射专用；哨兵空键，负载因子 0.75；内部存储全用 dense
 #pragma once
+#include "config/ecs_config.hpp"
 
 #include <array>
 #include <cstddef>

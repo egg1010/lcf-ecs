@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 
 #include "ecs/entity/entity.hpp"
 #include "part/id_.hpp"

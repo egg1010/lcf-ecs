@@ -1,8 +1,8 @@
 #pragma once
 // thread 模块接口与实现。
 
-#include "detail/manager_core.hpp"
-#include "strategy.hpp"
+#include "core/manager_core.hpp"
+#include "base/strategy.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -18,11 +18,11 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include "detail/manager_state.hpp"
-#include "detail/manager_claim.hpp"
-#include "detail/manager_loop.hpp"
-#include "detail/manager_lifecycle.hpp"
-#include "detail/manager_tasks.hpp"
-#include "detail/manager_run.hpp"
-#include "detail/manager_engine.hpp"
-#include "detail/manager_async.hpp"
+#include "core/manager_state.hpp"
+#include "core/manager_claim.hpp"
+#include "core/manager_loop.hpp"
+#include "ops/manager_lifecycle.hpp"
+#include "ops/manager_tasks.hpp"
+#include "ops/manager_run.hpp"
+#include "ops/manager_engine.hpp"
+#include "ops/manager_async.hpp"

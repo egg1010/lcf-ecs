@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <tuple>
 #include <array>
 #include <limits>

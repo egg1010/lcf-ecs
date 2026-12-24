@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <cstdint>
 #include <functional>
 

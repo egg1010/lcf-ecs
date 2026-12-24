@@ -2,6 +2,7 @@
 // 公共状态与掩码构建收敛于 group_base (group.hpp), 此处仅保留差异化逻辑
 // 依赖 manager 完整定义,由 ecs/manager.hpp 在 manager 类定义之后 include
 #pragma once
+#include "config/ecs_config.hpp"
 #include "ecs/group/group.hpp"
 #include "ecs/group/reorder.hpp"
 #include "ecs/storage/single_class_set.hpp"
@@ -16,9 +17,10 @@ template <typename First, typename... Rest>
 {
     for (uint32_t b = 0; b <= max_block_; ++b)
     {
-        if (required_masks_[b] == 0) continue;
+        const uint64_t required = required_masks_.word(b);
+        if (required == 0) continue;
         uint64_t mask = mgr_->get_component_mask_block_by_index(entity_index, b);
-        if ((mask & required_masks_[b]) != required_masks_[b])
+        if ((mask & required) != required)
             return false;
     }
     return true;

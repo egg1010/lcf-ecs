@@ -2,6 +2,7 @@
 // insert/update/remove O(1)；查询先 cell 粗筛再精确过滤；单线程组件
 // cell 坐标为有符号整数并钳制，负/极大坐标安全；错误经 operating_message 上报
 #pragma once
+#include "config/ecs_config.hpp"
 
 #include <array>
 #include <cmath>

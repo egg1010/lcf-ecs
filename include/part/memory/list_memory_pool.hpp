@@ -1,942 +1,822 @@
 #pragma once
-// list_memory_pool.hpp - 链式内存池
-// 小块走 chunk 分档 slot, 大块走 wilderness / 独立申请;
-// 软删除与硬删除并列, 大块软删除按大小档缓存并保证同档优先复用.
+
+// =============================================================================
+// list_memory_pool_new.hpp —— 可变大小块分配器（重写草稿，仅 临时/ 目录）
+
+// =============================================================================
 
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <new>
+#include <source_location>
 #include <utility>
+
 #include "../dense.hpp"
 #include "../force_inline.hpp"
 #include "../operating_message.hpp"
 #include "memory_common.hpp"
 #include "oom_handler.hpp"
 
-namespace memory {
+template <typename Config>
+class bitmap_view;
+
+template <typename Config>
+class const_bitmap_view;
+
+namespace memory
+{
+
+struct list_pool_bitmap_config
+{
+    using word_type = std::uint64_t;
+    static constexpr std::size_t inline_words = 1;
+    static constexpr bool bounds_check = false;
+    static constexpr bool use_avx2_scan = false;
+};
 
 class list_memory_pool
 {
 public:
-    using size_type = size_t;
+    using size_type = std::size_t;
 
 private:
     friend class layered_allocator;
 
-    // === chunk 布局 ===
-    static constexpr size_t CHUNK_SIZE = 4096;
-    static constexpr size_t CHUNK_ALIGN = 4096;
-    static constexpr uint32_t CHUNK_MAGIC = 0xC4C1C4C1u;
-    static constexpr uint32_t BIG_MAGIC = 0xB16B16B1u;
-    static constexpr size_t SLOT_BITMAP_BYTES = 32;
-    static constexpr size_t SLOT_BITMAP_WORDS = SLOT_BITMAP_BYTES / sizeof(uint32_t);
+    // ---------------------------------------------------------------------
+    // 常量
+    // ---------------------------------------------------------------------
+    static constexpr std::size_t ALIGNMENT = base_alignment; // 16
+    static constexpr std::size_t BLOCK_HEADER_SIZE = 16;
+    static constexpr std::size_t MIN_BLOCK_SIZE = 32;       // 16 头 + 16 最小负载
+    static constexpr std::size_t SEGMENT_ALIGN = 4096;
+    static constexpr std::size_t SEGMENT_SIZE = 1u << 20;   // 基本段 1 MiB
+    static constexpr std::size_t BIG_THRESHOLD = SEGMENT_SIZE / 2;
+    static constexpr std::size_t SIZE_CLASS_COUNT = 32;
+    static constexpr std::uint32_t SEGMENT_MAGIC = 0x5E6D5E67u;
+    static constexpr std::uint32_t SEGMENT_KIND_NORMAL = 0;
+    static constexpr std::uint32_t SEGMENT_KIND_DEDICATED = 1;
+    static constexpr std::uint32_t BLOCK_INDEX_NONE = 0xFFFFFFFFu;
+    static constexpr std::size_t BOOKKEEP_CAPACITY = 4096;
+    static constexpr std::uint64_t DEBUG_CANARY = 0xDEADBEEFCAFEBABEull;
 
-    struct alignas(64) chunk_header
+    // block_header::size_and_flags 的低 4 位借作 flags（size 按 16 对齐，
+    // 低 4 位空闲）：bit0 used，bit1 last，bit2 对齐分配的 raw block（其
+    // 用户地址不是块头+16，肉眼看不出归属，owns 必须拒绝）。
+    static constexpr std::uint32_t BLOCK_USED = 1u << 0;
+    static constexpr std::uint32_t BLOCK_LAST = 1u << 1;
+    static constexpr std::uint32_t BLOCK_ALIGNED_RAW = 1u << 2;
+    static constexpr std::uint32_t BLOCK_QUARANTINED = 1u << 3;
+    static constexpr std::uint32_t BLOCK_FLAG_MASK =
+        BLOCK_USED | BLOCK_LAST | BLOCK_ALIGNED_RAW | BLOCK_QUARANTINED;
+    static constexpr std::size_t DEBUG_QUARANTINE_CAPACITY = 32;
+    static constexpr std::size_t DEBUG_TAG_CAPACITY = 256;
+
+    // ---------------------------------------------------------------------
+    // block_header：16 字节，头部不存有效负载；size 含块头与负载（总长）
+    // ---------------------------------------------------------------------
+    struct alignas(16) block_header
     {
-        char* bump_ptr;
-        char* bump_end;
-        uint32_t magic;
-        uint32_t size_class;
-        uint32_t slot_size;
-        uint32_t slot_count;
-        uint32_t slot_shift;
+        std::uint32_t size_and_flags; // 高位=块总长（16 倍数），低 3 位 flags
+        std::uint32_t prev_size;      // 前一个物理块的总长（0=段首块）
+        std::uint32_t free_prev;      // 同段同大小类空闲链前驱的块索引（非指针）
+        std::uint32_t free_next;      // 同段同大小类空闲链后继的块索引
     };
+    static_assert(sizeof(block_header) == 16, "block_header must be 16 bytes");
 
-    static constexpr size_t CHUNK_HEADER_SIZE = sizeof(chunk_header);
-    static constexpr size_t DATA_AREA_SIZE = CHUNK_SIZE - CHUNK_HEADER_SIZE - SLOT_BITMAP_BYTES;
-    static_assert(sizeof(chunk_header) == 64, "chunk_header must keep DATA_AREA_SIZE stable");
-    static_assert(CHUNK_HEADER_SIZE + DATA_AREA_SIZE + SLOT_BITMAP_BYTES == CHUNK_SIZE,
-                  "chunk layout must fill exactly one CHUNK_SIZE block");
-
-    static constexpr size_t k_slot_sizes[] = { 16, 32, 64, 128, 256, 512, 1024, 2048, DATA_AREA_SIZE };
-    static constexpr size_t SIZE_CLASS_COUNT = sizeof(k_slot_sizes) / sizeof(k_slot_sizes[0]);
-    static_assert(SLOT_BITMAP_WORDS * 32 >= DATA_AREA_SIZE / k_slot_sizes[0],
-                  "slot bitmap must cover the smallest size class");
-    static constexpr size_t SMALL_BLOCK_THRESHOLD = DATA_AREA_SIZE;
-    static constexpr size_t ALIGNMENT = base_alignment;
-
-    // === chunk wilderness ===
-    static constexpr size_t CHUNK_WILD_SIZE = 1 << 20;
-
-    struct chunk_wilderness
-    {
-        char* base;
-        size_t total_size;
-        size_t used_offset;
-        chunk_wilderness* next;
-    };
-
-    static constexpr size_t CHUNK_WILD_HEADER_ALIGNED =
-        (sizeof(chunk_wilderness) + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
-
-    // === 大块布局 ===
-    enum class big_state : uint8_t
-    {
-        live = 0,
-        soft = 1,
-        released = 2
-    };
-
-    struct alignas(16) big_block_header
-    {
-        big_block_header* prev;
-        big_block_header* next;
-        big_block_header* soft_prev;
-        big_block_header* soft_next;
-        size_t total_size;
-        size_t user_size;
-        uint32_t magic;
-        uint8_t state;
-        uint8_t from_wilderness;
-        uint8_t aligned_raw;
-        uint8_t soft_class;
-    };
-
-    static_assert(sizeof(big_block_header) % ALIGNMENT == 0,
-                  "big_block_header must keep user area 16-byte aligned");
-    static constexpr size_t BIG_HEADER_SIZE = sizeof(big_block_header);
-
-    static constexpr size_t BIG_WILDERNESS_SIZE = 1 << 20;
-    static constexpr size_t BIG_WILDERNESS_THRESHOLD = BIG_WILDERNESS_SIZE / 2;
-
-    struct big_wilderness_header
+    // ---------------------------------------------------------------------
+    // segment_header：段首（16 对齐），其后是连续的 block 区。
+    // free_head 只存块索引（相对段 base 的 offset >> 4），索引 0 不会落在
+    // 块区（块区从 DATA_OFFSET 开始），NONE 用 0xFFFFFFFF。
+    // ---------------------------------------------------------------------
+    struct alignas(16) segment_header
     {
         char* base;
-        size_t total_size;
-        size_t used_offset;
-        big_wilderness_header* next;
-        // 已硬删除大块空闲链: 供 carve 复用, 避免 used_offset 只增
-        big_block_header* free_head;
+        std::size_t total_size;      // 整段字节数（含段头）
+        std::size_t used_offset;     // 块区已格式化的终点（本实现始终 == total_size）
+        std::size_t free_bytes;      // 段内空闲块总字节（含其块头）
+        block_header* first_block;
+        segment_header* next;        // 所有段的一条单链表（与目录并行保）
+        std::size_t block_count;
+        std::uint32_t magic;
+        std::uint32_t kind;          // SEGMENT_KIND_NORMAL / SEGMENT_KIND_DEDICATED
+        std::uint32_t free_head[SIZE_CLASS_COUNT];
+        std::uint64_t free_nonempty; // 本段哪些大小类的桶非空（bitmap）
     };
+    static_assert(sizeof(segment_header) % 16 == 0, "segment_header must be 16 aligned");
 
-    static constexpr size_t BIG_WILD_HEADER_ALIGNED =
-        (sizeof(big_wilderness_header) + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
-
-    static constexpr size_t BIG_CLASS_COUNT = 64;
-    // 记账表预分配容量: noexcept 路径禁止扩容分配
-    static constexpr size_t BOOKKEEP_CAPACITY = 4096;
+    static constexpr std::size_t DATA_OFFSET =
+        (sizeof(segment_header) + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
 
     struct aligned_record
     {
         void* user;
-        void* raw;
-        size_t size;
-        size_t alignment;
+        block_header* block;
+        std::size_t size;      // 调用方请求的字节数（不是块容量）
+        std::size_t alignment;
     };
 
-    // === 成员 ===
-    std::array<void*, SIZE_CLASS_COUNT> global_free_heads_{};
-    std::array<chunk_header*, SIZE_CLASS_COUNT> active_chunks_{};
-    chunk_wilderness* chunk_wild_head_{ nullptr };
-
-    big_block_header* big_head_{ nullptr };
-    std::array<big_block_header*, BIG_CLASS_COUNT> soft_heads_{};
-    big_wilderness_header* big_wild_head_{ nullptr };
-    dense<big_block_header*> big_blocks_;
+    // ---------------------------------------------------------------------
+    // 数据成员
+    // ---------------------------------------------------------------------
+    dense<segment_header*> segments_; // 按 base 地址升序的段目录（二分用）
+    segment_header* segment_head_{nullptr};
+    mutable std::uint64_t nonempty_classes_word_{0}; // 全局：哪些大小类至少有一个段非空
     dense<aligned_record> aligned_allocations_;
-
-    size_t big_block_count_{ 0 };
-    size_t big_soft_count_{ 0 };
-    size_t reserved_bytes_{ 0 };
-    size_t live_bytes_{ 0 };
-    size_t free_slot_bytes_{ 0 };
-    size_t soft_bytes_{ 0 };
-    size_t peak_live_bytes_{ 0 };
-    size_t acquire_count_{ 0 };
-    size_t release_count_{ 0 };
-    size_t soft_delete_count_{ 0 };
-    size_t hard_delete_count_{ 0 };
-
-    // === 分档 ===
-    [[nodiscard]] static constexpr size_t size_class_for_size(size_t bytes) noexcept
+    std::size_t reserved_bytes_{0};
+    std::size_t live_bytes_{0};
+    std::size_t peak_live_bytes_{0};
+    std::size_t acquire_count_{0};
+    std::size_t release_count_{0};
+    std::size_t soft_delete_count_{0};
+    std::size_t hard_delete_count_{0};
+    bool debug_enabled_{false};
+    std::size_t debug_bad_canary_{0};
+    std::size_t debug_invalid_free_{0};
+    block_header* debug_quarantine_[DEBUG_QUARANTINE_CAPACITY] = {};
+    std::size_t debug_quarantine_count_{0};
+    struct debug_tag_entry
     {
-        const size_t idx = static_cast<size_t>(std::bit_width(bytes - 1));
-        return idx <= 4 ? 0 : idx - 4;
+        void* ptr;
+        const char* tag;
+    };
+    debug_tag_entry debug_tags_[DEBUG_TAG_CAPACITY] = {};
+    std::size_t debug_tag_count_{0};
+
+    // ---------------------------------------------------------------------
+    // 小块辅助
+    // ---------------------------------------------------------------------
+    [[nodiscard]] static constexpr std::size_t block_size(const block_header* b) noexcept
+    {
+        return static_cast<std::size_t>(b->size_and_flags & ~BLOCK_FLAG_MASK);
     }
 
-    [[nodiscard]] static constexpr size_t big_class_for_size(size_t bytes) noexcept
+    [[nodiscard]] static constexpr bool block_is_used(const block_header* b) noexcept
     {
-        const size_t idx = static_cast<size_t>(std::bit_width(bytes - 1));
-        return idx < BIG_CLASS_COUNT ? idx : BIG_CLASS_COUNT - 1;
+        return (b->size_and_flags & BLOCK_USED) != 0;
     }
 
-    [[nodiscard]] static constexpr size_t slot_count_for_class(size_t cls) noexcept
+    [[nodiscard]] static constexpr bool block_is_last(const block_header* b) noexcept
     {
-        return DATA_AREA_SIZE / k_slot_sizes[cls];
+        return (b->size_and_flags & BLOCK_LAST) != 0;
     }
 
-    [[nodiscard]] static constexpr size_t slot_shift_for_size(size_t slot_size) noexcept
+    [[nodiscard]] static constexpr bool block_is_aligned_raw(const block_header* b) noexcept
     {
-        if (slot_size == 0 || (slot_size & (slot_size - 1)) != 0)
+        return (b->size_and_flags & BLOCK_ALIGNED_RAW) != 0;
+    }
+
+    [[nodiscard]] static constexpr bool block_is_quarantined(const block_header* b) noexcept
+    {
+        return (b->size_and_flags & BLOCK_QUARANTINED) != 0;
+    }
+
+    [[nodiscard]] static constexpr std::size_t block_usable(const block_header* b) noexcept
+    {
+        return block_size(b) - BLOCK_HEADER_SIZE;
+    }
+
+    void debug_arm_canary(block_header* b) noexcept
+    {
+        if (!debug_enabled_ || block_usable(b) < sizeof(std::uint64_t))
+            return;
+        auto* const p = reinterpret_cast<std::uint64_t*>(
+            reinterpret_cast<char*>(b) + BLOCK_HEADER_SIZE + block_usable(b) - sizeof(std::uint64_t));
+        *p = DEBUG_CANARY;
+    }
+
+    [[nodiscard]] bool debug_canary_ok(const block_header* b) const noexcept
+    {
+        if (block_usable(b) < sizeof(std::uint64_t))
+            return true;
+        std::uint64_t value = 0;
+        std::memcpy(&value, reinterpret_cast<const char*>(b) + BLOCK_HEADER_SIZE + block_usable(b) -
+                               sizeof(std::uint64_t), sizeof(value));
+        return value == DEBUG_CANARY;
+    }
+
+    void debug_tag_add(void* ptr, const char* tag) noexcept
+    {
+        if (!debug_enabled_ || ptr == nullptr || tag == nullptr || debug_tag_count_ >= DEBUG_TAG_CAPACITY)
+            return;
+        debug_tags_[debug_tag_count_++] = debug_tag_entry{ptr, tag};
+    }
+
+    void debug_tag_remove(void* ptr) noexcept
+    {
+        for (std::size_t i = 0; i < debug_tag_count_; ++i)
         {
+            if (debug_tags_[i].ptr == ptr)
+            {
+                debug_tags_[i] = debug_tags_[--debug_tag_count_];
+                return;
+            }
+        }
+    }
+
+    void debug_quarantine_push(block_header* b) noexcept
+    {
+        debug_quarantine_[debug_quarantine_count_++] = b;
+        b->size_and_flags |= BLOCK_QUARANTINED;
+    }
+
+    void debug_quarantine_flush_all() noexcept
+    {
+        for (std::size_t i = 0; i < debug_quarantine_count_; ++i)
+        {
+            block_header* b = debug_quarantine_[i];
+            b->size_and_flags &= ~BLOCK_QUARANTINED;
+            if (segment_header* seg = find_segment_by_addr(b))
+                bucket_push(seg, b);
+        }
+        debug_quarantine_count_ = 0;
+    }
+
+    [[nodiscard]] static block_header* block_after(block_header* b) noexcept
+    {
+        if (block_is_last(b))
+            return nullptr;
+        return reinterpret_cast<block_header*>(reinterpret_cast<char*>(b) + block_size(b));
+    }
+
+    [[nodiscard]] static block_header* block_before(block_header* b) noexcept
+    {
+        if (b->prev_size == 0)
+            return nullptr;
+        return reinterpret_cast<block_header*>(reinterpret_cast<char*>(b) - b->prev_size);
+    }
+
+    // 块总长 -> 大小类。class c 覆盖 [32<<c, 64<<c)。
+    [[nodiscard]] static std::size_t size_class_for_block_size(std::size_t block_bytes) noexcept
+    {
+        if (block_bytes <= MIN_BLOCK_SIZE)
             return 0;
-        }
-        return static_cast<size_t>(std::countr_zero(slot_size));
+        const unsigned w = std::bit_width(block_bytes - 1);
+        if (w < 5)
+            return 0;
+        const std::size_t cls = static_cast<std::size_t>(w - 5);
+        return cls < SIZE_CLASS_COUNT ? cls : SIZE_CLASS_COUNT - 1;
     }
 
-    [[nodiscard]] static constexpr size_t align_up(size_t size) noexcept
+    [[nodiscard]] static std::uint32_t block_index_of(const segment_header* seg,
+                                                      const block_header* b) noexcept
     {
-        return (size + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
+        return static_cast<std::uint32_t>(
+            (reinterpret_cast<const char*>(b) - seg->base) >> 4);
     }
 
-    // === slot 位图 ===
-    [[nodiscard]] static uint32_t* slot_bitmap(chunk_header* c) noexcept
+    [[nodiscard]] static block_header* block_at_index(const segment_header* seg,
+                                                      std::uint32_t index) noexcept
     {
-        return reinterpret_cast<uint32_t*>(
-            reinterpret_cast<char*>(c) + CHUNK_HEADER_SIZE + DATA_AREA_SIZE);
+        return reinterpret_cast<block_header*>(seg->base + (static_cast<std::size_t>(index) << 4));
     }
 
-    [[nodiscard]] static const uint32_t* slot_bitmap(const chunk_header* c) noexcept
+    // ---------------------------------------------------------------------
+    // 段目录：按 base 排序的 dense<segment*>，owns/contains 二分
+    // ---------------------------------------------------------------------
+    [[nodiscard]] segment_header* find_segment_by_addr(const void* ptr) const noexcept
     {
-        return reinterpret_cast<const uint32_t*>(
-            reinterpret_cast<const char*>(c) + CHUNK_HEADER_SIZE + DATA_AREA_SIZE);
-    }
-
-    [[nodiscard]] static bool slot_bit_test(const chunk_header* c, size_t idx) noexcept
-    {
-        return (slot_bitmap(c)[idx >> 5] &
-                (1U << static_cast<unsigned>(idx & 31))) != 0;
-    }
-
-    static void slot_bit_set(chunk_header* c, size_t idx) noexcept
-    {
-        slot_bitmap(c)[idx >> 5] |= (1U << static_cast<unsigned>(idx & 31));
-    }
-
-    static void slot_bit_clear(chunk_header* c, size_t idx) noexcept
-    {
-        slot_bitmap(c)[idx >> 5] &= ~(1U << static_cast<unsigned>(idx & 31));
-    }
-
-    // 返回 SIZE_MAX 表示 ptr 不是该 chunk 的合法 slot 起点
-    [[nodiscard]] static size_t slot_index_of(const chunk_header* c, const void* ptr) noexcept
-    {
-        const uintptr_t data = reinterpret_cast<uintptr_t>(c) + CHUNK_HEADER_SIZE;
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        if (addr < data)
-        {
-            return SIZE_MAX;
-        }
-        const uintptr_t offset = addr - data;
-        if (c->slot_shift == 0)
-        {
-            return offset == 0 ? 0 : SIZE_MAX;
-        }
-        const uintptr_t mask = (uintptr_t{ 1 } << c->slot_shift) - 1;
-        if ((offset & mask) != 0)
-        {
-            return SIZE_MAX;
-        }
-        const uintptr_t idx = offset >> c->slot_shift;
-        if (idx >= static_cast<uintptr_t>(c->slot_count))
-        {
-            return SIZE_MAX;
-        }
-        return static_cast<size_t>(idx);
-    }
-
-    [[nodiscard]] chunk_header* find_chunk_owner(const void* ptr) const noexcept
-    {
-        if (!ptr)
-        {
+        if (ptr == nullptr)
             return nullptr;
-        }
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        for (const chunk_wilderness* w = chunk_wild_head_; w; w = w->next)
-        {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
-            if (addr < base + CHUNK_WILD_HEADER_ALIGNED || addr >= base + w->used_offset)
-            {
-                continue;
-            }
-            // chunk 按 CHUNK_SIZE 对齐切分, 掩码得到的地址必为真实 chunk 起点
-            const uintptr_t chunk_addr = addr & ~static_cast<uintptr_t>(CHUNK_SIZE - 1);
-            auto* c = reinterpret_cast<chunk_header*>(chunk_addr);
-            if (c->magic != CHUNK_MAGIC)
-            {
-                return nullptr;
-            }
-            const uintptr_t data_start = chunk_addr + CHUNK_HEADER_SIZE;
-            const uintptr_t data_end = data_start + DATA_AREA_SIZE;
-            if (addr >= data_start && addr < data_end)
-            {
-                return c;
-            }
-            return nullptr;
-        }
-        return nullptr;
-    }
-
-    // === 大块登记表 ===
-    void register_big_block(big_block_header* bh) noexcept
-    {
-        size_t lo = 0;
-        size_t hi = big_blocks_.size();
+        const auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+        std::size_t lo = 0;
+        std::size_t hi = segments_.size();
         while (lo < hi)
         {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(big_blocks_[mid]) <
-                reinterpret_cast<uintptr_t>(bh))
-            {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            const auto base = reinterpret_cast<std::uintptr_t>(segments_[mid]->base);
+            if (base <= addr)
                 lo = mid + 1;
-            }
             else
-            {
                 hi = mid;
-            }
         }
-        big_blocks_.emplace(big_blocks_.begin() + lo, bh);
+        if (lo == 0)
+            return nullptr;
+        segment_header* seg = segments_[lo - 1];
+        const auto base = reinterpret_cast<std::uintptr_t>(seg->base);
+        if (addr < base || addr >= base + seg->total_size)
+            return nullptr;
+        return seg;
     }
 
-    void unregister_big_block(big_block_header* bh) noexcept
+    [[nodiscard]] std::size_t segment_index_of(const segment_header* seg) const noexcept
     {
-        size_t lo = 0;
-        size_t hi = big_blocks_.size();
+        const auto target = reinterpret_cast<std::uintptr_t>(seg->base);
+        std::size_t lo = 0;
+        std::size_t hi = segments_.size();
         while (lo < hi)
         {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(big_blocks_[mid]) <
-                reinterpret_cast<uintptr_t>(bh))
-            {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (reinterpret_cast<std::uintptr_t>(segments_[mid]->base) < target)
                 lo = mid + 1;
-            }
             else
-            {
                 hi = mid;
+        }
+        return lo;
+    }
+
+    void insert_segment_dir(segment_header* seg) noexcept
+    {
+        const std::size_t idx = segment_index_of(seg);
+        segments_.emplace(segments_.begin() + idx, seg);
+    }
+
+    void erase_segment_dir(segment_header* seg) noexcept
+    {
+        const std::size_t idx = segment_index_of(seg);
+        if (idx < segments_.size() && segments_[idx] == seg)
+            segments_.erase(segments_.begin() + idx, segments_.begin() + idx + 1);
+    }
+
+    void link_segment_list(segment_header* seg) noexcept
+    {
+        seg->next = segment_head_;
+        segment_head_ = seg;
+    }
+
+    void unlink_segment_list(segment_header* seg) noexcept
+    {
+        if (segment_head_ == seg)
+        {
+            segment_head_ = seg->next;
+            return;
+        }
+        for (segment_header* p = segment_head_; p != nullptr; p = p->next)
+        {
+            if (p->next == seg)
+            {
+                p->next = seg->next;
+                return;
             }
         }
-        if (lo < big_blocks_.size() && big_blocks_[lo] == bh)
-        {
-            auto it = big_blocks_.begin() + lo;
-            big_blocks_.erase(it, it + 1);
-        }
     }
 
-    [[nodiscard]] const big_block_header* find_big_owner(const void* ptr) const noexcept
+    // ---------------------------------------------------------------------
+    // 空闲桶：每段按大小类一条块索引链 + free_nonempty bitmap
+    // ---------------------------------------------------------------------
+    void refresh_global_class_bit(std::size_t cls) noexcept
     {
-        if (!ptr)
+        bool any = false;
+        for (std::size_t i = 0; i < segments_.size(); ++i)
         {
-            return nullptr;
-        }
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        if (addr < BIG_HEADER_SIZE)
-        {
-            return nullptr;
-        }
-        const uintptr_t target = addr - BIG_HEADER_SIZE;
-        size_t lo = 0;
-        size_t hi = big_blocks_.size();
-        while (lo < hi)
-        {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(big_blocks_[mid]) < target)
+            if ((segments_[i]->free_nonempty >> cls) & 1u)
             {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-        if (lo >= big_blocks_.size())
-        {
-            return nullptr;
-        }
-        const big_block_header* bh = big_blocks_[lo];
-        if (reinterpret_cast<uintptr_t>(bh) != target || bh->magic != BIG_MAGIC)
-        {
-            return nullptr;
-        }
-        return bh;
-    }
-
-    [[nodiscard]] big_block_header* find_big_owner(void* ptr) noexcept
-    {
-        return const_cast<big_block_header*>(
-            static_cast<const list_memory_pool*>(this)->find_big_owner(
-                static_cast<const void*>(ptr)));
-    }
-
-    // === 对齐分配登记表 ===
-    [[nodiscard]] const aligned_record* find_aligned(const void* ptr) const noexcept
-    {
-        size_t lo = 0;
-        size_t hi = aligned_allocations_.size();
-        while (lo < hi)
-        {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(aligned_allocations_[mid].user) <
-                reinterpret_cast<uintptr_t>(ptr))
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-        if (lo >= aligned_allocations_.size())
-        {
-            return nullptr;
-        }
-        return aligned_allocations_[lo].user == ptr ? &aligned_allocations_[lo] : nullptr;
-    }
-
-    void register_aligned(void* user, void* raw, size_t size, size_t alignment) noexcept
-    {
-        size_t lo = 0;
-        size_t hi = aligned_allocations_.size();
-        while (lo < hi)
-        {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(aligned_allocations_[mid].user) <
-                reinterpret_cast<uintptr_t>(user))
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-        aligned_allocations_.emplace(aligned_allocations_.begin() + lo,
-                                     aligned_record{ user, raw, size, alignment });
-    }
-
-    void unregister_aligned(void* user) noexcept
-    {
-        size_t lo = 0;
-        size_t hi = aligned_allocations_.size();
-        while (lo < hi)
-        {
-            size_t mid = lo + (hi - lo) / 2;
-            if (reinterpret_cast<uintptr_t>(aligned_allocations_[mid].user) <
-                reinterpret_cast<uintptr_t>(user))
-            {
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-        if (lo < aligned_allocations_.size() && aligned_allocations_[lo].user == user)
-        {
-            auto it = aligned_allocations_.begin() + lo;
-            aligned_allocations_.erase(it, it + 1);
-        }
-    }
-
-    void release_slot(chunk_header* c, size_t idx, bool hard) noexcept
-    {
-        live_bytes_ -= c->slot_size;
-        ++release_count_;
-        if (hard)
-        {
-            ++hard_delete_count_;
-        }
-        else
-        {
-            ++soft_delete_count_;
-        }
-        slot_bit_clear(c, idx);
-        void* ptr = reinterpret_cast<char*>(c) + CHUNK_HEADER_SIZE +
-            idx * static_cast<size_t>(c->slot_size);
-        auto* node = static_cast<void**>(ptr);
-        node[0] = global_free_heads_[c->size_class];
-        node[1] = c;
-        global_free_heads_[c->size_class] = ptr;
-        free_slot_bytes_ += c->slot_size;
-    }
-
-    template <size_t MinSize>
-    bool release_validated(void* ptr, bool hard) noexcept
-    {
-        if (!ptr) [[unlikely]]
-        {
-            return false;
-        }
-        if (const aligned_record* rec = find_aligned(ptr))
-        {
-            if constexpr (MinSize > 0)
-            {
-                if (rec->size < MinSize) [[unlikely]]
-                {
-                    return false;
-                }
-            }
-            big_block_header* raw_bh = find_big_owner(rec->raw);
-            if (!raw_bh ||
-                raw_bh->state != static_cast<uint8_t>(big_state::live) ||
-                !raw_bh->aligned_raw ||
-                raw_bh->user_size < rec->size) [[unlikely]]
-            {
-                return false;
-            }
-            unregister_aligned(ptr);
-            release_big(raw_bh, hard);
-            return true;
-        }
-        if (chunk_header* c = find_chunk_owner(ptr))
-        {
-            const size_t idx = slot_index_of(c, ptr);
-            if (idx == SIZE_MAX || !slot_bit_test(c, idx)) [[unlikely]]
-            {
-                return false;
-            }
-            if constexpr (MinSize > 0)
-            {
-                if (c->slot_size < MinSize) [[unlikely]]
-                {
-                    return false;
-                }
-            }
-            release_slot(c, idx, hard);
-            return true;
-        }
-        big_block_header* bh = find_big_owner(ptr);
-        if (!bh || bh->state != static_cast<uint8_t>(big_state::live) || bh->aligned_raw) [[unlikely]]
-        {
-            return false;
-        }
-        if constexpr (MinSize > 0)
-        {
-            if (bh->user_size < MinSize) [[unlikely]]
-            {
-                return false;
-            }
-        }
-        release_big(bh, hard);
-        return true;
-    }
-
-    // === wilderness ===
-    [[nodiscard]] chunk_wilderness* allocate_chunk_wilderness() noexcept
-    {
-        void* raw = ::operator new(CHUNK_WILD_SIZE, std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
-        if (!raw) [[unlikely]]
-        {
-            if (!handle_oom_recoverable(CHUNK_WILD_SIZE, "list_memory_pool::allocate_chunk_wilderness"))
-            {
-                return nullptr;
-            }
-            return nullptr;   // 无钩子已 abort; 兜底确保失败返回空, 绝不带空指针继续
-        }
-        auto* w = static_cast<chunk_wilderness*>(raw);
-        w->base = static_cast<char*>(raw);
-        w->total_size = CHUNK_WILD_SIZE;
-        w->used_offset = CHUNK_WILD_HEADER_ALIGNED;
-        w->next = chunk_wild_head_;
-        chunk_wild_head_ = w;
-        reserved_bytes_ += CHUNK_WILD_SIZE;
-        return w;
-    }
-
-    [[nodiscard]] chunk_header* allocate_chunk() noexcept
-    {
-        chunk_wilderness* w = chunk_wild_head_;
-        while (w && w->total_size - w->used_offset < CHUNK_SIZE)
-        {
-            w = w->next;
-        }
-        if (!w) [[unlikely]]
-        {
-            w = allocate_chunk_wilderness();
-            if (!w) [[unlikely]]
-            {
-                return nullptr;
-            }
-        }
-        char* p = w->base + w->used_offset;
-        w->used_offset += CHUNK_SIZE;
-        return reinterpret_cast<chunk_header*>(p);
-    }
-
-    void init_chunk_for_class(chunk_header* c, size_t cls) noexcept
-    {
-        c->magic = CHUNK_MAGIC;
-        c->size_class = static_cast<uint32_t>(cls);
-        c->slot_size = static_cast<uint32_t>(k_slot_sizes[cls]);
-        c->slot_count = static_cast<uint32_t>(slot_count_for_class(cls));
-        c->slot_shift = static_cast<uint32_t>(slot_shift_for_size(k_slot_sizes[cls]));
-        c->bump_ptr = reinterpret_cast<char*>(c) + CHUNK_HEADER_SIZE;
-        c->bump_end = c->bump_ptr + static_cast<size_t>(c->slot_count) * c->slot_size;
-        std::memset(slot_bitmap(c), 0, SLOT_BITMAP_BYTES);
-    }
-
-    [[nodiscard]] chunk_header* ensure_active_chunk(size_t cls) noexcept
-    {
-        chunk_header* c = active_chunks_[cls];
-        if (c && c->bump_ptr < c->bump_end) [[likely]]
-        {
-            return c;
-        }
-        c = allocate_chunk();
-        if (!c) [[unlikely]]
-        {
-            return nullptr;
-        }
-        init_chunk_for_class(c, cls);
-        active_chunks_[cls] = c;
-        return c;
-    }
-
-    // === 大块软缓存 ===
-    void soft_list_push(big_block_header* bh) noexcept
-    {
-        const size_t cls = big_class_for_size(bh->user_size);
-        bh->soft_class = static_cast<uint8_t>(cls);
-        bh->soft_prev = nullptr;
-        bh->soft_next = soft_heads_[cls];
-        if (soft_heads_[cls])
-        {
-            soft_heads_[cls]->soft_prev = bh;
-        }
-        soft_heads_[cls] = bh;
-    }
-
-    void soft_list_remove(big_block_header* bh) noexcept
-    {
-        const size_t cls = bh->soft_class;
-        if (bh->soft_prev)
-        {
-            bh->soft_prev->soft_next = bh->soft_next;
-        }
-        else
-        {
-            soft_heads_[cls] = bh->soft_next;
-        }
-        if (bh->soft_next)
-        {
-            bh->soft_next->soft_prev = bh->soft_prev;
-        }
-        bh->soft_prev = nullptr;
-        bh->soft_next = nullptr;
-    }
-
-    // 同档请求只从本档软缓存中找容量足够的块
-    [[nodiscard]] big_block_header* take_soft_big(size_t cls, size_t bytes) noexcept
-    {
-        big_block_header* bh = soft_heads_[cls];
-        while (bh && bh->user_size < bytes)
-        {
-            bh = bh->soft_next;
-        }
-        if (!bh)
-        {
-            return nullptr;
-        }
-        soft_list_remove(bh);
-        soft_bytes_ -= bh->user_size;
-        --big_soft_count_;
-        bh->user_size = bytes;
-        bh->state = static_cast<uint8_t>(big_state::live);
-        bh->aligned_raw = 0;
-        return bh;
-    }
-
-    void link_big_block(big_block_header* bh, size_t bytes, size_t total,
-                        bool from_wilderness) noexcept
-    {
-        bh->prev = nullptr;
-        bh->next = big_head_;
-        if (big_head_)
-        {
-            big_head_->prev = bh;
-        }
-        big_head_ = bh;
-        bh->soft_prev = nullptr;
-        bh->soft_next = nullptr;
-        bh->total_size = total;
-        bh->user_size = bytes;
-        bh->magic = BIG_MAGIC;
-        bh->state = static_cast<uint8_t>(big_state::live);
-        bh->from_wilderness = from_wilderness ? 1 : 0;
-        bh->aligned_raw = 0;
-        bh->soft_class = 0;
-        ++big_block_count_;
-        register_big_block(bh);
-    }
-
-    void unlink_big_block(big_block_header* bh) noexcept
-    {
-        if (bh->prev)
-        {
-            bh->prev->next = bh->next;
-        }
-        else
-        {
-            big_head_ = bh->next;
-        }
-        if (bh->next)
-        {
-            bh->next->prev = bh->prev;
-        }
-    }
-
-    // 按地址范围定位大块所属 wilderness
-    [[nodiscard]] big_wilderness_header* find_big_wilderness(const big_block_header* bh) const noexcept
-    {
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(bh);
-        for (big_wilderness_header* w = big_wild_head_; w; w = w->next)
-        {
-            const uintptr_t base = reinterpret_cast<uintptr_t>(w->base);
-            if (addr >= base + BIG_WILD_HEADER_ALIGNED && addr < base + w->total_size)
-            {
-                return w;
-            }
-        }
-        return nullptr;
-    }
-
-    // 已切分块全部位于空闲链 (无存活/软删块) 时 wilderness 可整体归还
-    [[nodiscard]] static bool big_wild_all_free(const big_wilderness_header* w) noexcept
-    {
-        size_t free_total = 0;
-        for (const big_block_header* bh = w->free_head; bh; bh = bh->next)
-        {
-            free_total += bh->total_size;
-        }
-        return free_total == w->used_offset - BIG_WILD_HEADER_ALIGNED;
-    }
-
-    [[nodiscard]] big_block_header* carve_big_wilderness(size_t total) noexcept
-    {
-        // 先复用空闲链上已硬删除的大块 (first-fit, 保留原 total_size)
-        for (big_wilderness_header* fw = big_wild_head_; fw; fw = fw->next)
-        {
-            big_block_header** pp = &fw->free_head;
-            while (*pp)
-            {
-                big_block_header* bh = *pp;
-                if (bh->total_size >= total)
-                {
-                    *pp = bh->next;
-                    return bh;
-                }
-                pp = &bh->next;
-            }
-        }
-        big_wilderness_header* w = big_wild_head_;
-        while (w)
-        {
-            if (w->used_offset <= w->total_size && total <= w->total_size - w->used_offset)
-            {
+                any = true;
                 break;
             }
-            w = w->next;
         }
-        if (!w)
-        {
-            void* raw = ::operator new(BIG_WILDERNESS_SIZE,
-                                       std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
-            if (!raw) [[unlikely]]
-            {
-                return nullptr;
-            }
-            w = static_cast<big_wilderness_header*>(raw);
-            w->base = static_cast<char*>(raw);
-            w->total_size = BIG_WILDERNESS_SIZE;
-            w->used_offset = BIG_WILD_HEADER_ALIGNED;
-            w->next = big_wild_head_;
-            w->free_head = nullptr;
-            big_wild_head_ = w;
-            reserved_bytes_ += BIG_WILDERNESS_SIZE;
-        }
-        char* p = w->base + w->used_offset;
-        w->used_offset += total;
-        auto* bh = reinterpret_cast<big_block_header*>(p);
-        bh->total_size = total;
-        return bh;
+        if (any)
+            nonempty_classes_word_ |= (std::uint64_t{1} << cls);
+        else
+            nonempty_classes_word_ &= ~(std::uint64_t{1} << cls);
     }
 
-    [[nodiscard]] big_block_header* allocate_new_big(size_t bytes) noexcept
+    void bucket_push(segment_header* seg, block_header* b) noexcept
     {
-        if (bytes > SIZE_MAX - (ALIGNMENT - 1)) [[unlikely]]
+        const std::size_t cls = size_class_for_block_size(block_size(b));
+        const std::uint32_t idx = block_index_of(seg, b);
+        const std::uint32_t old = seg->free_head[cls];
+        b->free_prev = BLOCK_INDEX_NONE;
+        b->free_next = old;
+        if (old != BLOCK_INDEX_NONE)
+            block_at_index(seg, old)->free_prev = idx;
+        seg->free_head[cls] = idx;
+        seg->free_nonempty |= (std::uint64_t{1} << cls);
+        nonempty_classes_word_ |= (std::uint64_t{1} << cls);
+        seg->free_bytes += block_size(b);
+    }
+
+    void bucket_remove(segment_header* seg, block_header* b) noexcept
+    {
+        const std::size_t cls = size_class_for_block_size(block_size(b));
+        const std::uint32_t prev = b->free_prev;
+        const std::uint32_t next = b->free_next;
+        if (prev != BLOCK_INDEX_NONE)
+            block_at_index(seg, prev)->free_next = next;
+        else
+            seg->free_head[cls] = next;
+        if (next != BLOCK_INDEX_NONE)
+            block_at_index(seg, next)->free_prev = prev;
+        b->free_prev = BLOCK_INDEX_NONE;
+        b->free_next = BLOCK_INDEX_NONE;
+        if (seg->free_head[cls] == BLOCK_INDEX_NONE)
         {
+            seg->free_nonempty &= ~(std::uint64_t{1} << cls);
+            refresh_global_class_bit(cls);
+        }
+        seg->free_bytes -= block_size(b);
+    }
+
+    [[nodiscard]] static bool segment_class_nonempty(const segment_header* seg,
+                                                    std::size_t cls) noexcept
+    {
+        return ((seg->free_nonempty >> cls) & 1u) != 0;
+    }
+
+    // 从大小类 cls 起找全局下一个非空类；用 bitmap_view::find_next。
+    [[nodiscard]] std::size_t next_nonempty_class(std::size_t from) const noexcept;
+    [[nodiscard]] bitmap_view<list_pool_bitmap_config> nonempty_view() const noexcept;
+
+    [[nodiscard]] block_header* find_fit(std::size_t need,
+                                         segment_header** out_seg) const noexcept
+    {
+        std::size_t cls = size_class_for_block_size(need);
+        cls = next_nonempty_class(cls);
+        while (cls < SIZE_CLASS_COUNT)
+        {
+            for (std::size_t i = 0; i < segments_.size(); ++i)
+            {
+                segment_header* seg = segments_[i];
+                if (!segment_class_nonempty(seg, cls))
+                    continue;
+                std::uint32_t idx = seg->free_head[cls];
+                while (idx != BLOCK_INDEX_NONE)
+                {
+                    block_header* b = block_at_index(seg, idx);
+                    if (block_size(b) >= need)
+                    {
+                        *out_seg = seg;
+                        return b;
+                    }
+                    idx = b->free_next;
+                }
+            }
+            cls = next_nonempty_class(cls + 1);
+        }
+        return nullptr;
+    }
+
+    // 从桶里拿出的块 b（已 bucket_remove）：按 need 切分，余块放回桶，
+    // b 标记 used 并返回。
+    block_header* carve_used(segment_header* seg, block_header* b,
+                             std::size_t need) noexcept
+    {
+        const std::size_t old = block_size(b);
+        const bool was_last = block_is_last(b);
+        bucket_remove(seg, b);
+        if (old >= need + MIN_BLOCK_SIZE)
+        {
+            block_header* rem = reinterpret_cast<block_header*>(
+                reinterpret_cast<char*>(b) + need);
+            rem->size_and_flags = static_cast<std::uint32_t>(old - need) |
+                                  (was_last ? BLOCK_LAST : 0u);
+            rem->prev_size = static_cast<std::uint32_t>(need);
+            rem->free_prev = BLOCK_INDEX_NONE;
+            rem->free_next = BLOCK_INDEX_NONE;
+            if (!was_last)
+            {
+                block_header* after = reinterpret_cast<block_header*>(
+                    reinterpret_cast<char*>(b) + old);
+                after->prev_size = static_cast<std::uint32_t>(old - need);
+            }
+            b->size_and_flags = static_cast<std::uint32_t>(need) | BLOCK_USED;
+            ++seg->block_count;
+            bucket_push(seg, rem);
+        }
+        else
+        {
+            b->size_and_flags = static_cast<std::uint32_t>(old) | BLOCK_USED |
+                                (was_last ? BLOCK_LAST : 0u);
+        }
+        return b;
+    }
+
+    // ---------------------------------------------------------------------
+    // 段创建/销毁
+    // ---------------------------------------------------------------------
+    segment_header* new_os_segment(std::size_t total, std::uint32_t kind) noexcept
+    {
+        void* raw = ::operator new(total, std::align_val_t{SEGMENT_ALIGN}, std::nothrow);
+        if (raw == nullptr)
+        {
+            (void)handle_oom_recoverable(total, "list_memory_pool::new_os_segment");
             return nullptr;
         }
-        const size_t aligned = align_up(bytes);
-        if (aligned > SIZE_MAX - BIG_HEADER_SIZE) [[unlikely]]
-        {
-            return nullptr;
-        }
-        const size_t total = BIG_HEADER_SIZE + aligned;
-
-        if (total < BIG_WILDERNESS_THRESHOLD)
-        {
-            if (big_block_header* bh = carve_big_wilderness(total))
-            {
-                link_big_block(bh, bytes, bh->total_size, true);
-                return bh;
-            }
-        }
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Walloc-size-larger-than="   // OOM 测试故意巨量请求, nothrow new 失败已处理
-#endif
-        void* raw = ::operator new(total, std::align_val_t{ CHUNK_ALIGN }, std::nothrow);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-        if (!raw) [[unlikely]]
-        {
-            if (!handle_oom_recoverable(total, "list_memory_pool::allocate_new_big"))
-            {
-                return nullptr;
-            }
-            return nullptr;   // 无钩子已 abort; 兜底确保失败返回空, 绝不带空指针继续
-        }
+        auto* seg = static_cast<segment_header*>(raw);
+        std::memset(seg, 0, sizeof(segment_header));
+        for (std::size_t c = 0; c < SIZE_CLASS_COUNT; ++c)
+            seg->free_head[c] = BLOCK_INDEX_NONE;
+        seg->base = static_cast<char*>(raw);
+        seg->total_size = total;
+        seg->used_offset = total;
+        seg->block_count = 1;
+        seg->magic = SEGMENT_MAGIC;
+        seg->kind = kind;
+        seg->first_block = reinterpret_cast<block_header*>(seg->base + DATA_OFFSET);
+        const std::size_t block_bytes = total - DATA_OFFSET;
+        block_header* b = seg->first_block;
+        b->size_and_flags = static_cast<std::uint32_t>(block_bytes) | BLOCK_LAST;
+        b->prev_size = 0;
+        b->free_prev = BLOCK_INDEX_NONE;
+        b->free_next = BLOCK_INDEX_NONE;
+        seg->free_bytes = 0;
+        link_segment_list(seg);
+        insert_segment_dir(seg);
         reserved_bytes_ += total;
-        auto* bh = static_cast<big_block_header*>(raw);
-        link_big_block(bh, bytes, total, false);
-        return bh;
+        bucket_push(seg, b);
+        return seg;
     }
 
-    [[nodiscard]] big_block_header* acquire_big(size_t bytes, bool aligned_raw) noexcept
+    void destroy_segment(segment_header* seg) noexcept
     {
-        if (big_blocks_.size() >= big_blocks_.capacity()) [[unlikely]]
-        {
+        erase_segment_dir(seg);
+        unlink_segment_list(seg);
+        reserved_bytes_ -= seg->total_size;
+        ::operator delete(seg->base, std::align_val_t{SEGMENT_ALIGN});
+    }
+
+    // 新建 normal 段后从中分块
+    block_header* allocate_block_from_new_segment(std::size_t need,
+                                                   segment_header** out_seg) noexcept
+    {
+        segment_header* seg = new_os_segment(SEGMENT_SIZE, SEGMENT_KIND_NORMAL);
+        if (seg == nullptr)
             return nullptr;
-        }
-        big_block_header* bh = take_soft_big(big_class_for_size(bytes), bytes);
-        if (!bh) [[unlikely]]
+        block_header* b = seg->first_block;
+        if (block_size(b) < need)
+            return nullptr; // 理论不可能：need<=BIG_THRESHOLD
+        *out_seg = seg;
+        return b;
+    }
+
+    block_header* allocate_block(std::size_t need, segment_header** out_seg) noexcept
+    {
+        for (;;)
         {
-            bh = allocate_new_big(bytes);
-            if (!bh)
-            {
+            block_header* hit = find_fit(need, out_seg);
+            if (hit != nullptr)
+                return hit;
+            segment_header* seg = nullptr;
+            block_header* b = allocate_block_from_new_segment(need, &seg);
+            if (b == nullptr)
                 return nullptr;
+            if (block_size(b) >= need)
+            {
+                // 新段的整块就在桶里，按常规 find_fit 走 carve（会先从桶摘）
+                *out_seg = seg;
+                return b;
             }
         }
-        if (aligned_raw)
-        {
-            bh->aligned_raw = 1;
-        }
-        return bh;
     }
 
-    // 硬删除独立大块直接归还系统; wilderness 内大块挂回空闲链供复用
-    void release_big(big_block_header* bh, bool hard) noexcept
+    block_header* allocate_dedicated(std::size_t need, segment_header** out_seg) noexcept
     {
-        const size_t bytes = bh->user_size;
-        live_bytes_ -= bytes;
-        ++release_count_;
-        bh->aligned_raw = 0;
-
-        if (!hard)
-        {
-            ++soft_delete_count_;
-            bh->state = static_cast<uint8_t>(big_state::soft);
-            soft_list_push(bh);
-            soft_bytes_ += bytes;
-            ++big_soft_count_;
-            return;
-        }
-
-        ++hard_delete_count_;
-        bh->state = static_cast<uint8_t>(big_state::released);
-        unlink_big_block(bh);
-        unregister_big_block(bh);
-        --big_block_count_;
-        if (!bh->from_wilderness)
-        {
-            const size_t total = bh->total_size;
-            reserved_bytes_ -= total;
-            ::operator delete(bh, std::align_val_t{ CHUNK_ALIGN });
-            return;
-        }
-        big_wilderness_header* w = find_big_wilderness(bh);
-        if (w) [[likely]]
-        {
-            bh->prev = nullptr;
-            bh->next = w->free_head;
-            w->free_head = bh;
-        }
+        const std::size_t total = DATA_OFFSET + need;
+        segment_header* seg = new_os_segment(total, SEGMENT_KIND_DEDICATED);
+        if (seg == nullptr)
+            return nullptr;
+        *out_seg = seg;
+        return seg->first_block;
     }
 
-    void account_acquire(size_t bytes) noexcept
+    // ---------------------------------------------------------------------
+    // 申请/归还核心
+    // ---------------------------------------------------------------------
+    void account_acquire(std::size_t usable) noexcept
     {
-        live_bytes_ += bytes;
-        if (live_bytes_ > peak_live_bytes_) [[unlikely]]
-        {
+        live_bytes_ += usable;
+        if (live_bytes_ > peak_live_bytes_)
             peak_live_bytes_ = live_bytes_;
-        }
         ++acquire_count_;
     }
 
-    [[nodiscard]] void* take_slot(size_t cls) noexcept
+    [[nodiscard]] void* acquire_block_bytes(std::size_t bytes) noexcept
     {
-        void* p = global_free_heads_[cls];
-        if (p) [[likely]]
+        if (bytes == 0)
+            return nullptr;
+        if (bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) -
+                        BLOCK_HEADER_SIZE - ALIGNMENT)
+            return nullptr;
+        const std::size_t rounded = (bytes + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
+        std::size_t need = rounded + BLOCK_HEADER_SIZE;
+        if (need < MIN_BLOCK_SIZE)
+            need = MIN_BLOCK_SIZE;
+
+        segment_header* seg = nullptr;
+        block_header* b = nullptr;
+        if (need > BIG_THRESHOLD)
+            b = allocate_dedicated(need, &seg);
+        else
+            b = allocate_block(need, &seg);
+
+        if (b == nullptr)
+            return nullptr;
+
+        // allocate_block 从 find_fit 返回的块还在桶里；carve_used 负责摘链。
+        if (block_is_used(b) == false && (need <= BIG_THRESHOLD))
         {
-            auto* node = static_cast<void**>(p);
-            auto* c = static_cast<chunk_header*>(node[1]);
-            // 校验前移: 失败时不弹链不扣账, 避免槽泄漏
-            const size_t idx = slot_index_of(c, p);
-            if (idx == SIZE_MAX) [[unlikely]]
-            {
-                return nullptr;
-            }
-            global_free_heads_[cls] = node[0];
-            slot_bit_set(c, idx);
-            free_slot_bytes_ -= c->slot_size;
-            return p;
+            // find_fit 命中已入桶的块（新段块也已 bucket_push）。
+            b = carve_used(seg, b, need);
+        }
+        else if (need > BIG_THRESHOLD)
+        {
+            // dedicated 新段里整块：先从桶摘，再直接标 used。
+            bucket_remove(seg, b);
+            b->size_and_flags = static_cast<std::uint32_t>(need) | BLOCK_USED | BLOCK_LAST;
         }
 
-        chunk_header* c = ensure_active_chunk(cls);
-        if (!c || c->bump_ptr >= c->bump_end) [[unlikely]]
-        {
-            return nullptr;
-        }
-        void* ptr = c->bump_ptr;
-        const size_t idx = slot_index_of(c, ptr);
-        if (idx == SIZE_MAX) [[unlikely]]
-        {
-            return nullptr;
-        }
-        c->bump_ptr += c->slot_size;
-        slot_bit_set(c, idx);
-        return ptr;
+        // 已分配块借用 free_prev 存“请求字节数”：size_of 对普通块报请求值
+        // （兼容旧 big_block_header::user_size 的语义），块容量用 usable_size。
+        b->free_prev = static_cast<std::uint32_t>(bytes);
+        account_acquire(block_usable(b));
+        debug_arm_canary(b);
+        return reinterpret_cast<char*>(b) + BLOCK_HEADER_SIZE;
     }
 
-    [[nodiscard]] size_t reusable_bytes() const noexcept
+    // 释放块；调用方已把块标为 used，此处负责统计与合并/归段。
+    void release_block(block_header* b, bool hard) noexcept
     {
-        size_t total = free_slot_bytes_;
-        for (size_t cls = 0; cls < SIZE_CLASS_COUNT; ++cls)
+        segment_header* seg = find_segment_by_addr(b);
+        if (seg == nullptr)
+            return;
+        const std::size_t usable = block_usable(b);
+        if (debug_enabled_)
         {
-            const chunk_header* c = active_chunks_[cls];
-            if (c && c->bump_ptr < c->bump_end)
+            if (!debug_canary_ok(b))
+                ++debug_bad_canary_;
+            std::memset(reinterpret_cast<char*>(b) + BLOCK_HEADER_SIZE, 0xDD, usable);
+        }
+        live_bytes_ -= usable;
+        ++release_count_;
+        if (hard)
+            ++hard_delete_count_;
+        else
+            ++soft_delete_count_;
+
+        if (hard && seg->kind == SEGMENT_KIND_DEDICATED)
+        {
+            destroy_segment(seg);
+            return;
+        }
+
+        b->size_and_flags &= ~(BLOCK_USED | BLOCK_ALIGNED_RAW);
+
+        // 与前一个空闲块合并
+        block_header* cur = b;
+        if (cur->prev_size != 0)
+        {
+            block_header* p = block_before(cur);
+            if (!block_is_used(p) && !block_is_quarantined(p))
             {
-                total += static_cast<size_t>(c->bump_end - c->bump_ptr);
+                bucket_remove(seg, p);
+                const std::size_t combined = block_size(p) + block_size(cur);
+                const bool last = block_is_last(cur);
+                p->size_and_flags = static_cast<std::uint32_t>(combined) |
+                                    (last ? BLOCK_LAST : 0u);
+                if (!last)
+                    block_after(p)->prev_size = static_cast<std::uint32_t>(combined);
+                --seg->block_count;
+                cur = p;
             }
         }
-        total += soft_bytes_;
-        for (const chunk_wilderness* w = chunk_wild_head_; w; w = w->next)
+        // 与后一个空闲块合并
+        if (!block_is_last(cur))
         {
-            total += w->total_size - w->used_offset;
-        }
-        for (const big_wilderness_header* w = big_wild_head_; w; w = w->next)
-        {
-            total += w->total_size - w->used_offset;
-            // 空闲链上已硬删除大块的可用载荷
-            for (const big_block_header* bh = w->free_head; bh; bh = bh->next)
+            block_header* n = block_after(cur);
+            if (!block_is_used(n) && !block_is_quarantined(n))
             {
-                total += bh->total_size - BIG_HEADER_SIZE;
+                bucket_remove(seg, n);
+                const std::size_t combined = block_size(cur) + block_size(n);
+                const bool last = block_is_last(n);
+                cur->size_and_flags = static_cast<std::uint32_t>(combined) |
+                                      (last ? BLOCK_LAST : 0u);
+                if (!last)
+                    block_after(cur)->prev_size = static_cast<std::uint32_t>(combined);
+                --seg->block_count;
             }
         }
-        return total;
+        if (debug_enabled_)
+        {
+            if (debug_quarantine_count_ >= DEBUG_QUARANTINE_CAPACITY)
+                debug_quarantine_flush_all();
+            debug_quarantine_push(cur);
+            return;
+        }
+        bucket_push(seg, cur);
+    }
+
+    // 精确按用户地址找块（只认用户区起点）。把用户地址当作块头+16 比对。
+    [[nodiscard]] block_header* find_block_by_user(const void* ptr) const noexcept
+    {
+        segment_header* seg = find_segment_by_addr(ptr);
+        if (seg == nullptr)
+            return nullptr;
+        const char* const target = static_cast<const char*>(ptr);
+        const char* p = seg->base + DATA_OFFSET;
+        const char* const end = seg->base + seg->total_size;
+        while (p < end)
+        {
+            block_header* b = reinterpret_cast<block_header*>(const_cast<char*>(p));
+            const std::size_t sz = block_size(b);
+            if (sz < MIN_BLOCK_SIZE || (sz & (ALIGNMENT - 1)) != 0 || p + sz > end)
+                return nullptr;
+            if (p + BLOCK_HEADER_SIZE == target)
+                return b;
+            p += sz;
+        }
+        return nullptr;
+    }
+
+    // ---------------------------------------------------------------------
+    // aligned_allocations_（旧 aligned_record 的小型排序目录）
+    // ---------------------------------------------------------------------
+    [[nodiscard]] const aligned_record* find_aligned(const void* user) const noexcept
+    {
+        std::size_t lo = 0;
+        std::size_t hi = aligned_allocations_.size();
+        const auto key = reinterpret_cast<std::uintptr_t>(user);
+        while (lo < hi)
+        {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (reinterpret_cast<std::uintptr_t>(aligned_allocations_[mid].user) < key)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        if (lo < aligned_allocations_.size() && aligned_allocations_[lo].user == user)
+            return &aligned_allocations_[lo];
+        return nullptr;
+    }
+
+    void register_aligned(void* user, block_header* block, std::size_t bytes,
+                          std::size_t alignment) noexcept
+    {
+        std::size_t lo = 0;
+        std::size_t hi = aligned_allocations_.size();
+        const auto key = reinterpret_cast<std::uintptr_t>(user);
+        while (lo < hi)
+        {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (reinterpret_cast<std::uintptr_t>(aligned_allocations_[mid].user) < key)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        aligned_record rec{user, block, bytes, alignment};
+        aligned_allocations_.emplace(aligned_allocations_.begin() + lo, rec);
+    }
+
+    bool unregister_aligned(void* user) noexcept
+    {
+        const aligned_record* rec = find_aligned(user);
+        if (rec == nullptr)
+            return false;
+        const std::size_t idx = static_cast<std::size_t>(rec - &aligned_allocations_[0]);
+        aligned_allocations_.erase(aligned_allocations_.begin() + idx,
+                                   aligned_allocations_.begin() + idx + 1);
+        return true;
+    }
+
+    // ---------------------------------------------------------------------
+    // 按最小尺寸校验的释放（soft_delete_sized 等）
+    // ---------------------------------------------------------------------
+    template <std::size_t MinSize>
+    bool release_validated(void* ptr, bool hard) noexcept
+    {
+        if (ptr == nullptr)
+            return false;
+        const aligned_record* rec = find_aligned(ptr);
+        if (rec != nullptr)
+        {
+            if (rec->size < MinSize)
+                return false;
+            block_header* b = rec->block;
+            if (!block_is_used(b) || !block_is_aligned_raw(b))
+            {
+                if (debug_enabled_)
+                    ++debug_invalid_free_;
+                return false;
+            }
+            unregister_aligned(ptr);
+            release_block(b, hard);
+            debug_tag_remove(ptr);
+            return true;
+        }
+        block_header* b = find_block_by_user(ptr);
+        if (b == nullptr || !block_is_used(b) || block_is_aligned_raw(b))
+        {
+            if (debug_enabled_)
+                ++debug_invalid_free_;
+            return false;
+        }
+        if (block_usable(b) < MinSize)
+            return false;
+        release_block(b, hard);
+        debug_tag_remove(ptr);
+        return true;
     }
 
 public:
-    // === 构造/析构 ===
+    // ---------------------------------------------------------------------
+    // 生命周期：构造/析构/拷贝禁/移动/swap
+    // ---------------------------------------------------------------------
     list_memory_pool() noexcept
-        : big_blocks_(BOOKKEEP_CAPACITY)
-        , aligned_allocations_(BOOKKEEP_CAPACITY)
-    {}
+        : segments_(BOOKKEEP_CAPACITY), aligned_allocations_(BOOKKEEP_CAPACITY)
+    {
+    }
 
     ~list_memory_pool() noexcept
     {
@@ -947,15 +827,14 @@ public:
     list_memory_pool& operator=(const list_memory_pool&) = delete;
 
     list_memory_pool(list_memory_pool&& other) noexcept
-        : big_blocks_(BOOKKEEP_CAPACITY)
-        , aligned_allocations_(BOOKKEEP_CAPACITY)
+        : segments_(BOOKKEEP_CAPACITY), aligned_allocations_(BOOKKEEP_CAPACITY)
     {
         swap(other);
     }
 
     list_memory_pool& operator=(list_memory_pool&& other) noexcept
     {
-        if (this != &other) [[likely]]
+        if (this != &other)
         {
             release_all();
             swap(other);
@@ -965,171 +844,130 @@ public:
 
     void swap(list_memory_pool& other) noexcept
     {
-        std::swap(global_free_heads_, other.global_free_heads_);
-        std::swap(active_chunks_, other.active_chunks_);
-        std::swap(chunk_wild_head_, other.chunk_wild_head_);
-        std::swap(big_head_, other.big_head_);
-        std::swap(soft_heads_, other.soft_heads_);
-        std::swap(big_wild_head_, other.big_wild_head_);
-        big_blocks_.swap(other.big_blocks_);
+        segments_.swap(other.segments_);
+        std::swap(segment_head_, other.segment_head_);
+        std::swap(nonempty_classes_word_, other.nonempty_classes_word_);
         aligned_allocations_.swap(other.aligned_allocations_);
-        std::swap(big_block_count_, other.big_block_count_);
-        std::swap(big_soft_count_, other.big_soft_count_);
         std::swap(reserved_bytes_, other.reserved_bytes_);
         std::swap(live_bytes_, other.live_bytes_);
-        std::swap(free_slot_bytes_, other.free_slot_bytes_);
-        std::swap(soft_bytes_, other.soft_bytes_);
         std::swap(peak_live_bytes_, other.peak_live_bytes_);
         std::swap(acquire_count_, other.acquire_count_);
         std::swap(release_count_, other.release_count_);
         std::swap(soft_delete_count_, other.soft_delete_count_);
         std::swap(hard_delete_count_, other.hard_delete_count_);
+        std::swap(debug_enabled_, other.debug_enabled_);
+        std::swap(debug_bad_canary_, other.debug_bad_canary_);
+        std::swap(debug_invalid_free_, other.debug_invalid_free_);
+        std::swap(debug_quarantine_count_, other.debug_quarantine_count_);
+        for (std::size_t i = 0; i < DEBUG_QUARANTINE_CAPACITY; ++i)
+            std::swap(debug_quarantine_[i], other.debug_quarantine_[i]);
+        std::swap(debug_tag_count_, other.debug_tag_count_);
+        for (std::size_t i = 0; i < DEBUG_TAG_CAPACITY; ++i)
+            std::swap(debug_tags_[i], other.debug_tags_[i]);
     }
 
-    // === 分配 ===
-    [[nodiscard]] void* acquire(size_t bytes) noexcept
+    // ---------------------------------------------------------------------
+    // acquire 系列
+    // ---------------------------------------------------------------------
+    [[nodiscard]] void* acquire(std::size_t bytes) noexcept
     {
-        if (bytes == 0) [[unlikely]]
-        {
-            return nullptr;
-        }
-        if (bytes > SMALL_BLOCK_THRESHOLD)
-        {
-            big_block_header* bh = acquire_big(bytes, false);
-            if (!bh) [[unlikely]]
-            {
-                return nullptr;
-            }
-            account_acquire(bytes);
-            return reinterpret_cast<char*>(bh) + BIG_HEADER_SIZE;
-        }
-        const size_t cls = size_class_for_size(bytes);
-        void* p = take_slot(cls);
-        if (!p) [[unlikely]]
-        {
-            return nullptr;
-        }
-        account_acquire(k_slot_sizes[cls]);
-        return p;
+        return acquire_block_bytes(bytes);
     }
 
-    [[nodiscard]] void* acquire(size_t bytes, operating_message& error,
-                                std::source_location site = std::source_location::current()) noexcept
+    [[nodiscard]] void* acquire(std::size_t bytes, operating_message& error,
+                                std::source_location site = std::source_location::current())
     {
         void* p = acquire(bytes);
-        if (!p) [[unlikely]]
-        {
+        if (p == nullptr)
             error.write_failure(om_err_out_of_memory.code, msg_level::error, site);
-        }
         return p;
     }
 
-    template <size_t Size>
-    [[nodiscard]] LCF_FORCE_INLINE void* acquire_sized() noexcept
+    template <std::size_t Size>
+    [[nodiscard]] void* acquire_sized() noexcept
     {
         static_assert(Size > 0, "acquire_sized<Size> requires Size > 0");
-        if constexpr (Size > SMALL_BLOCK_THRESHOLD)
-        {
-            return acquire(Size);
-        }
-        else
-        {
-            constexpr size_t cls = size_class_for_size(Size);
-            void* p = take_slot(cls);
-            if (!p) [[unlikely]]
-            {
-                return nullptr;
-            }
-            account_acquire(k_slot_sizes[cls]);
-            return p;
-        }
+        return acquire(Size);
     }
 
-    template <size_t Size>
-    [[nodiscard]] LCF_FORCE_INLINE void* acquire_sized(
-        operating_message& error,
-        std::source_location site = std::source_location::current()) noexcept
+    template <std::size_t Size>
+    [[nodiscard]] void* acquire_sized(operating_message& error,
+                                      std::source_location site = std::source_location::current())
     {
         void* p = acquire_sized<Size>();
-        if (!p) [[unlikely]]
-        {
+        if (p == nullptr)
             error.write_failure(om_err_out_of_memory.code, msg_level::error, site);
-        }
         return p;
     }
 
-    [[nodiscard]] void* acquire_zeroed(size_t bytes) noexcept
+    [[nodiscard]] void* acquire_zeroed(std::size_t bytes) noexcept
     {
         void* p = acquire(bytes);
-        if (p) [[likely]]
-        {
+        if (p != nullptr)
             std::memset(p, 0, bytes);
-        }
         return p;
     }
 
-    [[nodiscard]] void* acquire_aligned(size_t bytes, size_t alignment) noexcept
+    [[nodiscard]] void* acquire_aligned(std::size_t bytes, std::size_t alignment) noexcept
     {
-        if (bytes == 0 || alignment == 0) [[unlikely]]
-        {
+        if (bytes == 0 || alignment == 0)
             return nullptr;
-        }
-        if ((alignment & (alignment - 1)) != 0) [[unlikely]]
-        {
+        if ((alignment & (alignment - 1)) != 0)
             return nullptr;
-        }
         if (alignment < ALIGNMENT)
-        {
             alignment = ALIGNMENT;
-        }
-        if (bytes > SIZE_MAX - sizeof(void*) - alignment) [[unlikely]]
-        {
+        if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(void*) - alignment)
             return nullptr;
-        }
-        const size_t raw_sum = bytes + alignment + sizeof(void*);
-        if (raw_sum > SIZE_MAX - (ALIGNMENT - 1)) [[unlikely]]
-        {
+        const std::size_t raw_sum = bytes + alignment + sizeof(void*);
+        if (raw_sum > std::numeric_limits<std::size_t>::max() - (ALIGNMENT - 1))
             return nullptr;
-        }
-        if (aligned_allocations_.size() >= aligned_allocations_.capacity()) [[unlikely]]
-        {
+        const std::size_t raw_size = (raw_sum + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
+        if (aligned_allocations_.size() >= BOOKKEEP_CAPACITY)
             return nullptr;
-        }
-        const size_t raw_size = align_up(raw_sum);
-        big_block_header* bh = acquire_big(raw_size, true);
-        if (!bh) [[unlikely]]
-        {
+
+        void* raw_user = acquire_block_bytes(raw_size);
+        if (raw_user == nullptr)
             return nullptr;
-        }
-        void* raw = reinterpret_cast<char*>(bh) + BIG_HEADER_SIZE;
-        const uintptr_t base = reinterpret_cast<uintptr_t>(raw) + sizeof(void*);
-        const uintptr_t user = (base + alignment - 1) & ~(static_cast<uintptr_t>(alignment) - 1);
-        *reinterpret_cast<void**>(user - sizeof(void*)) = raw;
-        register_aligned(reinterpret_cast<void*>(user), raw, bytes, alignment);
-        account_acquire(raw_size);
-        return reinterpret_cast<void*>(user);
+        block_header* raw_block = reinterpret_cast<block_header*>(
+            static_cast<char*>(raw_user) - BLOCK_HEADER_SIZE);
+        raw_block->size_and_flags |= BLOCK_ALIGNED_RAW;
+
+        const auto raw_addr = reinterpret_cast<std::uintptr_t>(raw_user) + sizeof(void*);
+        const auto user_addr = (raw_addr + alignment - 1) & ~(alignment - 1);
+        void* user = reinterpret_cast<void*>(user_addr);
+        *reinterpret_cast<void**>(static_cast<char*>(user) - sizeof(void*)) = raw_block;
+        register_aligned(user, raw_block, bytes, alignment);
+        return user;
+    }
+
+    [[nodiscard]] void* acquire(std::size_t bytes, std::size_t alignment) noexcept
+    {
+        return acquire_aligned(bytes, alignment);
     }
 
     template <typename T, typename... Args>
-    [[nodiscard]] LCF_FORCE_INLINE T* create(Args&&... args) noexcept
+    [[nodiscard]] T* create(Args&&... args) noexcept
     {
-        void* ptr;
+        void* mem = nullptr;
         if constexpr (alignof(T) > ALIGNMENT)
-        {
-            ptr = acquire_aligned(sizeof(T), alignof(T));
-        }
+            mem = acquire_aligned(sizeof(T), alignof(T));
         else
-        {
-            ptr = acquire_sized<sizeof(T)>();
-        }
-        if (!ptr) [[unlikely]]
-        {
+            mem = acquire_sized<sizeof(T)>();
+        if (mem == nullptr)
             return nullptr;
-        }
-        return new (ptr) T(std::forward<Args>(args)...);
+        return new (mem) T(std::forward<Args>(args)...);
     }
 
-    // === 释放: 只处理内存, 不析构 ===
+    template <typename T>
+    void dispose(T* ptr) noexcept
+    {
+        if (ptr != nullptr)
+            ptr->~T();
+    }
+
+    // ---------------------------------------------------------------------
+    // delete 系列
+    // ---------------------------------------------------------------------
     bool soft_delete(void* ptr) noexcept
     {
         return release_validated<0>(ptr, false);
@@ -1141,123 +979,90 @@ public:
     }
 
     bool soft_delete(void* ptr, operating_message& error,
-                     std::source_location site = std::source_location::current()) noexcept
+                     std::source_location site = std::source_location::current())
     {
-        if (release_validated<0>(ptr, false))
-        {
-            return true;
-        }
-        error.write_failure((ptr == nullptr) ? om_err_null_pointer.code : om_err_not_found.code,
-                            msg_level::warn, site);
-        return false;
+        const bool ok = soft_delete(ptr);
+        if (!ok)
+            error.write_failure(ptr == nullptr ? om_err_null_pointer.code
+                                               : om_err_not_found.code,
+                                msg_level::warn, site);
+        return ok;
     }
 
     bool hard_delete(void* ptr, operating_message& error,
-                     std::source_location site = std::source_location::current()) noexcept
+                     std::source_location site = std::source_location::current())
     {
-        if (release_validated<0>(ptr, true))
-        {
-            return true;
-        }
-        error.write_failure((ptr == nullptr) ? om_err_null_pointer.code : om_err_not_found.code,
-                            msg_level::warn, site);
-        return false;
+        const bool ok = hard_delete(ptr);
+        if (!ok)
+            error.write_failure(ptr == nullptr ? om_err_null_pointer.code
+                                               : om_err_not_found.code,
+                                msg_level::warn, site);
+        return ok;
     }
 
-    template <size_t Size>
-    LCF_FORCE_INLINE bool soft_delete_sized(void* ptr) noexcept
+    template <std::size_t Size>
+    bool soft_delete_sized(void* ptr) noexcept
     {
-        static_assert(Size > 0, "soft_delete_sized<Size> requires Size > 0");
         return release_validated<Size>(ptr, false);
     }
 
-    template <size_t Size>
-    LCF_FORCE_INLINE bool hard_delete_sized(void* ptr) noexcept
+    template <std::size_t Size>
+    bool hard_delete_sized(void* ptr) noexcept
     {
-        static_assert(Size > 0, "hard_delete_sized<Size> requires Size > 0");
         return release_validated<Size>(ptr, true);
     }
 
-    template <typename T>
-    LCF_FORCE_INLINE void dispose(T* ptr) noexcept
-    {
-        if (ptr) [[likely]]
-        {
-            ptr->~T();
-        }
-    }
-
-    // === 查询 ===
+    // ---------------------------------------------------------------------
+    // 查询
+    // ---------------------------------------------------------------------
     [[nodiscard]] bool owns(const void* ptr) const noexcept
     {
-        if (!ptr) [[unlikely]]
-        {
+        if (ptr == nullptr)
             return false;
-        }
-        if (find_aligned(ptr))
-        {
+        if (find_aligned(ptr) != nullptr)
             return true;
-        }
-        if (const chunk_header* c = find_chunk_owner(ptr))
-        {
-            const size_t idx = slot_index_of(c, ptr);
-            return idx != SIZE_MAX && slot_bit_test(c, idx);
-        }
-        const big_block_header* bh = find_big_owner(ptr);
-        return bh && bh->state == static_cast<uint8_t>(big_state::live) && !bh->aligned_raw;
+        block_header* b = find_block_by_user(ptr);
+        if (b == nullptr || !block_is_used(b) || block_is_aligned_raw(b))
+            return false;
+        return true;
     }
 
-    [[nodiscard]] size_t size_of(const void* ptr) const noexcept
+    [[nodiscard]] std::size_t size_of(const void* ptr) const noexcept
     {
-        if (!ptr) [[unlikely]]
-        {
+        if (ptr == nullptr)
             return 0;
-        }
-        if (const aligned_record* rec = find_aligned(ptr))
-        {
+        const aligned_record* rec = find_aligned(ptr);
+        if (rec != nullptr)
             return rec->size;
-        }
-        if (const chunk_header* c = find_chunk_owner(ptr))
-        {
-            const size_t idx = slot_index_of(c, ptr);
-            return (idx != SIZE_MAX && slot_bit_test(c, idx)) ? c->slot_size : 0;
-        }
-        const big_block_header* bh = find_big_owner(ptr);
-        if (!bh || bh->state != static_cast<uint8_t>(big_state::live) || bh->aligned_raw)
-        {
+        block_header* b = find_block_by_user(ptr);
+        if (b == nullptr || !block_is_used(b) || block_is_aligned_raw(b))
             return 0;
-        }
-        return bh->user_size;
+        return static_cast<std::size_t>(b->free_prev);
+    }
+
+    [[nodiscard]] std::size_t usable_size(const void* ptr) const noexcept
+    {
+        if (ptr == nullptr)
+            return 0;
+        const aligned_record* rec = find_aligned(ptr);
+        if (rec != nullptr)
+            return rec->size;
+        block_header* b = find_block_by_user(ptr);
+        if (b == nullptr || !block_is_used(b) || block_is_aligned_raw(b))
+            return 0;
+        return block_usable(b);
     }
 
     [[nodiscard]] bool contains(const void* ptr) const noexcept
     {
-        if (!ptr) [[unlikely]]
-        {
-            return false;
-        }
-        if (find_chunk_owner(ptr))
-        {
+        if (find_segment_by_addr(ptr) != nullptr)
             return true;
-        }
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
-        for (const big_block_header* bh = big_head_; bh; bh = bh->next)
-        {
-            const uintptr_t begin = reinterpret_cast<uintptr_t>(bh);
-            if (addr >= begin && addr < begin + bh->total_size)
-            {
-                return true;
-            }
-        }
-        for (const big_wilderness_header* w = big_wild_head_; w; w = w->next)
-        {
-            const uintptr_t begin = reinterpret_cast<uintptr_t>(w->base);
-            if (addr >= begin + BIG_WILD_HEADER_ALIGNED && addr < begin + w->used_offset)
-            {
-                return true;
-            }
-        }
         return false;
+    }
+
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return live_bytes_ == 0;
     }
 
     [[nodiscard]] memory_stats stats() const noexcept
@@ -1274,294 +1079,386 @@ public:
         return s;
     }
 
-    [[nodiscard]] constexpr bool empty() const noexcept
+    [[nodiscard]] std::size_t reusable_bytes() const noexcept
     {
-        return live_bytes_ == 0;
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < segments_.size(); ++i)
+        {
+            const segment_header* seg = segments_[i];
+            const char* p = seg->base + DATA_OFFSET;
+            const char* const end = seg->base + seg->total_size;
+            while (p < end)
+            {
+                const block_header* b = reinterpret_cast<const block_header*>(p);
+                const std::size_t sz = block_size(b);
+                if (sz < MIN_BLOCK_SIZE || (sz & (ALIGNMENT - 1)) != 0 || p + sz > end)
+                    break;
+                if (!block_is_used(b))
+                    total += block_usable(b);
+                p += sz;
+            }
+        }
+        return total;
     }
 
-    // === 池管理 ===
+    // ---------------------------------------------------------------------
+    // 容量
+    // ---------------------------------------------------------------------
+    void increase_capacity(std::size_t bytes) noexcept
+    {
+        if (bytes == 0 || bytes <= reserved_bytes_)
+            return;
+        while (reserved_bytes_ < bytes)
+        {
+            if (new_os_segment(SEGMENT_SIZE, SEGMENT_KIND_NORMAL) == nullptr)
+                break;
+        }
+    }
+
+    void reduce_capacity(std::size_t target) noexcept
+    {
+        if (target >= reserved_bytes_)
+            return;
+        for (;;)
+        {
+            if (reserved_bytes_ <= target)
+                break;
+            bool removed = false;
+            for (std::size_t i = 0; i < segments_.size(); ++i)
+            {
+                segment_header* seg = segments_[i];
+                bool has_used = false;
+                const char* p = seg->base + DATA_OFFSET;
+                const char* const end = seg->base + seg->total_size;
+                while (p < end)
+                {
+                    const block_header* b = reinterpret_cast<const block_header*>(p);
+                    const std::size_t sz = block_size(b);
+                    if (sz < MIN_BLOCK_SIZE || p + sz > end)
+                        break;
+                    if (block_is_used(b))
+                    {
+                        has_used = true;
+                        break;
+                    }
+                    p += sz;
+                }
+                if (!has_used)
+                {
+                    destroy_segment(seg);
+                    removed = true;
+                    break; // 重新从头扫（目录已变）
+                }
+            }
+            if (!removed)
+                break;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // resize
+    // ---------------------------------------------------------------------
+    bool resize_inplace(void* ptr, std::size_t old_bytes, std::size_t new_bytes) noexcept
+    {
+        if (ptr == nullptr || new_bytes == 0)
+            return false;
+        const std::size_t available = size_of(ptr);
+        if (available == 0 || old_bytes > available)
+            return false;
+        if (find_aligned(ptr) != nullptr)
+            return false;
+        block_header* b = find_block_by_user(ptr);
+        if (b == nullptr || !block_is_used(b))
+            return false;
+        if (new_bytes <= available)
+            return true; // 收缩/原地：旧实现语义只改逻辑大小，不动块
+        return false;
+    }
+
+    void* resize(void* ptr, std::size_t old_bytes, std::size_t new_bytes) noexcept
+    {
+        if (new_bytes == 0)
+        {
+            soft_delete(ptr);
+            return nullptr;
+        }
+        if (ptr == nullptr)
+            return acquire(new_bytes);
+        if (resize_inplace(ptr, old_bytes, new_bytes))
+            return ptr;
+        std::size_t alignment = ALIGNMENT;
+        const aligned_record* rec = find_aligned(ptr);
+        if (rec != nullptr)
+            alignment = rec->alignment;
+        void* next = (alignment > ALIGNMENT) ? acquire_aligned(new_bytes, alignment)
+                                              : acquire(new_bytes);
+        if (next == nullptr)
+            return nullptr;
+        const std::size_t old_size = size_of(ptr);
+        const std::size_t copy_size = old_size < new_bytes ? old_size : new_bytes;
+        std::memcpy(next, ptr, copy_size);
+        soft_delete(ptr);
+        return next;
+    }
+
+    // ---------------------------------------------------------------------
+    // 诊断/遍历/重置
+    // ---------------------------------------------------------------------
+    template <typename Fn>
+    void iterate_free(Fn&& fn) const noexcept
+    {
+        for (std::size_t i = 0; i < segments_.size(); ++i)
+        {
+            const segment_header* seg = segments_[i];
+            const char* p = seg->base + DATA_OFFSET;
+            const char* const end = seg->base + seg->total_size;
+            while (p < end)
+            {
+                const block_header* b = reinterpret_cast<const block_header*>(p);
+                const std::size_t sz = block_size(b);
+                if (sz < MIN_BLOCK_SIZE || p + sz > end)
+                    break;
+                if (!block_is_used(b))
+                    fn(reinterpret_cast<void*>(const_cast<char*>(p) + BLOCK_HEADER_SIZE),
+                       block_usable(b));
+                p += sz;
+            }
+        }
+    }
+
     void reset_stats() noexcept
     {
         acquire_count_ = 0;
         release_count_ = 0;
         soft_delete_count_ = 0;
         hard_delete_count_ = 0;
+        debug_bad_canary_ = 0;
+        debug_invalid_free_ = 0;
+        debug_quarantine_count_ = 0;
+        debug_tag_count_ = 0;
         peak_live_bytes_ = live_bytes_;
     }
 
     void reset() noexcept
     {
-        big_block_header* bh = big_head_;
-        while (bh)
+        for (std::size_t i = 0; i < segments_.size(); ++i)
         {
-            big_block_header* next = bh->next;
-            if (!bh->from_wilderness)
-            {
-                const size_t total = bh->total_size;
-                reserved_bytes_ -= total;
-                ::operator delete(bh, std::align_val_t{ CHUNK_ALIGN });
-            }
-            bh = next;
+            segment_header* seg = segments_[i];
+            for (std::size_t c = 0; c < SIZE_CLASS_COUNT; ++c)
+                seg->free_head[c] = BLOCK_INDEX_NONE;
+            seg->free_nonempty = 0;
+            seg->free_bytes = 0;
+            block_header* b = reinterpret_cast<block_header*>(seg->base + DATA_OFFSET);
+            const std::size_t block_bytes = seg->total_size - DATA_OFFSET;
+            std::memset(b, 0, sizeof(block_header));
+            b->size_and_flags = static_cast<std::uint32_t>(block_bytes) | BLOCK_LAST;
+            b->prev_size = 0;
+            b->free_prev = BLOCK_INDEX_NONE;
+            b->free_next = BLOCK_INDEX_NONE;
+            seg->first_block = b;
+            seg->block_count = 1;
+            seg->used_offset = seg->total_size;
         }
-        big_head_ = nullptr;
-        soft_heads_.fill(nullptr);
-        big_blocks_.clear();
-        big_block_count_ = 0;
-        big_soft_count_ = 0;
-        soft_bytes_ = 0;
-
-        global_free_heads_.fill(nullptr);
-        active_chunks_.fill(nullptr);
-        free_slot_bytes_ = 0;
-
-        for (chunk_wilderness* w = chunk_wild_head_; w; w = w->next)
+        nonempty_classes_word_ = 0;
+        for (std::size_t i = 0; i < segments_.size(); ++i)
         {
-            w->used_offset = CHUNK_WILD_HEADER_ALIGNED;
+            block_header* b = segments_[i]->first_block;
+            bucket_push(segments_[i], b);
         }
-        for (big_wilderness_header* w = big_wild_head_; w; w = w->next)
-        {
-            w->used_offset = BIG_WILD_HEADER_ALIGNED;
-            w->free_head = nullptr;
-        }
-
         aligned_allocations_.clear();
         live_bytes_ = 0;
     }
 
     void release_all() noexcept
     {
-        chunk_wilderness* cwild = chunk_wild_head_;
-        while (cwild)
+        for (std::size_t i = 0; i < segments_.size(); ++i)
         {
-            chunk_wilderness* next = cwild->next;
-            ::operator delete(cwild->base, std::align_val_t{ CHUNK_ALIGN });
-            cwild = next;
+            segment_header* seg = segments_[i];
+            ::operator delete(seg->base, std::align_val_t{SEGMENT_ALIGN});
         }
-        chunk_wild_head_ = nullptr;
-
-        big_block_header* bh = big_head_;
-        while (bh)
-        {
-            big_block_header* next = bh->next;
-            if (!bh->from_wilderness)
-            {
-                ::operator delete(bh, std::align_val_t{ CHUNK_ALIGN });
-            }
-            bh = next;
-        }
-        big_head_ = nullptr;
-
-        big_wilderness_header* bwild = big_wild_head_;
-        while (bwild)
-        {
-            big_wilderness_header* next = bwild->next;
-            ::operator delete(bwild->base, std::align_val_t{ CHUNK_ALIGN });
-            bwild = next;
-        }
-        big_wild_head_ = nullptr;
-
-        global_free_heads_.fill(nullptr);
-        active_chunks_.fill(nullptr);
-        soft_heads_.fill(nullptr);
-        big_blocks_.clear();
+        segments_.clear();
         aligned_allocations_.clear();
-        big_block_count_ = 0;
-        big_soft_count_ = 0;
+        segment_head_ = nullptr;
+        nonempty_classes_word_ = 0;
         reserved_bytes_ = 0;
         live_bytes_ = 0;
-        free_slot_bytes_ = 0;
-        soft_bytes_ = 0;
+        peak_live_bytes_ = 0;
+        acquire_count_ = 0;
+        release_count_ = 0;
+        soft_delete_count_ = 0;
+        hard_delete_count_ = 0;
     }
 
-    void increase_capacity(size_t bytes) noexcept
+    void set_debug_enabled(bool enabled) noexcept { debug_enabled_ = enabled; }
+    [[nodiscard]] bool debug_enabled() const noexcept { return debug_enabled_; }
+    [[nodiscard]] std::size_t debug_bad_canary_count() const noexcept { return debug_bad_canary_; }
+    [[nodiscard]] std::size_t debug_invalid_free_count() const noexcept { return debug_invalid_free_; }
+    [[nodiscard]] std::size_t debug_quarantine_size() const noexcept { return debug_quarantine_count_; }
+    void debug_flush_quarantine() noexcept { debug_quarantine_flush_all(); }
+
+    void* acquire_tagged(std::size_t bytes, const char* tag) noexcept
     {
-        if (bytes == 0 || bytes <= reserved_bytes_) [[likely]]
-        {
-            return;
-        }
-        while (reserved_bytes_ < bytes)
-        {
-            if (!allocate_chunk_wilderness()) [[unlikely]]
-            {
-                break;
-            }
-        }
+        void* p = acquire(bytes);
+        debug_tag_add(p, tag);
+        return p;
     }
 
-    void reduce_capacity(size_t target) noexcept
+    [[nodiscard]] const char* debug_tag_of(const void* ptr) const noexcept
     {
-        if (target >= reserved_bytes_) [[likely]]
-        {
-            return;
-        }
-
-        // 软删除的独立大块可直接归还系统
-        big_block_header* bh = big_head_;
-        while (bh && reserved_bytes_ > target)
-        {
-            big_block_header* next = bh->next;
-            if (bh->state == static_cast<uint8_t>(big_state::soft) && !bh->from_wilderness)
-            {
-                soft_list_remove(bh);
-                soft_bytes_ -= bh->user_size;
-                --big_soft_count_;
-                unlink_big_block(bh);
-                unregister_big_block(bh);
-                --big_block_count_;
-                const size_t total = bh->total_size;
-                reserved_bytes_ -= total;
-                ::operator delete(bh, std::align_val_t{ CHUNK_ALIGN });
-            }
-            bh = next;
-        }
-
-        chunk_wilderness** cp = &chunk_wild_head_;
-        while (*cp && reserved_bytes_ > target)
-        {
-            chunk_wilderness* w = *cp;
-            if (w->used_offset <= CHUNK_WILD_HEADER_ALIGNED)
-            {
-                *cp = w->next;
-                reserved_bytes_ -= w->total_size;
-                ::operator delete(w->base, std::align_val_t{ CHUNK_ALIGN });
-            }
-            else
-            {
-                cp = &w->next;
-            }
-        }
-
-        big_wilderness_header** bp = &big_wild_head_;
-        while (*bp && reserved_bytes_ > target)
-        {
-            big_wilderness_header* w = *bp;
-            // 未切分或已切分块全部在空闲链上才可整体归还, 占用中的跳过
-            if (w->used_offset <= BIG_WILD_HEADER_ALIGNED || big_wild_all_free(w))
-            {
-                *bp = w->next;
-                reserved_bytes_ -= w->total_size;
-                ::operator delete(w->base, std::align_val_t{ CHUNK_ALIGN });
-            }
-            else
-            {
-                bp = &w->next;
-            }
-        }
+        for (std::size_t i = 0; i < debug_tag_count_; ++i)
+            if (debug_tags_[i].ptr == ptr)
+                return debug_tags_[i].tag;
+        return nullptr;
     }
 
-    // === 重分配 ===
-    [[nodiscard]] bool resize_inplace(void* ptr, size_t old_bytes, size_t new_bytes) noexcept
+    [[nodiscard]] std::size_t debug_leak_tag_count(const char* tag) const noexcept
     {
-        if (!ptr || new_bytes == 0) [[unlikely]]
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < debug_tag_count_; ++i)
+            if (debug_tags_[i].tag == tag)
+                ++n;
+        return n;
+    }
+
+    [[nodiscard]] std::size_t debug_leak_count() const noexcept
+    {
+        std::size_t used = 0;
+        for (std::size_t i = 0; i < segments_.size(); ++i)
         {
+            const segment_header* seg = segments_[i];
+            const char* p = seg->base + DATA_OFFSET;
+            const char* const end = seg->base + seg->total_size;
+            while (p < end)
+            {
+                const block_header* b = reinterpret_cast<const block_header*>(p);
+                const std::size_t sz = block_size(b);
+                if (sz < MIN_BLOCK_SIZE || (sz & (ALIGNMENT - 1)) != 0 || p + sz > end)
+                    break;
+                if (block_is_used(b))
+                    ++used;
+                p += sz;
+            }
+        }
+        return used;
+    }
+
+    [[nodiscard]] bool debug_validate() const noexcept
+    {
+        // ---- 段目录排序 ----
+        for (std::size_t i = 1; i < segments_.size(); ++i)
+        {
+            if (reinterpret_cast<std::uintptr_t>(segments_[i - 1]->base) >=
+                reinterpret_cast<std::uintptr_t>(segments_[i]->base))
+                return false;
+        }
+        // ---- 每段块链 & 边界标记 ----
+        std::size_t sum_live = 0;
+        for (std::size_t i = 0; i < segments_.size(); ++i)
+        {
+            const segment_header* seg = segments_[i];
+            if (seg->magic != SEGMENT_MAGIC || seg->base != reinterpret_cast<const char*>(seg))
+                return false;
+            if (seg->total_size < DATA_OFFSET + MIN_BLOCK_SIZE)
+                return false;
+            if (seg->first_block != reinterpret_cast<const block_header*>(
+                                        seg->base + DATA_OFFSET))
+                return false;
+
+            std::size_t pos = DATA_OFFSET;
+            std::size_t prev = 0;
+            std::size_t cnt = 0;
+            while (pos < seg->total_size)
+            {
+                const block_header* b = reinterpret_cast<const block_header*>(
+                    seg->base + pos);
+                const std::size_t sz = block_size(b);
+                if (sz < MIN_BLOCK_SIZE || (sz & (ALIGNMENT - 1)) != 0 ||
+                    pos + sz > seg->total_size)
+                    return false;
+                if (b->prev_size != prev)
+                    return false;
+                if (block_is_last(b) != (pos + sz == seg->total_size))
+                    return false;
+                if (block_is_used(b))
+                {
+                    sum_live += block_usable(b);
+                    if (debug_enabled_ && !debug_canary_ok(b))
+                        return false;
+                }
+                prev = sz;
+                pos += sz;
+                ++cnt;
+            }
+            if (pos != seg->total_size || cnt != seg->block_count)
+                return false;
+        }
+        if (sum_live != live_bytes_)
             return false;
-        }
-        const size_t available = size_of(ptr);
-        if (available == 0 || old_bytes > available) [[unlikely]]
+
+        // ---- 桶完整性（链内块 free 且同 class；尾链不再达） ----
+        for (std::size_t cls = 0; cls < SIZE_CLASS_COUNT; ++cls)
         {
-            return false;
+            for (std::size_t i = 0; i < segments_.size(); ++i)
+            {
+                const segment_header* seg = segments_[i];
+                if (seg->free_head[cls] == BLOCK_INDEX_NONE)
+                    continue;
+                if (!segment_class_nonempty(seg, cls))
+                    return false;
+                std::uint32_t idx = seg->free_head[cls];
+                std::size_t guard = 0;
+                std::uint32_t prev = BLOCK_INDEX_NONE;
+                while (idx != BLOCK_INDEX_NONE && guard++ <= seg->block_count)
+                {
+                    const block_header* b = block_at_index(seg, idx);
+                    if (block_is_used(b) ||
+                        size_class_for_block_size(block_size(b)) != cls)
+                        return false;
+                    if (b->free_prev != prev)
+                        return false;
+                    prev = idx;
+                    idx = b->free_next;
+                }
+                if (guard > seg->block_count)
+                    return false;
+            }
         }
-        if (find_aligned(ptr)) [[unlikely]]
+        for (std::size_t i = 0; i < debug_quarantine_count_; ++i)
         {
-            return false;
-        }
-        if (const chunk_header* c = find_chunk_owner(ptr))
-        {
-            return new_bytes <= c->slot_size;
-        }
-        big_block_header* bh = find_big_owner(ptr);
-        if (!bh || bh->state != static_cast<uint8_t>(big_state::live) || bh->aligned_raw) [[unlikely]]
-        {
-            return false;
-        }
-        if (new_bytes <= bh->user_size) [[likely]]
-        {
-            return true;
-        }
-        const size_t capacity = bh->total_size - BIG_HEADER_SIZE;
-        if (new_bytes > capacity) [[unlikely]]
-        {
-            return false;
-        }
-        live_bytes_ += new_bytes - bh->user_size;
-        bh->user_size = new_bytes;
-        if (live_bytes_ > peak_live_bytes_) [[unlikely]]
-        {
-            peak_live_bytes_ = live_bytes_;
+            const block_header* q = debug_quarantine_[i];
+            if (q == nullptr || !block_is_quarantined(q) || block_is_used(q))
+                return false;
         }
         return true;
-    }
-
-    [[nodiscard]] void* resize(void* ptr, size_t old_bytes, size_t new_bytes) noexcept
-    {
-        if (new_bytes == 0) [[unlikely]]
-        {
-            soft_delete(ptr);
-            return nullptr;
-        }
-        if (!ptr) [[unlikely]]
-        {
-            return acquire(new_bytes);
-        }
-        if (resize_inplace(ptr, old_bytes, new_bytes))
-        {
-            return ptr;
-        }
-        size_t alignment = ALIGNMENT;
-        if (const aligned_record* rec = find_aligned(ptr))
-        {
-            alignment = rec->alignment;
-        }
-        void* new_ptr = alignment > ALIGNMENT
-            ? acquire_aligned(new_bytes, alignment)
-            : acquire(new_bytes);
-        if (!new_ptr) [[unlikely]]
-        {
-            return nullptr;
-        }
-        const size_t available = size_of(ptr);
-        size_t copy_size = old_bytes < new_bytes ? old_bytes : new_bytes;
-        if (copy_size > available)
-        {
-            copy_size = available;
-        }
-        if (copy_size > 0)
-        {
-            std::memcpy(new_ptr, ptr, copy_size);
-        }
-        soft_delete(ptr);
-        return new_ptr;
-    }
-
-    // 遍历可复用块 (调试/统计用)
-    // 回调签名: void(void*, size_t)
-    template <typename Fn>
-    void iterate_free(Fn&& fn) const noexcept
-    {
-        for (size_t cls = 0; cls < SIZE_CLASS_COUNT; ++cls)
-        {
-            void* p = global_free_heads_[cls];
-            while (p)
-            {
-                void* next = *static_cast<void**>(p);
-                fn(p, k_slot_sizes[cls]);
-                p = next;
-            }
-        }
-        for (const big_block_header* bh = big_head_; bh; bh = bh->next)
-        {
-            if (bh->state == static_cast<uint8_t>(big_state::soft))
-            {
-                fn(reinterpret_cast<void*>(const_cast<char*>(
-                    reinterpret_cast<const char*>(bh) + BIG_HEADER_SIZE)), bh->user_size);
-            }
-        }
     }
 };
 
 inline void swap(list_memory_pool& a, list_memory_pool& b) noexcept
 {
     a.swap(b);
+}
+
+using variable_block_allocator = list_memory_pool;
+
+} // namespace memory
+
+#include "../bitmap.hpp"
+
+namespace memory
+{
+
+inline bitmap_view<list_pool_bitmap_config> list_memory_pool::nonempty_view() const noexcept
+{
+    return bitmap_view<list_pool_bitmap_config>(&nonempty_classes_word_, SIZE_CLASS_COUNT);
+}
+
+inline std::size_t list_memory_pool::next_nonempty_class(std::size_t from) const noexcept
+{
+    if (from >= SIZE_CLASS_COUNT)
+        return SIZE_CLASS_COUNT;
+    const auto view = nonempty_view();
+    const std::size_t bit = view.find_next(from);
+    return bit == bitmap_npos ? SIZE_CLASS_COUNT : bit;
 }
 
 } // namespace memory

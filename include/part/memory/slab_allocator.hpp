@@ -9,6 +9,10 @@
 #include "../operating_message.hpp"
 #include "memory_common.hpp"
 
+struct bitmap_default_config;
+template <typename Config>
+class bitmap_view;
+
 namespace memory {
 
 // 固定块大小分配器: 软删除与硬删除效果相同, 块回到固定大小空闲链
@@ -74,20 +78,14 @@ private:
         return ((blocks + 63) / 64) * sizeof(uint64_t);
     }
 
-    [[nodiscard]] static bool bit_test(const chunk_control* control, size_t idx) noexcept
-    {
-        return (control->used[idx >> 6] >> (idx & 63)) & 1U;
-    }
+    [[nodiscard]] static bitmap_view<bitmap_default_config>
+    used_view(const chunk_control* control, size_t blocks) noexcept;
 
-    static void bit_set(const chunk_control* control, size_t idx) noexcept
-    {
-        control->used[idx >> 6] |= (uint64_t{ 1 } << (idx & 63));
-    }
+    [[nodiscard]] static bool bit_test(const chunk_control* control, size_t idx, size_t blocks) noexcept;
 
-    static void bit_clear(const chunk_control* control, size_t idx) noexcept
-    {
-        control->used[idx >> 6] &= ~(uint64_t{ 1 } << (idx & 63));
-    }
+    static void bit_set(const chunk_control* control, size_t idx, size_t blocks) noexcept;
+
+    static void bit_clear(const chunk_control* control, size_t idx, size_t blocks) noexcept;
 
     [[nodiscard]] const chunk_node* find_chunk(const void* p) const noexcept
     {
@@ -137,11 +135,12 @@ private:
             return SIZE_MAX;
         }
         const size_t idx = static_cast<size_t>(offset / block_size);
-        if (idx >= static_cast<size_t>((end - begin) / block_size))
+        const size_t blocks = static_cast<size_t>((end - begin) / block_size);
+        if (idx >= blocks)
         {
             return SIZE_MAX;
         }
-        return bit_test(c.control, idx) ? idx : SIZE_MAX;
+        return bit_test(c.control, idx, blocks) ? idx : SIZE_MAX;
     }
 
     [[nodiscard]] size_t size_in_chunk(const chunk_view& c, const void* p) const noexcept
@@ -157,7 +156,7 @@ private:
         {
             return false;
         }
-        bit_clear(c.control, idx);
+        bit_clear(c.control, idx, blocks_per_chunk_);
         live_bytes_ -= block_size_;
         ++release_count_;
         if (hard)
@@ -244,7 +243,7 @@ private:
         {
             return false;
         }
-        bit_clear(c->control, idx);
+        bit_clear(c->control, idx, blocks_per_chunk_);
         live_bytes_ -= block_size_;
         ++release_count_;
         if (hard)
@@ -379,7 +378,7 @@ public:
         auto* control = static_cast<chunk_control*>(node[1]);
         const size_t idx = static_cast<size_t>(
             (static_cast<uint8_t*>(p) - control->data) / block_size_);
-        bit_set(control, idx);
+        bit_set(control, idx, blocks_per_chunk_);
         --free_blocks_;
         live_bytes_ += block_size_;
         if (live_bytes_ > peak_live_bytes_) [[unlikely]]
@@ -579,6 +578,33 @@ public:
 inline void swap(slab_allocator& a, slab_allocator& b) noexcept
 {
     a.swap(b);
+}
+
+} // namespace memory
+
+#include "../bitmap.hpp"
+
+namespace memory {
+
+inline bitmap_view<bitmap_default_config> slab_allocator::used_view(const chunk_control* control,
+                                                                      size_t blocks) noexcept
+{
+    return bitmap_view<bitmap_default_config>(control->used, blocks);
+}
+
+inline bool slab_allocator::bit_test(const chunk_control* control, size_t idx, size_t blocks) noexcept
+{
+    return used_view(control, blocks).test(idx);
+}
+
+inline void slab_allocator::bit_set(const chunk_control* control, size_t idx, size_t blocks) noexcept
+{
+    used_view(control, blocks).set(idx);
+}
+
+inline void slab_allocator::bit_clear(const chunk_control* control, size_t idx, size_t blocks) noexcept
+{
+    used_view(control, blocks).reset(idx);
 }
 
 } // namespace memory

@@ -1,4 +1,5 @@
 #pragma once
+#include "config/ecs_config.hpp"
 #include <span>
 #include <array>
 #include <new>
@@ -6,10 +7,12 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <limits>
 #include "part/operating_message.hpp"
 #include "ecs/entity/entity.hpp"
 #include "part/dense.hpp"
+#include "part/bitmap.hpp"
 #include "part/type/type_id.hpp"
 #include "part/tiered_sort.hpp"
 #include "part/radix_sort_helper.hpp"
@@ -578,19 +581,13 @@ private:
         auto* comp_data = static_cast<char*>(typed_pool_data_);
 
         // 候选墓碑位图 (堆分配兼容 LCF_MINIMAL_STACK); 分配失败回退全量权威校验
-        const size_t bitmap_words = (n + 63) >> 6;
-        uint64_t* tomb_bitmap = static_cast<uint64_t*>(
-            ::operator new(bitmap_words * sizeof(uint64_t), std::nothrow));
-        if (tomb_bitmap) [[likely]]
+        bitmap tomb_bitmap(n);
+        for (size_t i = 0; i < free_dense_.size(); ++i)
         {
-            std::memset(tomb_bitmap, 0, bitmap_words * sizeof(uint64_t));
-            for (size_t i = 0; i < free_dense_.size(); ++i)
+            const uint32_t p = free_dense_[i];
+            if (p < n) [[likely]]
             {
-                const uint32_t p = free_dense_[i];
-                if (p < n) [[likely]]
-                {
-                    tomb_bitmap[p >> 6] |= 1ull << (p & 63);
-                }
+                tomb_bitmap.set(p);
             }
         }
 
@@ -599,8 +596,7 @@ private:
         {
             const uint32_t eid = dense_[read];
             // 候选者 (位图标记或位图不可用) 需权威校验; 其余槽位必活, 跳过随机 sparse 读
-            const bool candidate = !tomb_bitmap ||
-                ((tomb_bitmap[read >> 6] >> (read & 63)) & 1ull);
+            const bool candidate = tomb_bitmap.test(read);
             if (!candidate || sparse_[eid].dense == read)
             {
                 if (write != read)
@@ -653,10 +649,6 @@ private:
             }
         }
         free_dense_.clear();
-        if (tomb_bitmap) [[likely]]
-        {
-            ::operator delete(tomb_bitmap);
-        }
         if (write != n)
         {
             // 位置发生变动: 热集与视图缓存全量失效
@@ -978,14 +970,12 @@ private:
                     ::operator delete(temp);
                     return;
                 }
-                // 堆失败退化: 小栈块分块交换
-                char tbuf[64];
-                for (size_t off = 0; off < comp_size; off += sizeof(tbuf))
+                // 堆失败退化: 逐字节交换, 不使用栈数组
+                for (size_t off = 0; off < comp_size; ++off)
                 {
-                    size_t n = comp_size - off < sizeof(tbuf) ? comp_size - off : sizeof(tbuf);
-                    std::memcpy(tbuf, data + i * comp_size + off, n);
-                    std::memcpy(data + i * comp_size + off, data + j * comp_size + off, n);
-                    std::memcpy(data + j * comp_size + off, tbuf, n);
+                    const char t = data[i * comp_size + off];
+                    data[i * comp_size + off] = data[j * comp_size + off];
+                    data[j * comp_size + off] = t;
                 }
 #else
                 alignas(alignof(std::max_align_t)) char temp[256];
@@ -2141,7 +2131,17 @@ public:
         auto* pool = get_typed_pool<T>();
 
         constexpr size_t chunk = 16;
+#if LCF_MINIMAL_STACK
+        std::unique_ptr<uint32_t[]> dense_buf_owner(new (std::nothrow) uint32_t[chunk]);
+        if (!dense_buf_owner) [[unlikely]]
+        {
+            for (size_t i = 0; i < count; ++i) results[i] = nullptr;
+            return;
+        }
+        uint32_t* dense_buf = dense_buf_owner.get();
+#else
         uint32_t dense_buf[chunk];
+#endif
 
         for (size_t base = 0; base < count; base += chunk)
         {

@@ -1,4 +1,6 @@
 #pragma once
+#include "config/ecs_config.hpp"
+#include "part/bitmap.hpp"
 
 // manager.hpp - ECS 模块统一入口：manager / 实体 / 组件存储 / 视图 / 分组 / 命令缓冲
 #include <concepts>

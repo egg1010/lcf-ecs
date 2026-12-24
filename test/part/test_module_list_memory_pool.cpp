@@ -487,7 +487,7 @@ void test_free_iteration()
         if (ptr) { ++free_blocks; }
         free_bytes += size;
     });
-    t_check("iterate_free 报告 slot 与软删除大块", free_blocks >= 2);
+    t_check("iterate_free 报告空闲块（相邻块已合并）", free_blocks >= 1);
     t_check("iterate_free 字节数覆盖软删除大块", free_bytes >= 8192);
 }
 
@@ -531,30 +531,23 @@ void test_wilderness_reuse()
     t_check_eq("全空闲 wilderness 整体归还", pool.stats().reserved_bytes, static_cast<size_t>(0));
 }
 
-// F7 回归: 自由链槽校验失败时不弹链不扣账, 避免槽泄漏
+// F7 回归: 入口校验失败时不影响池状态（新块头实现不再把空闲链写用户区）
 void test_slot_validation_no_leak()
 {
-    t_section(16, "槽校验失败不泄漏");
+    t_section(16, "入口校验失败不泄漏");
     list_memory_pool pool;
 
     void* p = pool.acquire(16);
-    t_check("16 字节槽非空", p != nullptr);
-    pool.soft_delete(p);
-    auto* node = static_cast<void**>(p);
-    void* real_chunk = node[1];
-    const size_t reusable_before = pool.stats().reusable_bytes;
-
-    // 毒化: node[1] 指向槽自身, slot_index_of 必失败
-    node[1] = p;
-    void* q = pool.acquire(16);
-    t_check("校验失败返回空", q == nullptr);
-    t_check_eq("校验失败不扣可复用账", pool.stats().reusable_bytes, reusable_before);
-    t_check("校验失败不弹自由链", node[1] == p);
-
-    node[1] = real_chunk;
-    void* r = pool.acquire(16);
-    t_check("还原后复用原槽地址", r == p);
-    pool.soft_delete(r);
+    t_check("16 字节块非空", p != nullptr);
+    const memory_stats s0 = pool.stats();
+    t_check("空指针和内部指针删除返回假",
+            !pool.soft_delete(nullptr) && !pool.hard_delete(nullptr) &&
+            !pool.soft_delete(static_cast<unsigned char*>(p) + 1) &&
+            !pool.hard_delete(static_cast<unsigned char*>(p) + 1));
+    t_check_eq("失败删除不改变计数", pool.stats().release_count, s0.release_count);
+    t_check("失败删除后原块仍存活", pool.owns(p));
+    t_check("正确软删除生效且重复删除返回假",
+            pool.soft_delete(p) && !pool.soft_delete(p) && !pool.hard_delete(p));
 }
 
 // F1 回归: 钩子注册后大块分配失败返回空不崩, 且不影响正常 wilderness 分配
@@ -580,6 +573,88 @@ void test_big_oom_recoverable()
     t_check("注销钩子后正常分配", pool.acquire(64) != nullptr);
 }
 
+// 18: wilderness 大块硬删除后与相邻空闲块合并
+void test_big_wilderness_coalesce()
+{
+    t_section(18, "wilderness 大块相邻合并");
+    list_memory_pool pool;
+
+    void* a = pool.acquire(8000);
+    void* b = pool.acquire(8000);
+    t_check("两个 8000 大块非空", a != nullptr && b != nullptr);
+    t_check("两个大块被 owns 识别", pool.owns(a) && pool.owns(b));
+    t_check("硬删除第一块", pool.hard_delete(a));
+    t_check("硬删除第二块", pool.hard_delete(b));
+
+    // 合并前单个空闲大块装不下 15900 字节；合并后一个块足够。
+    void* c = pool.acquire(15900);
+    t_check("相邻空闲块合并后可满足 15900 申请", c != nullptr);
+    t_check("合并块被 owns 识别", pool.owns(c));
+}
+
+// 19: 非空桶位图支持跨大小类软缓存复用
+void test_soft_cross_class()
+{
+    t_section(19, "非空桶位图跨档软缓存");
+    list_memory_pool pool;
+
+    void* big = pool.acquire(20000);
+    t_check("20000 大块非空", big != nullptr);
+    t_check("软删除成功", pool.soft_delete(big));
+    void* small = pool.acquire(5000);
+    t_check("非空桶位图跨档复用同地址", small == big);
+    t_check("跨档复用块 owns", pool.owns(small));
+}
+
+// 20: 合并后的空闲大块按申请大小切分，余料仍可再次分配
+void test_big_wilderness_split()
+{
+    t_section(20, "wilderness 大块切分");
+    list_memory_pool pool;
+
+    void* a = pool.acquire(8000);
+    void* b = pool.acquire(8000);
+    t_check("两个 8000 块非空", a != nullptr && b != nullptr);
+    t_check("硬删除两个块", pool.hard_delete(a) && pool.hard_delete(b));
+
+    void* c = pool.acquire(8000);
+    void* d = pool.acquire(8000);
+    t_check("合并块切分后仍能连续分配两块", c != nullptr && d != nullptr && c != d);
+    t_check("切分块被 owns 识别", pool.owns(c) && pool.owns(d));
+}
+
+// 21: usable_size 与 acquire(bytes, alignment) 新重载
+void test_usable_size_and_aligned_overload()
+{
+    t_section(21, "usable_size 与对齐 acquire 重载");
+    list_memory_pool pool;
+
+    void* p = pool.acquire(100);
+    t_check("usable_size 对存活块返回 >= 请求", p != nullptr && pool.usable_size(p) >= 100);
+    t_check("usable_size 对空指针返回 0", pool.usable_size(nullptr) == 0);
+    t_check("acquire(0,16) 返回空", pool.acquire(0, 16) == nullptr);
+    void* q = pool.acquire(64, 64);
+    t_check("acquire(bytes, alignment) 返回 64 对齐块",
+            q != nullptr && (reinterpret_cast<uintptr_t>(q) & 63u) == 0);
+    t_check("对齐块被 owns 识别", pool.owns(q));
+}
+
+// 22: debug_validate 诊断基础
+void test_debug_validate_basic()
+{
+    t_section(22, "debug_validate 诊断基础");
+    list_memory_pool pool;
+    t_check("初始状态 valid", pool.debug_validate());
+    void* a = pool.acquire(64);
+    void* b = pool.acquire(8192);
+    t_check("分配后 valid", pool.debug_validate());
+    pool.hard_delete(a);
+    pool.hard_delete(b);
+    t_check("释放后 valid", pool.debug_validate());
+    pool.release_all();
+    t_check("release_all 后 valid", pool.debug_validate());
+}
+
 } // namespace
 
 int main()
@@ -603,6 +678,11 @@ int main()
     test_wilderness_reuse();
     test_slot_validation_no_leak();
     test_big_oom_recoverable();
+    test_big_wilderness_coalesce();
+    test_soft_cross_class();
+    test_big_wilderness_split();
+    test_usable_size_and_aligned_overload();
+    test_debug_validate_basic();
 
     return t_end("list_memory_pool ");
 }

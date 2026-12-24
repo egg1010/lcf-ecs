@@ -9,6 +9,7 @@
 #include <utility>
 #include "../dense.hpp"
 #include "../force_inline.hpp"
+#include "../bitmap.hpp"
 #include "../operating_message.hpp"
 #include "memory_common.hpp"
 #include "oom_handler.hpp"
@@ -371,8 +372,8 @@ private:
 
     dense<memory_block> memory_chunks_;
     std::array<block_header*, FL_MAX * SL_COUNT> free_lists_{};
-    uint32_t fl_bitmap_{ 0 };
-    std::array<uint32_t, FL_MAX> sl_bitmaps_{};
+    fixed_bitmap<32> fl_bitmap_{};
+    std::array<fixed_bitmap<16>, FL_MAX> sl_bitmaps_{};
     size_t active_reserved_{ 0 };
     size_t live_bytes_{ 0 };
     size_t peak_live_bytes_{ 0 };
@@ -479,10 +480,10 @@ private:
 
         if (!free_lists_[index])
         {
-            sl_bitmaps_[fl] &= ~(1U << sl);
-            if (!sl_bitmaps_[fl])
+            sl_bitmaps_[fl].reset(sl);
+            if (sl_bitmaps_[fl].none())
             {
-                fl_bitmap_ &= ~(1U << fl);
+                fl_bitmap_.reset(fl);
             }
         }
         --free_block_count_;
@@ -503,8 +504,8 @@ private:
         }
         free_lists_[index] = block;
 
-        sl_bitmaps_[fl] |= (1U << sl);
-        fl_bitmap_ |= (1U << fl);
+        sl_bitmaps_[fl].set(sl);
+        fl_bitmap_.set(fl);
         ++free_block_count_;
     }
 
@@ -715,18 +716,20 @@ private:
         size_t fl, sl;
         size_to_search_index(size, fl, sl);
 
-        uint32_t sl_mask = sl_bitmaps_[fl] >> sl;
+        uint32_t sl_mask = static_cast<uint32_t>(sl_bitmaps_[fl].word(0) >> sl);
         if (sl_mask) [[likely]]
         {
             sl += static_cast<size_t>(std::countr_zero(sl_mask));
         }
         else
         {
-            uint32_t fl_mask = (fl + 1 < FL_MAX) ? (fl_bitmap_ >> (fl + 1)) : 0U;
+            uint32_t fl_mask = (fl + 1 < FL_MAX)
+                                   ? static_cast<uint32_t>(fl_bitmap_.word(0) >> (fl + 1))
+                                   : 0U;
             if (fl_mask) [[likely]]
             {
                 fl += 1 + static_cast<size_t>(std::countr_zero(fl_mask));
-                sl = static_cast<size_t>(std::countr_zero(sl_bitmaps_[fl]));
+                sl = static_cast<size_t>(std::countr_zero(sl_bitmaps_[fl].word(0)));
             }
             else
             {
@@ -1053,13 +1056,13 @@ private:
         size_t total = 0;
         for (size_t fl = 0; fl < FL_MAX; ++fl)
         {
-            if (!(fl_bitmap_ & (1U << fl)))
+            if (!fl_bitmap_.test(fl))
             {
                 continue;
             }
             for (size_t sl = 0; sl < SL_COUNT; ++sl)
             {
-                if (!(sl_bitmaps_[fl] & (1U << sl)))
+                if (!sl_bitmaps_[fl].test(sl))
                 {
                     continue;
                 }
@@ -1462,8 +1465,8 @@ public:
         }
         memory_chunks_.clear();
         free_lists_.fill(nullptr);
-        fl_bitmap_ = 0;
-        sl_bitmaps_.fill(0);
+        fl_bitmap_.clear();
+        for (auto& m : sl_bitmaps_) m.clear();
         small_heads_.fill(nullptr);
         small_counts_.fill(0);
         next_trim_class_ = 0;
@@ -1486,8 +1489,8 @@ public:
         memory_chunks_.clear();
         chunk_pool_.clear();
         free_lists_.fill(nullptr);
-        fl_bitmap_ = 0;
-        sl_bitmaps_.fill(0);
+        fl_bitmap_.clear();
+        for (auto& m : sl_bitmaps_) m.clear();
         small_heads_.fill(nullptr);
         small_counts_.fill(0);
         next_trim_class_ = 0;
@@ -1680,13 +1683,13 @@ public:
     {
         for (size_t fl = 0; fl < FL_MAX; ++fl)
         {
-            if (!(fl_bitmap_ & (1U << fl)))
+            if (!fl_bitmap_.test(fl))
             {
                 continue;
             }
             for (size_t sl = 0; sl < SL_COUNT; ++sl)
             {
-                if (!(sl_bitmaps_[fl] & (1U << sl)))
+                if (!sl_bitmaps_[fl].test(sl))
                 {
                     continue;
                 }
