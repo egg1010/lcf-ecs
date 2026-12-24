@@ -19,30 +19,12 @@ struct om_error_entry
     std::string_view description;
 };
 
+// 目录由 operating_message.hpp 的 LCF_OM_ERROR_LIST 展开, 与常量同源
+#define LCF_OM_ERROR_ENTRY_CATALOG_ROW(id, name, desc) {om_err_##id.code, name, desc},
 inline constexpr om_error_entry om_error_catalog[] = {
-    {om_err_type_mismatch.code,     "type_mismatch",     "类型不匹配"},
-    {om_err_invalid_entity.code,    "invalid_entity",    "实体无效"},
-    {om_err_version_mismatch.code,  "version_mismatch",  "版本不匹配"},
-    {om_err_out_of_range.code,      "out_of_range",      "索引越界"},
-    {om_err_null_pointer.code,      "null_pointer",      "空指针"},
-    {om_err_capacity_exceeded.code, "capacity_exceeded", "容量超限"},
-    {om_err_not_found.code,         "not_found",         "未找到"},
-    {om_err_already_exists.code,    "already_exists",    "已存在"},
-    {om_err_out_of_memory.code,     "out_of_memory",     "内存分配失败"},
-    {om_err_invalid_argument.code,  "invalid_argument",  "参数非法"},
-    {om_err_unsupported_operation.code, "unsupported_operation", "当前模式不支持"},
-    {om_err_cancelled.code,         "cancelled",         "已取消"},
-    {om_err_timeout.code,           "timeout",           "等待超时"},
-    {om_err_not_running.code,       "not_running",       "目标未启动"},
-    {om_err_shutting_down.code,     "shutting_down",     "正在关闭"},
-    {om_err_queue_full.code,        "queue_full",        "队列已满"},
-    {om_err_decode_failed.code,     "decode_failed",     "解码失败"},
-    {om_err_io_failed.code,         "io_failed",         "IO 失败"},
-    {om_err_checksum_failed.code,   "checksum_failed",   "校验失败"},
-    {om_err_spawn_failed.code,      "spawn_failed",      "执行体创建失败"},
-    {om_err_internal_invariant.code, "internal_invariant", "内部不变量破坏"},
-    {om_err_task_body_faulted.code, "thread_task_body_faulted", "任务体执行异常"},
+    LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_CATALOG_ROW)
 };
+#undef LCF_OM_ERROR_ENTRY_CATALOG_ROW
 
 inline constexpr size_t om_error_catalog_count =
     sizeof(om_error_catalog) / sizeof(om_error_catalog[0]);
@@ -89,7 +71,7 @@ static_assert(om_catalog_names_unique(), "duplicate error name in catalog");
             return entry.name;
         }
     }
-    return "unknown";
+    return (code & om_user_pool_flag) != 0u ? "user_error" : "unknown";
 }
 
 [[nodiscard]] constexpr std::string_view om_error_desc(uint32_t code) noexcept
@@ -101,7 +83,7 @@ static_assert(om_catalog_names_unique(), "duplicate error name in catalog");
             return entry.description;
         }
     }
-    return "未知错误";
+    return (code & om_user_pool_flag) != 0u ? "用户自定义错误" : "未知错误";
 }
 
 // === 首错工具 (仅失败路径调用) ===

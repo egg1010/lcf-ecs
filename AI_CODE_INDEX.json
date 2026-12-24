@@ -1,0 +1,1105 @@
+{
+  "schema": "lcf-ecs-ai-code-index/1",
+  "title": "lcf-ecs 代码文件索引（给 AI 看）",
+  "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位；新增/改名/删除代码文件时请同步维护本文件。",
+  "root": ".",
+  "file_count": 250,
+  "series": [
+    {
+      "id": "config",
+      "description": "编译配置系列",
+      "files": [
+        {
+          "path": "include/config/ecs_config.hpp",
+          "description": "ECS 模块的编译开关与默认配置宏"
+        },
+        {
+          "path": "include/config/reflect_config.hpp",
+          "description": "反射模块的编译开关与默认配置宏"
+        },
+        {
+          "path": "include/config/utf8pp_config.hpp",
+          "description": "utf8pp 模块的编译开关与默认配置宏"
+        },
+        {
+          "path": "include/config/void_any_config.hpp",
+          "description": "void_any 模块的编译开关与默认配置宏"
+        }
+      ]
+    },
+    {
+      "id": "ecs",
+      "description": "ECS 模块系列",
+      "files": [
+        {
+          "path": "include/ecs/command/command_buffer.hpp",
+          "description": "ECS 延迟结构变更命令缓冲（命令记录与回放）"
+        },
+        {
+          "path": "include/ecs/entity/entity.hpp",
+          "description": "ECS entity 标识与基本操作"
+        },
+        {
+          "path": "include/ecs/entity/entity_manager.hpp",
+          "description": "ECS entity 生命周期管理（创建、删除、版本）"
+        },
+        {
+          "path": "include/ecs/group/group.hpp",
+          "description": "ECS 分组（group）接口"
+        },
+        {
+          "path": "include/ecs/group/group_impl.hpp",
+          "description": "group / owning_group / reorder_group 的实现"
+        },
+        {
+          "path": "include/ecs/group/reorder.hpp",
+          "description": "ECS 分组重排"
+        },
+        {
+          "path": "include/ecs/manager.hpp",
+          "description": "ECS 主入口：实体、组件存储、视图与分组的统一 manager"
+        },
+        {
+          "path": "include/ecs/spatial/detail/flat_map.hpp",
+          "description": "空间哈希的开放寻址 flat_map 辅助"
+        },
+        {
+          "path": "include/ecs/spatial/spatial_hash.hpp",
+          "description": "ECS 空间哈希 broadphase"
+        },
+        {
+          "path": "include/ecs/storage/single_class_set.hpp",
+          "description": "单组件集合存储（single_class_set）"
+        },
+        {
+          "path": "include/ecs/view/composite_views.hpp",
+          "description": "复合视图（composite view）实现"
+        },
+        {
+          "path": "include/ecs/view/multi_view.hpp",
+          "description": "多组件视图（multi_view）"
+        },
+        {
+          "path": "include/ecs/view/runtime_view.hpp",
+          "description": "运行时视图（runtime_view）公共接口"
+        },
+        {
+          "path": "include/ecs/view/runtime_view_impl.hpp",
+          "description": "runtime_query / runtime_view / filter_view 的实现"
+        },
+        {
+          "path": "include/ecs/view/single_view.hpp",
+          "description": "单组件视图（single_view）"
+        },
+        {
+          "path": "include/ecs/view/view_tags.hpp",
+          "description": "视图标签与过滤标签"
+        }
+      ]
+    },
+    {
+      "id": "part",
+      "description": "part 基础组件系列",
+      "files": [
+        {
+          "path": "include/part/analysis.hpp",
+          "description": "微架构分析辅助"
+        },
+        {
+          "path": "include/part/bit_ops.hpp",
+          "description": "位操作辅助函数"
+        },
+        {
+          "path": "include/part/class_pool.hpp",
+          "description": "稀疏对象池 class_pool<T>"
+        },
+        {
+          "path": "include/part/class_pool_impl.hpp",
+          "description": "class_pool<T> 的实现"
+        },
+        {
+          "path": "include/part/container_views.hpp",
+          "description": "容器视图适配"
+        },
+        {
+          "path": "include/part/crc32c.hpp",
+          "description": "CRC32C 校验（SSE4.2 硬件路径 + 软件实现）"
+        },
+        {
+          "path": "include/part/dense.hpp",
+          "description": "密集容器 dense<T>"
+        },
+        {
+          "path": "include/part/fnv1a.hpp",
+          "description": "FNV-1a 哈希（编译期与运行时）"
+        },
+        {
+          "path": "include/part/force_inline.hpp",
+          "description": "强制内联宏"
+        },
+        {
+          "path": "include/part/id_.hpp",
+          "description": "ID 基础类型定义"
+        },
+        {
+          "path": "include/part/id_table.hpp",
+          "description": "ID 表"
+        },
+        {
+          "path": "include/part/index_pool.hpp",
+          "description": "索引池 index_pool"
+        },
+        {
+          "path": "include/part/keyed_throttle.hpp",
+          "description": "按键节流器"
+        },
+        {
+          "path": "include/part/multi_block_bitmask.hpp",
+          "description": "多块位图 multi_block_bitmask"
+        },
+        {
+          "path": "include/part/om_extensions.hpp",
+          "description": "operating_message 扩展错误码"
+        },
+        {
+          "path": "include/part/operating_message.hpp",
+          "description": "统一错误消息类型 operating_message"
+        },
+        {
+          "path": "include/part/radix_sort_helper.hpp",
+          "description": "基数排序辅助"
+        },
+        {
+          "path": "include/part/ring_buffer.hpp",
+          "description": "环形缓冲 ring_buffer"
+        },
+        {
+          "path": "include/part/safety.hpp",
+          "description": "安全工具：边界检查、字节工具、Base64"
+        },
+        {
+          "path": "include/part/signal_queue.hpp",
+          "description": "信号队列 signal_queue"
+        },
+        {
+          "path": "include/part/stable_array.hpp",
+          "description": "稳定数组 stable_array"
+        },
+        {
+          "path": "include/part/string_to_code.hpp",
+          "description": "字符串到代码映射"
+        },
+        {
+          "path": "include/part/tiered_sort.hpp",
+          "description": "分层排序 tiered_sort"
+        },
+        {
+          "path": "include/part/tool.hpp",
+          "description": "通用工具（workspace_path 等）"
+        }
+      ]
+    },
+    {
+      "id": "part.codec",
+      "description": "part 编解码子系列",
+      "files": [
+        {
+          "path": "include/part/codec/archive_codec.hpp",
+          "description": "归档编解码接口"
+        },
+        {
+          "path": "include/part/codec/codec_flatbuffer.hpp",
+          "description": "FlatBuffers 编解码"
+        },
+        {
+          "path": "include/part/codec/codec_json.hpp",
+          "description": "JSON 编解码与 archive_writer/reader"
+        },
+        {
+          "path": "include/part/codec/codec_protobuf.hpp",
+          "description": "Protobuf wire format 编解码"
+        },
+        {
+          "path": "include/part/codec/codec_registry.hpp",
+          "description": "编解码注册表与格式识别"
+        },
+        {
+          "path": "include/part/codec/json_io.hpp",
+          "description": "JSON 读写工具"
+        }
+      ]
+    },
+    {
+      "id": "part.log",
+      "description": "part 日志子系列",
+      "files": [
+        {
+          "path": "include/part/log/log_record.hpp",
+          "description": "日志记录结构 log_record"
+        },
+        {
+          "path": "include/part/log/logger.hpp",
+          "description": "logger 日志器与 sink"
+        }
+      ]
+    },
+    {
+      "id": "part.memory",
+      "description": "part 内存子系列",
+      "files": [
+        {
+          "path": "include/part/memory/arena_allocator.hpp",
+          "description": "arena 分配器"
+        },
+        {
+          "path": "include/part/memory/layered_allocator.hpp",
+          "description": "分层分配器（16/32/64/128 slab）"
+        },
+        {
+          "path": "include/part/memory/list_memory_pool.hpp",
+          "description": "list 内存池"
+        },
+        {
+          "path": "include/part/memory/memory_common.hpp",
+          "description": "内存公共定义"
+        },
+        {
+          "path": "include/part/memory/memory_pool.hpp",
+          "description": "内存池 memory_pool"
+        },
+        {
+          "path": "include/part/memory/oom_handler.hpp",
+          "description": "OOM 统一钩子"
+        },
+        {
+          "path": "include/part/memory/slab_allocator.hpp",
+          "description": "slab 分配器"
+        },
+        {
+          "path": "include/part/memory/stl_allocator.hpp",
+          "description": "STL 兼容分配器"
+        }
+      ]
+    },
+    {
+      "id": "part.resource",
+      "description": "part 资源子系列",
+      "files": [
+        {
+          "path": "include/part/resource/resource_cache.hpp",
+          "description": "句柄资源缓存 resource_cache"
+        },
+        {
+          "path": "include/part/resource/resource_handle.hpp",
+          "description": "资源句柄 resource_handle"
+        }
+      ]
+    },
+    {
+      "id": "part.time",
+      "description": "part 时间子系列",
+      "files": [
+        {
+          "path": "include/part/time/timer.hpp",
+          "description": "定时器 timer"
+        },
+        {
+          "path": "include/part/time/timer_scheduler.hpp",
+          "description": "定时器调度器"
+        },
+        {
+          "path": "include/part/time/timing_wheel.hpp",
+          "description": "时间轮 timing_wheel"
+        }
+      ]
+    },
+    {
+      "id": "part.type",
+      "description": "part 类型子系列",
+      "files": [
+        {
+          "path": "include/part/type/inline_callable.hpp",
+          "description": "内联可调用包装 inline_callable"
+        },
+        {
+          "path": "include/part/type/t_fun.hpp",
+          "description": "函数包装 t_fun"
+        },
+        {
+          "path": "include/part/type/type_id.hpp",
+          "description": "类型 ID 注册"
+        },
+        {
+          "path": "include/part/type/void_any.hpp",
+          "description": "void_any 类型擦除容器"
+        }
+      ]
+    },
+    {
+      "id": "part.utf8pp",
+      "description": "part utf8pp 子系列",
+      "files": [
+        {
+          "path": "include/part/utf8pp/detail/capacity.hpp",
+          "description": "utf8pp 容量辅助"
+        },
+        {
+          "path": "include/part/utf8pp/detail/construct.hpp",
+          "description": "utf8pp 构造辅助"
+        },
+        {
+          "path": "include/part/utf8pp/detail/convert.hpp",
+          "description": "utf8pp 转换辅助"
+        },
+        {
+          "path": "include/part/utf8pp/detail/getline.hpp",
+          "description": "utf8pp getline 辅助"
+        },
+        {
+          "path": "include/part/utf8pp/detail/iterators.hpp",
+          "description": "utf8pp 迭代器"
+        },
+        {
+          "path": "include/part/utf8pp/detail/modify.hpp",
+          "description": "utf8pp 修改操作"
+        },
+        {
+          "path": "include/part/utf8pp/detail/predicates.hpp",
+          "description": "utf8pp 谓词"
+        },
+        {
+          "path": "include/part/utf8pp/detail/private.hpp",
+          "description": "utf8pp 内部公共实现"
+        },
+        {
+          "path": "include/part/utf8pp/detail/search.hpp",
+          "description": "utf8pp 搜索"
+        },
+        {
+          "path": "include/part/utf8pp/detail/string_ops.hpp",
+          "description": "utf8pp 字符串操作"
+        },
+        {
+          "path": "include/part/utf8pp/detail/unicode.hpp",
+          "description": "utf8pp Unicode 辅助"
+        },
+        {
+          "path": "include/part/utf8pp/gen_unicode_data.py",
+          "description": "utf8pp Unicode 数据生成脚本"
+        },
+        {
+          "path": "include/part/utf8pp/unicode_data.hpp",
+          "description": "utf8pp Unicode 数据表"
+        },
+        {
+          "path": "include/part/utf8pp/utf8_codec.hpp",
+          "description": "utf8pp 编解码"
+        },
+        {
+          "path": "include/part/utf8pp/utf8_view.hpp",
+          "description": "utf8pp 视图"
+        },
+        {
+          "path": "include/part/utf8pp/utf8pp.hpp",
+          "description": "utf8pp 模块入口"
+        }
+      ]
+    },
+    {
+      "id": "reflection",
+      "description": "反射模块系列",
+      "files": [
+        {
+          "path": "include/reflection/base/aggregate.hpp",
+          "description": "反射聚合类型支持"
+        },
+        {
+          "path": "include/reflection/base/foundation.hpp",
+          "description": "反射基础定义与错误码"
+        },
+        {
+          "path": "include/reflection/base/invoke.hpp",
+          "description": "反射调用 invoke"
+        },
+        {
+          "path": "include/reflection/base/meta.hpp",
+          "description": "反射元数据 meta"
+        },
+        {
+          "path": "include/reflection/base/type_ops.hpp",
+          "description": "反射类型操作"
+        },
+        {
+          "path": "include/reflection/core/query.hpp",
+          "description": "反射查询"
+        },
+        {
+          "path": "include/reflection/core/storage.hpp",
+          "description": "反射存储"
+        },
+        {
+          "path": "include/reflection/manager.hpp",
+          "description": "反射模块入口 manager"
+        },
+        {
+          "path": "include/reflection/ops/views.hpp",
+          "description": "反射操作视图"
+        }
+      ]
+    },
+    {
+      "id": "serialization",
+      "description": "序列化模块系列",
+      "files": [
+        {
+          "path": "include/serialization/archive/full_archive.hpp",
+          "description": "完整存档 full_archive"
+        },
+        {
+          "path": "include/serialization/archive/payload_codec.hpp",
+          "description": "载荷编解码 payload_codec"
+        },
+        {
+          "path": "include/serialization/base/entity_identity.hpp",
+          "description": "序列化 entity 身份"
+        },
+        {
+          "path": "include/serialization/base/model.hpp",
+          "description": "序列化数据模型"
+        },
+        {
+          "path": "include/serialization/codec/field_codec.hpp",
+          "description": "字段编解码"
+        },
+        {
+          "path": "include/serialization/codec/type_registry.hpp",
+          "description": "序列化类型注册表"
+        },
+        {
+          "path": "include/serialization/manager.hpp",
+          "description": "序列化模块入口 manager"
+        }
+      ]
+    },
+    {
+      "id": "thread",
+      "description": "thread 多线程模块系列",
+      "files": [
+        {
+          "path": "include/thread/coroutine.hpp",
+          "description": "thread 协程等待原语"
+        },
+        {
+          "path": "include/thread/detail/manager_async.hpp",
+          "description": "thread async 系列实现"
+        },
+        {
+          "path": "include/thread/detail/manager_claim.hpp",
+          "description": "thread 任务认领与完成实现"
+        },
+        {
+          "path": "include/thread/detail/manager_core.hpp",
+          "description": "thread 核心数据结构（core/runtime_region/task_record 等）"
+        },
+        {
+          "path": "include/thread/detail/manager_engine.hpp",
+          "description": "thread 引擎扩展实现"
+        },
+        {
+          "path": "include/thread/detail/manager_lifecycle.hpp",
+          "description": "thread 生命周期实现"
+        },
+        {
+          "path": "include/thread/detail/manager_loop.hpp",
+          "description": "thread worker 循环与 run_loop 实现"
+        },
+        {
+          "path": "include/thread/detail/manager_run.hpp",
+          "description": "thread run/设置/统计实现"
+        },
+        {
+          "path": "include/thread/detail/manager_state.hpp",
+          "description": "thread 状态与标签辅助实现"
+        },
+        {
+          "path": "include/thread/detail/manager_tasks.hpp",
+          "description": "thread 任务增删改排序实现"
+        },
+        {
+          "path": "include/thread/detail/task_slot_pool.hpp",
+          "description": "thread 任务槽池（layered_allocator 分配）"
+        },
+        {
+          "path": "include/thread/engine.hpp",
+          "description": "thread 引擎扩展（range/post/add_after/observer 等）"
+        },
+        {
+          "path": "include/thread/manager.hpp",
+          "description": "thread 模块唯一入口（汇总 include）"
+        },
+        {
+          "path": "include/thread/strategy.hpp",
+          "description": "thread 调度策略与策略注册表"
+        },
+        {
+          "path": "include/thread/thread_types.hpp",
+          "description": "thread 公共类型定义"
+        }
+      ]
+    },
+    {
+      "id": "test",
+      "description": "测试系列",
+      "files": [
+        {
+          "path": "test/ecs/test_highlevel_command_buffer.cpp",
+          "description": "test_highlevel_command_buffer.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_entity.cpp",
+          "description": "test_highlevel_entity.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_function_storage.cpp",
+          "description": "test_highlevel_function_storage.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_group.cpp",
+          "description": "test_highlevel_group.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_manager.cpp",
+          "description": "test_highlevel_manager.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_query_consistency.cpp",
+          "description": "test_highlevel_query_consistency.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_runtime_view.cpp",
+          "description": "test_highlevel_runtime_view.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_signals.cpp",
+          "description": "test_highlevel_signals.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_single_class_set.cpp",
+          "description": "test_highlevel_single_class_set.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_highlevel_views.cpp",
+          "description": "test_highlevel_views.cpp：高层封装测试"
+        },
+        {
+          "path": "test/ecs/test_module_def_lifecycle.cpp",
+          "description": "test_module_def_lifecycle.cpp：模块功能测试"
+        },
+        {
+          "path": "test/ecs/test_module_ecs_iter_safety.cpp",
+          "description": "test_module_ecs_iter_safety.cpp：模块功能测试"
+        },
+        {
+          "path": "test/ecs/test_module_entity_version.cpp",
+          "description": "test_module_entity_version.cpp：模块功能测试"
+        },
+        {
+          "path": "test/ecs/test_module_spatial.cpp",
+          "description": "test_module_spatial.cpp：模块功能测试"
+        },
+        {
+          "path": "test/ecs/test_perf_entity.cpp",
+          "description": "test_perf_entity.cpp：性能测试"
+        },
+        {
+          "path": "test/ecs/test_perf_manager.cpp",
+          "description": "test_perf_manager.cpp：性能测试"
+        },
+        {
+          "path": "test/ecs/test_perf_spatial.cpp",
+          "description": "test_perf_spatial.cpp：性能测试"
+        },
+        {
+          "path": "test/ecs/test_perf_views.cpp",
+          "description": "test_perf_views.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_module_analysis.cpp",
+          "description": "test_module_analysis.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_arena_allocator.cpp",
+          "description": "test_module_arena_allocator.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_bit_ops.cpp",
+          "description": "test_module_bit_ops.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_class_pool.cpp",
+          "description": "test_module_class_pool.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_container_views.cpp",
+          "description": "test_module_container_views.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_crc32c.cpp",
+          "description": "test_module_crc32c.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_dense.cpp",
+          "description": "test_module_dense.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_flatbuffer_codec.cpp",
+          "description": "test_module_flatbuffer_codec.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_fnv1a.cpp",
+          "description": "test_module_fnv1a.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_id_allocation.cpp",
+          "description": "test_module_id_allocation.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_id_table.cpp",
+          "description": "test_module_id_table.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_index_pool.cpp",
+          "description": "test_module_index_pool.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_inline_callable.cpp",
+          "description": "test_module_inline_callable.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_json_codec.cpp",
+          "description": "test_module_json_codec.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_keyed_throttle.cpp",
+          "description": "test_module_keyed_throttle.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_layered_allocator.cpp",
+          "description": "test_module_layered_allocator.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_list_memory_pool.cpp",
+          "description": "test_module_list_memory_pool.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_log.cpp",
+          "description": "test_module_log.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_memory_allocators.cpp",
+          "description": "test_module_memory_allocators.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_memory_pool.cpp",
+          "description": "test_module_memory_pool.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_multi_block_bitmask.cpp",
+          "description": "test_module_multi_block_bitmask.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_oom_unify.cpp",
+          "description": "test_module_oom_unify.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_operating_message.cpp",
+          "description": "test_module_operating_message.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_protobuf_codec.cpp",
+          "description": "test_module_protobuf_codec.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_resource.cpp",
+          "description": "test_module_resource.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_ring_buffer.cpp",
+          "description": "test_module_ring_buffer.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_safety.cpp",
+          "description": "test_module_safety.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_signal_queue.cpp",
+          "description": "test_module_signal_queue.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_slab_allocator.cpp",
+          "description": "test_module_slab_allocator.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_sort.cpp",
+          "description": "test_module_sort.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_string_to_code.cpp",
+          "description": "test_module_string_to_code.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_t_fun.cpp",
+          "description": "test_module_t_fun.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_time.cpp",
+          "description": "test_module_time.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_timing_wheel.cpp",
+          "description": "test_module_timing_wheel.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_tool.cpp",
+          "description": "test_module_tool.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_type_id.cpp",
+          "description": "test_module_type_id.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_utf8_view.cpp",
+          "description": "test_module_utf8_view.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_utf8pp.cpp",
+          "description": "test_module_utf8pp.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_utf8pp_oom.cpp",
+          "description": "test_module_utf8pp_oom.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_utf8pp_regression.cpp",
+          "description": "test_module_utf8pp_regression.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_module_void_any.cpp",
+          "description": "test_module_void_any.cpp：模块功能测试"
+        },
+        {
+          "path": "test/part/test_perf_class_pool.cpp",
+          "description": "test_perf_class_pool.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_dense.cpp",
+          "description": "test_perf_dense.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_log.cpp",
+          "description": "test_perf_log.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_memory_pool.cpp",
+          "description": "test_perf_memory_pool.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_multi_block_bitmask.cpp",
+          "description": "test_perf_multi_block_bitmask.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_part_generic.cpp",
+          "description": "test_perf_part_generic.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_resource.cpp",
+          "description": "test_perf_resource.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_ring_buffer.cpp",
+          "description": "test_perf_ring_buffer.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_sort.cpp",
+          "description": "test_perf_sort.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_type_id.cpp",
+          "description": "test_perf_type_id.cpp：性能测试"
+        },
+        {
+          "path": "test/part/test_perf_void_any.cpp",
+          "description": "test_perf_void_any.cpp：性能测试"
+        },
+        {
+          "path": "test/reflection/test_highlevel_reflection.cpp",
+          "description": "test_highlevel_reflection.cpp：高层封装测试"
+        },
+        {
+          "path": "test/reflection/test_highlevel_reflection_capacity.cpp",
+          "description": "test_highlevel_reflection_capacity.cpp：高层封装测试"
+        },
+        {
+          "path": "test/reflection/test_highlevel_reflection_core_regression.cpp",
+          "description": "test_highlevel_reflection_core_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/reflection/test_highlevel_reflection_manager.cpp",
+          "description": "test_highlevel_reflection_manager.cpp：高层封装测试"
+        },
+        {
+          "path": "test/reflection/test_module_aggregate_traverse.cpp",
+          "description": "test_module_aggregate_traverse.cpp：模块功能测试"
+        },
+        {
+          "path": "test/reflection/test_module_invoke.cpp",
+          "description": "test_module_invoke.cpp：模块功能测试"
+        },
+        {
+          "path": "test/reflection/test_module_member_offset.cpp",
+          "description": "test_module_member_offset.cpp：模块功能测试"
+        },
+        {
+          "path": "test/reflection/test_module_reflection_ops_regression.cpp",
+          "description": "test_module_reflection_ops_regression.cpp：模块功能测试"
+        },
+        {
+          "path": "test/reflection/test_module_stable_array.cpp",
+          "description": "test_module_stable_array.cpp：模块功能测试"
+        },
+        {
+          "path": "test/serialization/ser_crash_probe.cpp",
+          "description": "ser_crash_probe.cpp：模块功能测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_archive_regression.cpp",
+          "description": "test_highlevel_archive_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_flatbuffer_regression.cpp",
+          "description": "test_highlevel_flatbuffer_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_payload_regression.cpp",
+          "description": "test_highlevel_payload_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_protobuf_regression.cpp",
+          "description": "test_highlevel_protobuf_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_serialization.cpp",
+          "description": "test_highlevel_serialization.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_highlevel_serialization_regression.cpp",
+          "description": "test_highlevel_serialization_regression.cpp：高层封装测试"
+        },
+        {
+          "path": "test/serialization/test_perf_serialization.cpp",
+          "description": "test_perf_serialization.cpp：性能测试"
+        },
+        {
+          "path": "test/test_common.hpp",
+          "description": "test_common.hpp：模块功能测试"
+        },
+        {
+          "path": "test/thread/test_module_thread.cpp",
+          "description": "test_module_thread.cpp：模块功能测试"
+        },
+        {
+          "path": "test/thread/test_perf_thread.cpp",
+          "description": "test_perf_thread.cpp：性能测试"
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "description": "工具脚本系列",
+      "files": [
+        {
+          "path": "tools/perf_gate.py",
+          "description": "性能门禁检查脚本"
+        }
+      ]
+    },
+    {
+      "id": "usage",
+      "description": "usage 文档系列",
+      "files": [
+        {
+          "path": "usage/assets/css/base.css",
+          "description": "usage 页面样式"
+        },
+        {
+          "path": "usage/assets/css/components.css",
+          "description": "usage 页面样式"
+        },
+        {
+          "path": "usage/assets/css/effects.css",
+          "description": "usage 页面样式"
+        },
+        {
+          "path": "usage/assets/css/layout.css",
+          "description": "usage 页面样式"
+        },
+        {
+          "path": "usage/assets/css/variables.css",
+          "description": "usage 页面样式"
+        },
+        {
+          "path": "usage/assets/js/app.js",
+          "description": "usage 页面脚本"
+        },
+        {
+          "path": "usage/assets/js/md.js",
+          "description": "usage 页面脚本"
+        },
+        {
+          "path": "usage/content/api/ecs.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/api/reflection.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/api/serialization.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/api/spatial.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/api/thread.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/config/macros.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/algorithms.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/allocators.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/codec.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/containers.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/log.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/resource.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/time.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/tools.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/type.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content/modules/utf8.js",
+          "description": "中文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/ecs_entity.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/ecs_manager.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/ecs_misc.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/ecs_views.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/reflection.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/serialization.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/spatial.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/api/thread.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/config/macros.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/algorithms.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/allocators.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/codec.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/containers.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/log.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/resource.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/time.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/tools.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/type.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/content_en/modules/utf8.js",
+          "description": "英文 usage 文档数据"
+        },
+        {
+          "path": "usage/index.html",
+          "description": "usage 文档入口页面"
+        }
+      ]
+    }
+  ]
+}

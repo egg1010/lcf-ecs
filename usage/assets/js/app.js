@@ -150,10 +150,10 @@
     },
     {
       id: 'thread_manager', cat: 'thread', icon: 'X', name: '多线程', name_en: 'Threading',
-      desc: '工作线程池、持久任务图与帧循环',
-      desc_en: 'Worker pool, persistent task graph and frame loop',
-      steps: ['configure(profile)', 'submit / start', 'drain / stop'],
-      steps_en: ['configure(profile)', 'submit / start', 'drain / stop'],
+      desc: '标签驱动的多线程任务、调度、异步与协程',
+      desc_en: 'Tag-driven multi-threaded tasks, scheduling, async and coroutines',
+      steps: ['create_thread / add_thread', 'add_task / add_range', 'run / shutdown'],
+      steps_en: ['create_thread / add_thread', 'add_task / add_range', 'run / shutdown'],
       entry: 'thread/manager.hpp'
     }
   ];

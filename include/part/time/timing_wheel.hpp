@@ -89,6 +89,25 @@ struct timing_wheel
         return count_;
     }
 
+    std::uint64_t next_expire_ns() const noexcept
+    {
+        std::uint64_t best = 0;
+        for (std::uint32_t level = 0; level < timing_wheel_levels; ++level)
+        {
+            for (std::uint32_t slot = 0; slot < timing_wheel_slots; ++slot)
+            {
+                for (const timer_node* node = buckets_[level][slot]; node != nullptr; node = node->next_)
+                {
+                    if (node->active_ && (best == 0 || node->expire_ns_ < best))
+                    {
+                        best = node->expire_ns_;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     std::uint32_t capacity() const noexcept
     {
         return capacity_;

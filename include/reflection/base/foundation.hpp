@@ -110,33 +110,28 @@ template<typename T>
 // error.hpp - 反射模块错误码
 // 命名全局, 与 part/operating_message.hpp 的 om_err_* 同风格
 
+// 清单只写一次: 常量与查重表均由此展开
+#define LCF_REFLECT_ERROR_LIST(LCF_REFLECT_EXPAND_ERROR_ENTRY)                \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_type_not_found,   "reflect_type_not_found")                     \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_field_not_found,  "reflect_field_not_found")                    \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_method_not_found, "reflect_method_not_found")                   \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_enum_not_found,   "reflect_enum_not_found")                     \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_duplicate,        "reflect_duplicate")                          \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_frozen,           "reflect_frozen")                             \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_busy,             "reflect_busy")                               \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_limit,            "reflect_limit")                              \
+    LCF_REFLECT_EXPAND_ERROR_ENTRY(reflect_invalid_name,     "reflect_invalid_name")
 
-inline constexpr msg::code_tag om_err_reflect_type_not_found =
-    msg::code_tag{om_error_code("reflect_type_not_found")};
+#define LCF_REFLECT_ERROR_ENTRY_DEFINE_CONSTANT(id, name) inline constexpr msg::code_tag om_err_##id = msg::code_tag{om_error_code(name)};
+LCF_REFLECT_ERROR_LIST(LCF_REFLECT_ERROR_ENTRY_DEFINE_CONSTANT)
+#undef LCF_REFLECT_ERROR_ENTRY_DEFINE_CONSTANT
 
-inline constexpr msg::code_tag om_err_reflect_field_not_found =
-    msg::code_tag{om_error_code("reflect_field_not_found")};
+#define LCF_REFLECT_ERROR_ENTRY_EMIT_CODE(id, name) om_err_##id,
+inline constexpr msg::code_tag om_reflect_error_codes[] = {LCF_REFLECT_ERROR_LIST(LCF_REFLECT_ERROR_ENTRY_EMIT_CODE)};
+#undef LCF_REFLECT_ERROR_ENTRY_EMIT_CODE
 
-inline constexpr msg::code_tag om_err_reflect_method_not_found =
-    msg::code_tag{om_error_code("reflect_method_not_found")};
-
-inline constexpr msg::code_tag om_err_reflect_enum_not_found =
-    msg::code_tag{om_error_code("reflect_enum_not_found")};
-
-inline constexpr msg::code_tag om_err_reflect_duplicate =
-    msg::code_tag{om_error_code("reflect_duplicate")};
-
-inline constexpr msg::code_tag om_err_reflect_frozen =
-    msg::code_tag{om_error_code("reflect_frozen")};
-
-inline constexpr msg::code_tag om_err_reflect_busy =
-    msg::code_tag{om_error_code("reflect_busy")};
-
-inline constexpr msg::code_tag om_err_reflect_limit =
-    msg::code_tag{om_error_code("reflect_limit")};
-
-inline constexpr msg::code_tag om_err_reflect_invalid_name =
-    msg::code_tag{om_error_code("reflect_invalid_name")};
+static_assert(om_codes_distinct_from(om_reflect_error_codes, sizeof(om_reflect_error_codes) / sizeof(om_reflect_error_codes[0])),
+    "duplicate reflect error code in LCF_REFLECT_ERROR_LIST");
 
 namespace reflect {
 namespace detail {

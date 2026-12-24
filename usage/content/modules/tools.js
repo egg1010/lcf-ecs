@@ -76,8 +76,10 @@ if (!result)
 | \`om_err_io_failed\` | IO 失败 |
 | \`om_err_checksum_failed\` | 校验失败 |
 | \`om_err_spawn_failed\` | 执行体创建失败 |
+| \`om_err_internal_invariant\` | 内部不变量破坏 |
+| \`om_err_task_body_faulted\` | 任务体执行异常 |
 
-自定义错误码用 \`om_error_code("my_error")\` 生成，名称由调用方自己保存。
+自定义错误码用 \`om_user_error_code("my_error")\` 生成，名称由调用方自己保存。库错误码与自定义错误码分属两个池，互不相同；\`om_pool_of(code)\` 返回 \`0\` 为库码、\`1\` 为自定义码。
 
 ### 首错工具
 
@@ -104,8 +106,8 @@ if (!stage2(mid, out))
 
 | 接口 | 说明 |
 |------|------|
-| \`om_error_name(code)\` | 编译期目录查名称，未收录返回 \`"unknown"\` |
-| \`om_error_desc(code)\` | 编译期目录查描述 |
+| \`om_error_name(code)\` | 编译期目录查名称；自定义池的码返回 \`"user_error"\`，其余未收录返回 \`"unknown"\` |
+| \`om_error_desc(code)\` | 编译期目录查描述；自定义池的码返回“用户自定义错误” |
 
 ### 使用注意
 

@@ -142,6 +142,7 @@ int main(int argc, char** argv)
             om_err_timeout, om_err_not_running, om_err_shutting_down,
             om_err_queue_full, om_err_decode_failed, om_err_io_failed,
             om_err_checksum_failed, om_err_spawn_failed,
+            om_err_internal_invariant, om_err_task_body_faulted,
         };
         const size_t code_count = sizeof(codes) / sizeof(codes[0]);
         bool all_positive = true;
@@ -160,6 +161,29 @@ int main(int argc, char** argv)
         t_check("错误码互不重复", all_distinct);
         t_check("错误码均有名称", all_named);
         t_check("目录去重检查通过", om_catalog_codes_unique());
+
+        t_check("目录覆盖全部库码", om_error_catalog_count + 1 == om_error_code_count);
+
+        bool all_in_library_pool = true;
+        for (size_t i = 0; i < om_error_code_count; ++i)
+        {
+            all_in_library_pool = all_in_library_pool && om_pool_of(om_error_codes[i]) == 0u;
+        }
+        t_check("库码全部在库池", all_in_library_pool);
+
+        const msg::code_tag my_code = msg::code_tag{om_user_error_code("my_error")};
+        const msg::code_tag same_name_code = msg::code_tag{om_user_error_code("null_pointer")};
+        t_check("用户码落在用户池", om_pool_of(my_code) == 1u && my_code.code <= 0x3FFFu);
+        t_check("同名用户码不等于库码", same_name_code.code != om_err_null_pointer.code);
+
+        bool user_code_hits_library = false;
+        for (size_t i = 0; i < om_error_code_count; ++i)
+        {
+            user_code_hits_library = user_code_hits_library || same_name_code.code == om_error_codes[i].code;
+        }
+        t_check("用户码不与任何库码相等", !user_code_hits_library);
+        t_check("用户码有名称与描述",
+            om_error_name(my_code.code) == "user_error" && om_error_desc(my_code.code) == "用户自定义错误");
     }
 
     t_section(6, "首错工具");

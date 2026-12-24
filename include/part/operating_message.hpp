@@ -124,58 +124,109 @@ template<typename... A> struct is_msg_fmt<msg::fmt_tag<A...>> : std::true_type {
 template<typename... A> struct is_msg_fmt<msg::fmt_rt_tag<A...>> : std::true_type {};
 template<typename T> inline constexpr bool is_msg_fmt_v = is_msg_fmt<T>::value;
 
+inline constexpr uint32_t om_user_pool_flag = 0x2000u;   // 错误码 bit13: 0 库池, 1 用户池
+
+// 库错误码: 落在库池 1..8191, 0 保留给成功
 [[nodiscard]] consteval uint32_t om_error_code(const char* name) noexcept
 {
-    const std::uint32_t folded = static_cast<std::uint32_t>(fnv1a_consteval(name)) & 0x3FFFu;
+    const std::uint32_t folded = static_cast<std::uint32_t>(fnv1a_consteval(name)) & 0x1FFFu;
     return folded == 0u ? 1u : folded;
 }
 
-inline constexpr msg::code_tag om_err_none              = msg::code_tag{0};
-inline constexpr msg::code_tag om_err_type_mismatch     = msg::code_tag{om_error_code("type_mismatch")};
-inline constexpr msg::code_tag om_err_invalid_entity    = msg::code_tag{om_error_code("invalid_entity")};
-inline constexpr msg::code_tag om_err_version_mismatch  = msg::code_tag{om_error_code("version_mismatch")};
-inline constexpr msg::code_tag om_err_out_of_range      = msg::code_tag{om_error_code("out_of_range")};
-inline constexpr msg::code_tag om_err_null_pointer      = msg::code_tag{om_error_code("null_pointer")};
-inline constexpr msg::code_tag om_err_capacity_exceeded = msg::code_tag{om_error_code("capacity_exceeded")};
-inline constexpr msg::code_tag om_err_not_found         = msg::code_tag{om_error_code("not_found")};
-inline constexpr msg::code_tag om_err_already_exists    = msg::code_tag{om_error_code("already_exists")};
-inline constexpr msg::code_tag om_err_out_of_memory     = msg::code_tag{om_error_code("out_of_memory")};
+// 用户自定义错误码: 落在用户池 8192..16383, 不会与任何 om_err_* 相等
+[[nodiscard]] consteval uint32_t om_user_error_code(const char* name) noexcept
+{
+    return om_error_code(name) | om_user_pool_flag;
+}
 
-inline constexpr msg::code_tag om_err_invalid_argument      = msg::code_tag{om_error_code("invalid_argument")};
-inline constexpr msg::code_tag om_err_unsupported_operation = msg::code_tag{om_error_code("unsupported_operation")};
-inline constexpr msg::code_tag om_err_cancelled             = msg::code_tag{om_error_code("cancelled")};
-inline constexpr msg::code_tag om_err_timeout               = msg::code_tag{om_error_code("timeout")};
-inline constexpr msg::code_tag om_err_not_running           = msg::code_tag{om_error_code("not_running")};
-inline constexpr msg::code_tag om_err_shutting_down         = msg::code_tag{om_error_code("shutting_down")};
-inline constexpr msg::code_tag om_err_queue_full            = msg::code_tag{om_error_code("queue_full")};
-inline constexpr msg::code_tag om_err_decode_failed         = msg::code_tag{om_error_code("decode_failed")};
-inline constexpr msg::code_tag om_err_io_failed             = msg::code_tag{om_error_code("io_failed")};
-inline constexpr msg::code_tag om_err_checksum_failed       = msg::code_tag{om_error_code("checksum_failed")};
-inline constexpr msg::code_tag om_err_spawn_failed          = msg::code_tag{om_error_code("spawn_failed")};
-inline constexpr msg::code_tag om_err_internal_invariant    = msg::code_tag{om_error_code("internal_invariant")};
-inline constexpr msg::code_tag om_err_task_body_faulted     = msg::code_tag{om_error_code("thread_task_body_faulted")};
+// 码所在的池: 0 库池, 1 用户池
+[[nodiscard]] constexpr uint32_t om_pool_of(msg::code_tag code) noexcept
+{
+    return code.code >> 13;
+}
 
+inline constexpr msg::code_tag om_err_none = msg::code_tag{0};
 
-static_assert(om_err_type_mismatch.code != 0 && om_err_type_mismatch.code <= 0x7FFFFFFFu);
-static_assert(om_err_invalid_entity.code != 0 && om_err_invalid_entity.code <= 0x7FFFFFFFu);
-static_assert(om_err_version_mismatch.code != 0 && om_err_version_mismatch.code <= 0x7FFFFFFFu);
-static_assert(om_err_out_of_range.code != 0 && om_err_out_of_range.code <= 0x7FFFFFFFu);
-static_assert(om_err_null_pointer.code != 0 && om_err_null_pointer.code <= 0x7FFFFFFFu);
-static_assert(om_err_capacity_exceeded.code != 0 && om_err_capacity_exceeded.code <= 0x7FFFFFFFu);
-static_assert(om_err_not_found.code != 0 && om_err_not_found.code <= 0x7FFFFFFFu);
-static_assert(om_err_already_exists.code != 0 && om_err_already_exists.code <= 0x7FFFFFFFu);
-static_assert(om_err_out_of_memory.code != 0 && om_err_out_of_memory.code <= 0x7FFFFFFFu);
-static_assert(om_err_invalid_argument.code != 0 && om_err_invalid_argument.code <= 0x7FFFFFFFu);
-static_assert(om_err_unsupported_operation.code != 0 && om_err_unsupported_operation.code <= 0x7FFFFFFFu);
-static_assert(om_err_cancelled.code != 0 && om_err_cancelled.code <= 0x7FFFFFFFu);
-static_assert(om_err_timeout.code != 0 && om_err_timeout.code <= 0x7FFFFFFFu);
-static_assert(om_err_not_running.code != 0 && om_err_not_running.code <= 0x7FFFFFFFu);
-static_assert(om_err_shutting_down.code != 0 && om_err_shutting_down.code <= 0x7FFFFFFFu);
-static_assert(om_err_queue_full.code != 0 && om_err_queue_full.code <= 0x7FFFFFFFu);
-static_assert(om_err_decode_failed.code != 0 && om_err_decode_failed.code <= 0x7FFFFFFFu);
-static_assert(om_err_io_failed.code != 0 && om_err_io_failed.code <= 0x7FFFFFFFu);
-static_assert(om_err_checksum_failed.code != 0 && om_err_checksum_failed.code <= 0x7FFFFFFFu);
-static_assert(om_err_spawn_failed.code != 0 && om_err_spawn_failed.code <= 0x7FFFFFFFu);
+// 库错误码唯一清单(标识符, 字符串名, 中文描述): 常量 / 查重表 / 目录都由它展开, 加减错误码只改这里
+// 参数是"怎么展开一个条目"的宏名, 各用处自己定义并 #undef, 不会与用户宏相撞
+#define LCF_OM_ERROR_LIST(LCF_OM_EXPAND_ERROR_ENTRY)                                              \
+    LCF_OM_EXPAND_ERROR_ENTRY(type_mismatch,         "type_mismatch",            "类型不匹配")                           \
+    LCF_OM_EXPAND_ERROR_ENTRY(invalid_entity,        "invalid_entity",           "实体无效")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(version_mismatch,      "version_mismatch",         "版本不匹配")                           \
+    LCF_OM_EXPAND_ERROR_ENTRY(out_of_range,          "out_of_range",             "索引越界")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(null_pointer,          "null_pointer",             "空指针")                               \
+    LCF_OM_EXPAND_ERROR_ENTRY(capacity_exceeded,     "capacity_exceeded",        "容量超限")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(not_found,             "not_found",                "未找到")                               \
+    LCF_OM_EXPAND_ERROR_ENTRY(already_exists,        "already_exists",           "已存在")                               \
+    LCF_OM_EXPAND_ERROR_ENTRY(out_of_memory,         "out_of_memory",            "内存分配失败")                         \
+    LCF_OM_EXPAND_ERROR_ENTRY(invalid_argument,      "invalid_argument",         "参数非法")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(unsupported_operation, "unsupported_operation",    "当前模式不支持")                       \
+    LCF_OM_EXPAND_ERROR_ENTRY(cancelled,             "cancelled",                "已取消")                               \
+    LCF_OM_EXPAND_ERROR_ENTRY(timeout,               "timeout",                  "等待超时")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(not_running,           "not_running",              "目标未启动")                           \
+    LCF_OM_EXPAND_ERROR_ENTRY(shutting_down,         "shutting_down",            "正在关闭")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(queue_full,            "queue_full",               "队列已满")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(decode_failed,         "decode_failed",            "解码失败")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(io_failed,             "io_failed",                "IO 失败")                              \
+    LCF_OM_EXPAND_ERROR_ENTRY(checksum_failed,       "checksum_failed",          "校验失败")                             \
+    LCF_OM_EXPAND_ERROR_ENTRY(spawn_failed,          "spawn_failed",             "执行体创建失败")                       \
+    LCF_OM_EXPAND_ERROR_ENTRY(internal_invariant,    "internal_invariant",       "内部不变量破坏")                       \
+    LCF_OM_EXPAND_ERROR_ENTRY(task_body_faulted,     "thread_task_body_faulted", "任务体执行异常")
+
+#define LCF_OM_ERROR_ENTRY_DEFINE_CONSTANT(id, name, desc) inline constexpr msg::code_tag om_err_##id = msg::code_tag{om_error_code(name)};
+LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_DEFINE_CONSTANT)
+#undef LCF_OM_ERROR_ENTRY_DEFINE_CONSTANT
+
+#define LCF_OM_ERROR_ENTRY_EMIT_CODE(id, name, desc) om_err_##id,
+inline constexpr msg::code_tag om_error_codes[] = {om_err_none, LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_EMIT_CODE)};
+#undef LCF_OM_ERROR_ENTRY_EMIT_CODE
+
+inline constexpr size_t om_error_code_count = sizeof(om_error_codes) / sizeof(om_error_codes[0]);
+
+// 库清单两两不等(含 om_err_none)
+[[nodiscard]] consteval bool om_codes_distinct() noexcept
+{
+    for (size_t i = 0; i < om_error_code_count; ++i)
+    {
+        for (size_t j = i + 1; j < om_error_code_count; ++j)
+        {
+            if (om_error_codes[i].code == om_error_codes[j].code)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(om_codes_distinct(), "duplicate code in LCF_OM_ERROR_LIST");
+
+// 模块自有清单查重: 自身两两不等、不落在用户池、不与库清单重合(反射等模块在编译期调用)
+[[nodiscard]] consteval bool om_codes_distinct_from(const msg::code_tag* extra, size_t extra_count) noexcept
+{
+    for (size_t i = 0; i < extra_count; ++i)
+    {
+        if (extra[i].code == 0u || (extra[i].code & om_user_pool_flag) != 0u)
+        {
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j)
+        {
+            if (extra[i].code == extra[j].code)
+            {
+                return false;
+            }
+        }
+        for (size_t k = 0; k < om_error_code_count; ++k)
+        {
+            if (extra[i].code == om_error_codes[k].code)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] inline bool validate_format(std::string_view fmt, size_t expected_count) noexcept
 {

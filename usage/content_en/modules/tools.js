@@ -72,8 +72,10 @@ if (!result)
 | \`om_err_io_failed\` | IO failed |
 | \`om_err_checksum_failed\` | Checksum failed |
 | \`om_err_spawn_failed\` | Failed to create the execution body |
+| \`om_err_internal_invariant\` | Internal invariant violated |
+| \`om_err_task_body_faulted\` | Task body threw during execution |
 
-Custom error codes are generated with \`om_error_code("my_error")\`; the caller stores the name itself.
+Custom error codes are generated with \`om_user_error_code("my_error")\`; the caller stores the name itself. Library codes and custom codes live in two separate pools and never overlap; \`om_pool_of(code)\` returns \`0\` for a library code and \`1\` for a custom code.
 
 ### First-failure helpers
 
@@ -100,8 +102,8 @@ if (!stage2(mid, out))
 
 | Interface | Description |
 |------|------|
-| \`om_error_name(code)\` | Look up a name in the compile-time catalog; returns \`"unknown"\` if missing |
-| \`om_error_desc(code)\` | Look up a description in the compile-time catalog |
+| \`om_error_name(code)\` | Look up a name in the compile-time catalog; returns \`"user_error"\` for codes in the custom pool and \`"unknown"\` for other missing codes |
+| \`om_error_desc(code)\` | Look up a description in the compile-time catalog; returns “用户自定义错误” for codes in the custom pool |
 
 ### Usage notes
 
