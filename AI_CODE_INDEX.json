@@ -3,7 +3,7 @@
   "title": "lcf-ecs 代码文件索引（给 AI 看）",
   "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位。",
   "root": ".",
-  "file_count": 322,
+  "file_count": 346,
   "series": [
     {
       "id": "config",
@@ -1030,6 +1030,54 @@
           "description": "usage 源文档（en）：serialization"
         },
         {
+          "path": "usage/docs_src/en/api/start/qs_ecs_cmd.md",
+          "description": "usage 源文档（en）：ECS Example 3: Command Buffer & Deferred Changes"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ecs_entity.md",
+          "description": "usage 源文档（en）：ECS Example 1: Entities & Components"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ecs_view.md",
+          "description": "usage 源文档（en）：ECS Example 2: Views & Groups"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ref_enum.md",
+          "description": "usage 源文档（en）：Reflection Example 3: Enums, Inheritance & Freeze"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ref_field.md",
+          "description": "usage 源文档（en）：Reflection Example 1: Fields & Arrays"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ref_method.md",
+          "description": "usage 源文档（en）：Reflection Example 2: Methods & Invocation"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ser_fmt.md",
+          "description": "usage 源文档（en）：Serialization Example 2: Formats, Arrays & Files"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ser_json.md",
+          "description": "usage 源文档（en）：Serialization Example 1: JSON Objects & Error Handling"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_ser_world.md",
+          "description": "usage 源文档（en）：Serialization Example 3: ECS World Archive"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_th_async.md",
+          "description": "usage 源文档（en）：Thread Example 3: Async Slots & Continuations"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_th_range.md",
+          "description": "usage 源文档（en）：Thread Example 2: Parallel Ranges & Posting"
+        },
+        {
+          "path": "usage/docs_src/en/api/start/qs_th_task.md",
+          "description": "usage 源文档（en）：Thread Example 1: Task Scheduling & Instances"
+        },
+        {
           "path": "usage/docs_src/en/api/start/quickstart.md",
           "description": "usage 源文档（en）：start"
         },
@@ -1240,6 +1288,54 @@
         {
           "path": "usage/docs_src/zh/api/serialization/serialization.md",
           "description": "usage 源文档（zh）：serialization"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ecs_cmd.md",
+          "description": "usage 源文档（zh）：ECS 示例 3：延迟命令与遍历期变更"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ecs_entity.md",
+          "description": "usage 源文档（zh）：ECS 示例 1：实体与组件"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ecs_view.md",
+          "description": "usage 源文档（zh）：ECS 示例 2：视图与分组"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ref_enum.md",
+          "description": "usage 源文档（zh）：反射示例 3：枚举、继承与冻结"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ref_field.md",
+          "description": "usage 源文档（zh）：反射示例 1：字段与数组读写"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ref_method.md",
+          "description": "usage 源文档（zh）：反射示例 2：方法注册与调用"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ser_fmt.md",
+          "description": "usage 源文档（zh）：序列化示例 2：多格式、数组与文件"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ser_json.md",
+          "description": "usage 源文档（zh）：序列化示例 1：JSON 对象与错误处理"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_ser_world.md",
+          "description": "usage 源文档（zh）：序列化示例 3：ECS 整世界存档"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_th_async.md",
+          "description": "usage 源文档（zh）：多线程示例 3：异步结果槽与续体"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_th_range.md",
+          "description": "usage 源文档（zh）：多线程示例 2：区间并行与任务投递"
+        },
+        {
+          "path": "usage/docs_src/zh/api/start/qs_th_task.md",
+          "description": "usage 源文档（zh）：多线程示例 1：任务调度与实例"
         },
         {
           "path": "usage/docs_src/zh/api/start/quickstart.md",

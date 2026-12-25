@@ -21,7 +21,7 @@
       statApis: "模块接口文档",
       statPages: "接口文档总数",
       statLang: "语言标准",
-      showcaseCaption: "示例均来自快速上手，可直接编译运行",
+      showcaseCaption: "完整可编译示例，已通过 clang++ 与 g++ 本机运行验证",
       qsTitle: "5 分钟快速上手",
       qsDesc: "从创建 ECS 管理器、查询组件到反射、序列化与多线程任务调度的完整可运行示例。",
       qsGo: "开始阅读",
@@ -88,7 +88,7 @@
       statApis: "Module Docs",
       statPages: "Total Pages",
       statLang: "Standard",
-      showcaseCaption: "Examples taken from the Quick Start — ready to compile and run",
+      showcaseCaption: "Complete programs verified by compiling and running with clang++ and g++",
       qsTitle: "5-Minute Quick Start",
       qsDesc: "Runnable examples covering ECS managers, views, reflection, serialization, and thread scheduling.",
       qsGo: "Start Reading",
@@ -211,78 +211,137 @@
     ecs: {
       labelZh: "ECS", labelEn: "ECS",
       code: `#include "ecs/manager.hpp"
+#include <cstdio>
 
-struct Position { float x, y; };
-struct Velocity { float dx, dy; };
+struct Position
+{
+    float x;
+    float y;
+};
 
-ecs::manager mgr;
-ecs::entity e = mgr.create_entity();
-mgr.add(e, Position{1.0f, 2.0f});
-mgr.add(e, Velocity{3.0f, 4.0f});
+struct Velocity
+{
+    float dx;
+    float dy;
+};
 
-mgr.view<Position, Velocity>().for_each(
-    [](Position& pos, const Velocity& vel) {
-        pos.x += vel.dx;
-        pos.y += vel.dy;
-    });`
+int main()
+{
+    ecs::manager mgr;
+    ecs::entity e = mgr.create_entity();
+    (void)mgr.add(e, Position{1.0f, 2.0f});
+    (void)mgr.add(e, Velocity{3.0f, 4.0f});
+
+    mgr.view<Position, Velocity>().for_each(
+        [](Position& p, const Velocity& v)
+        {
+            p.x += v.dx;
+            p.y += v.dy;
+        });
+
+    Position* p = mgr.get_ptr<Position>(e);
+    if (p != nullptr)
+    {
+        std::printf("pos = %.1f\\n", static_cast<double>(p->x));
+    }
+
+    return (p != nullptr && p->x == 4.0f) ? 0 : 1;
+}`
     },
     thread: {
       labelZh: "多线程", labelEn: "Thread",
       code: `#include "thread/manager.hpp"
+#include <atomic>
+#include <cstdio>
 
-struct worker_tag {
+struct worker_tag
+{
     static constexpr thread::execution_mode mode =
-        thread::execution_mode::random;
+        thread::execution_mode::ordered;
 };
 
-static int g_count = 0;
-static void work() noexcept { ++g_count; }
+std::atomic<int> g_count{0};
 
-thread::manager m;
-auto w = thread::basic_thread::create<worker_tag>("worker-0");
-m.add_thread<worker_tag>("worker-0", std::move(w));
-m.add_task<worker_tag, &work>(thread::task_config{});
-m.run<worker_tag>();
-m.shutdown();`
+void work()
+{
+    g_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+int main()
+{
+    thread::manager m;
+    auto w = thread::basic_thread::create<worker_tag>("worker-0");
+    (void)m.add_thread<worker_tag>("worker-0", std::move(w));
+
+    (void)m.post<worker_tag>(&work);
+    (void)m.post<worker_tag>(&work);
+    m.run_until_idle<worker_tag>();
+
+    std::printf("count = %d\\n", g_count.load());
+    m.shutdown();
+    return (g_count.load() == 2) ? 0 : 1;
+}`
     },
     reflection: {
       labelZh: "反射", labelEn: "Reflection",
       code: `#include "reflection/manager.hpp"
-#include "reflection/ops/views.hpp"
+#include <cstdio>
 #include <tuple>
 
-struct Vec3 { float x, y, z; };
+struct Vec3
+{
+    float x;
+    float y;
+    float z;
+};
 
-reflect::manager m;
-(void)m.add_type<Vec3>();
-(void)m.add_fields<Vec3>(std::tuple{
-    std::pair{"x", &Vec3::x},
-    std::pair{"y", &Vec3::y},
-    std::pair{"z", &Vec3::z},
-});
+int main()
+{
+    reflect::manager m;
+    (void)m.add_type_as<Vec3>("Vec3");
+    (void)m.add_fields<Vec3>(std::tuple{
+        std::pair{"x", &Vec3::x},
+        std::pair{"y", &Vec3::y},
+        std::pair{"z", &Vec3::z}
+    });
 
-Vec3 v{1.0f, 2.0f, 3.0f};
-auto q = m.get<Vec3>();
-q.get_by_name<float>(&v, "y") = 20.0f;`
+    Vec3 v{1.0f, 2.0f, 3.0f};
+    m.get<Vec3>().get_by_name<float>(&v, "y") = 20.0f;
+
+    std::printf("y = %.1f\\n", static_cast<double>(v.y));
+    return (v.y == 20.0f) ? 0 : 1;
+}`
     },
     serialization: {
       labelZh: "序列化", labelEn: "Serialization",
       code: `#include "serialization/manager.hpp"
-#include "reflection/core/storage.hpp"
+#include <cstdio>
 #include <string>
 
-struct item { int id; float weight; };
+struct item
+{
+    int id;
+    float weight;
+};
 
-reflect::global().register_type_only<item>("item");
-reflect::global().register_member_runtime<item>("item", "id", &item::id);
-reflect::global().register_member_runtime<item>("item", "weight", &item::weight);
+int main()
+{
+    reflect::global().register_type_only<item>("item");
+    reflect::global().register_member_runtime<item>("item", "id", &item::id);
+    reflect::global().register_member_runtime<item>("item", "weight", &item::weight);
 
-serialize::manager m;
-m.set_format(serialize::archive_format::json);
-item one{7, 1.5f}, back{};
-std::string out;
-if (!m.save_object(out, one)) return;
-m.load_object(out, back);`
+    serialize::manager ser;
+    ser.set_format(serialize::archive_format::json);
+
+    std::string out;
+    (void)ser.save_object(out, item{7, 1.5f});
+
+    item back{};
+    (void)ser.load_object(out, back);
+
+    std::printf("id = %d\\n", back.id);
+    return (back.id == 7) ? 0 : 1;
+}`
     }
   };
 
@@ -291,7 +350,7 @@ m.load_object(out, back);`
     lang: "zh",
     theme: "light",
     route: { view: "overview", id: "", band: "" },
-    expanded: new Set(["ecs"]),
+    expanded: new Set(["start", "ecs"]),
     loadedScripts: new Set(),
     loadingPromises: {},
     filterGroup: "all",
