@@ -17,6 +17,16 @@ inline void detach_task(core& c, task_record* task) noexcept
         return;
     }
     task->removed = true;
+    retag_pending_remove(c, task);
+    if (!task->reclaim_queued)
+    {
+        task->reclaim_queued = true;
+        if (!c.reclaim_queue.push_back(task))
+        {
+            task->reclaim_queued = false;
+            ++c.reclaim_pending;
+        }
+    }
     emit_event(c, task, task_event::removed);
     if (!task->edges_released)
     {
@@ -121,6 +131,89 @@ inline void complete_range(core& c, task_record* task) noexcept
     notify_all(c);
 }
 
+// 归还已移除任务的槽位：只回收没有任何引用者的记录。
+// 调用方必须持有 c.mutex（安全点 / run 收尾 / shutdown join 之后）。
+inline void reclaim_removed_tasks(core& c) noexcept
+{
+    if (c.reclaim_queue.size() == 0 && c.reclaim_pending == 0)
+    {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(c.mutex);
+    if (c.reclaim_pending != 0)
+    {
+        // 队列写入失败的兜底：全量补齐一次。
+        for (std::size_t i = 0; i < c.tasks.size(); ++i)
+        {
+            task_record* task = c.tasks[i];
+            if (task != nullptr && task->removed && !task->in_table && !task->reclaim_queued)
+            {
+                task->reclaim_queued = true;
+                if (!c.reclaim_queue.push_back(task))
+                {
+                    task->reclaim_queued = false;
+                }
+            }
+        }
+        c.reclaim_pending = 0;
+    }
+    std::size_t keep = 0;
+    bool released = false;
+    for (std::size_t i = 0; i < c.reclaim_queue.size(); ++i)
+    {
+        task_record* task = c.reclaim_queue[i];
+        bool reclaim = task != nullptr && !task->in_table && task_reclaimable(task);
+#if LCF_THREAD_COROUTINE
+        if (reclaim && (task->coro_active || task->coro.handle))
+        {
+            // 挂起帧仍可能被恢复方引用，等 finalize 销毁后再回收。
+            reclaim = false;
+        }
+#endif
+        if (!reclaim)
+        {
+            c.reclaim_queue[keep++] = task;
+            continue;
+        }
+        if (task->region != nullptr && task->region->planned_snapshot != nullptr)
+        {
+            planned_invalidate(task->region);
+        }
+        runtime_region* owner = task->key_region;
+        if (owner != nullptr && owner->cursor_task == task)
+        {
+            owner->cursor_task = nullptr;
+            owner->cursor = -1;
+        }
+        region_key_unindex(owner, task);
+        retag_pending_remove(c, task);
+        if (c.successor_links != 0)
+        {
+            scrub_task_references(c, task);
+        }
+        c.tasks.release(task);
+        released = true;
+    }
+    c.reclaim_queue.resize(keep);
+    if (released)
+    {
+        // 已发布的表快照可能还指着被回收的记录，重新捕获一遍。
+        for (std::size_t i = 0; i < c.regions.size(); ++i)
+        {
+            runtime_region* region = c.regions[i];
+            if (region == nullptr)
+            {
+                continue;
+            }
+            table_block* block = region->active.load(std::memory_order_acquire);
+            if (block != nullptr)
+            {
+                capture_region_table(region, block);
+            }
+        }
+    }
+}
+
 struct claim
 {
     task_record* task = nullptr;
@@ -192,86 +285,102 @@ inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) no
     std::uint32_t first_pass_index = 0;
     if (region->cursor >= 0)
     {
+        // 从游标位置本身开始扫（而不是它的后继）：长效任务执行后仍留在原表位，
+        // 表长为 1 时后继为空，若不扫游标处的任务就永远不会触发回绕重扫。
         index = static_cast<std::uint32_t>(region->cursor);
-        task = region->at_index(region->cursor);
-        if (task != nullptr)
-        {
-            task = task->next;
-            ++index;
-        }
+        task = (region->cursor_task != nullptr && region->cursor_task->in_table) ? region->cursor_task
+                                                                               : region->at_index(region->cursor);
     }
+    bool blocked_by_round = false;
     while (task != nullptr)
     {
-        if (task_base_ready(c, task, now) && task->last_round != region->round && !task->running &&
+        if (task_base_ready(c, task, now) && !task->running &&
 #if LCF_THREAD_COROUTINE
             !task->coro_active &&
 #endif
             true)
         {
-            bool eligible = true;
-            if (task->config.after_count > 0 && task->waiting_predecessors > 0)
+            if (task->last_round == region->round)
             {
-                eligible = false;
+                // 本轮已执行过的长效任务：游标走到表尾后要推进轮次才能再次提取。
+                blocked_by_round = true;
             }
-            if (eligible)
+            else
             {
-                if (first_pass == nullptr)
+                bool eligible = true;
+                if (task->config.after_count > 0 && task->waiting_predecessors > 0)
                 {
-                    first_pass = task;
-                    first_pass_index = index;
+                    eligible = false;
                 }
-                if (region->cursor < 0 || index > static_cast<std::uint32_t>(region->cursor))
+                if (eligible)
                 {
-                    if (task->is_range)
+                    // 记录首个就绪任务：它可能位于游标之前（长效任务执行后仍在原表位），
+                    // 扫描到表尾都没有可取项时要回绕重扫，否则 run_one 第二次永远取不到。
+                    if (first_pass == nullptr)
                     {
-                        task->last_round = region->round;
-                        region->cursor = static_cast<std::int64_t>(index);
-                        out.task = task;
-                        out.is_chunk = true;
-                        out.ordered = true;
-                        out.chunk_begin = task->range.begin;
-                        out.chunk_end = task->range.end;
-                        task->next_chunk = task->chunk_count;
-                        region->ordered_running = 1;
-                        return out;
+                        first_pass = task;
+                        first_pass_index = index;
                     }
-                    task->last_round = region->round;
-                    task->running = true;
-                    task->running_count += 1;
-                    region->cursor = static_cast<std::int64_t>(index);
-                    out.task = task;
-                    region->ordered_running = 1;
-                    out.ordered = true;
-                    if (allow_merge && region->auto_merge && task_mergeable(task))
+                    if (region->cursor < 0 || index > static_cast<std::uint32_t>(region->cursor))
                     {
-                        out.chain[out.chain_count++] = task;
-                        task_record* next = task->next;
-                        while (next != nullptr && out.chain_count < 64 && task_mergeable(next) &&
-                               task_base_ready(c, next, now) && next->last_round != region->round &&
-                               !next->running && !next->is_range)
+                        if (task->is_range)
                         {
-                            next->last_round = region->round;
-                            next->running = true;
-                            next->running_count += 1;
-                            out.chain[out.chain_count++] = next;
-                            region->cursor = static_cast<std::int64_t>(region->index_of(next));
-                            next = next->next;
+                            task->last_round = region->round;
+                            region->cursor = static_cast<std::int64_t>(index);
+                            region->cursor_task = task;
+                            out.task = task;
+                            out.is_chunk = true;
+                            out.ordered = true;
+                            out.chunk_begin = task->range.begin;
+                            out.chunk_end = task->range.end;
+                            task->next_chunk = task->chunk_count;
+                            region->ordered_running = 1;
+                            return out;
                         }
+                        task->last_round = region->round;
+                        task->running = true;
+                        task->running_count += 1;
+                        region->cursor = static_cast<std::int64_t>(index);
+                        region->cursor_task = task;
+                        out.task = task;
+                        region->ordered_running = 1;
+                        out.ordered = true;
+                        if (allow_merge && region->auto_merge && task_mergeable(task))
+                        {
+                            std::uint32_t chain_index = index;
+                            out.chain[out.chain_count++] = task;
+                            task_record* next = task->next;
+                            while (next != nullptr && out.chain_count < 64 && task_mergeable(next) &&
+                                   task_base_ready(c, next, now) && next->last_round != region->round &&
+                                   !next->running && !next->is_range)
+                            {
+                                next->last_round = region->round;
+                                next->running = true;
+                                next->running_count += 1;
+                                out.chain[out.chain_count++] = next;
+                                ++chain_index;
+                                region->cursor = static_cast<std::int64_t>(chain_index);
+                                region->cursor_task = next;
+                                next = next->next;
+                            }
+                            return out;
+                        }
+                        out.chain[0] = task;
+                        out.chain_count = 1;
                         return out;
                     }
-                    out.chain[0] = task;
-                    out.chain_count = 1;
-                    return out;
                 }
             }
         }
         task = task->next;
         ++index;
     }
-    if (first_pass != nullptr)
+    if (first_pass != nullptr || blocked_by_round)
     {
+        // 表尾之后仍有被游标或轮次挡住的就绪任务：推进轮次并从头重扫。
         region->round += 1;
         region->cursor = -1;
+        region->cursor_task = nullptr;
         region->ordered_running = 0;
         return claim_ordered(c, region, allow_merge);
     }
@@ -296,11 +405,14 @@ inline bool resume_coro_ready(core& c, runtime_region* region, task_record* task
     {
         return true;
     }
-    if (task->coro.check != nullptr && task->coro.check(task->coro.check_state, &task->coro))
+    const coro_check_fn coro_check = task->coro.check.load(std::memory_order_acquire);
+    if (coro_check != nullptr &&
+        coro_check(task->coro.check_state.load(std::memory_order_acquire), &task->coro))
     {
         return true;
     }
-    if (task->coro.deadline_ns != 0 && now >= task->coro.deadline_ns)
+    const std::uint64_t coro_deadline = task->coro.deadline_ns.load(std::memory_order_acquire);
+    if (coro_deadline != 0 && now >= coro_deadline)
     {
         return true;
     }
@@ -469,7 +581,7 @@ inline claim claim_resume_coro(core& c, runtime_region* region, std::uint64_t no
                 (void)timer_context().wheel.cancel(task->coro.timer_link);
             }
 #endif
-            task->coro.deadline_ns = 0;
+            task->coro.deadline_ns.store(0, std::memory_order_release);
             task->running = true;
             task->running_count += 1;
             out.task = task;
@@ -946,12 +1058,13 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             ++c.active_suspended;
         }
 #if LCF_THREAD_COROUTINE
-        if (task->coro.deadline_ns != 0 && !task->coro.timer_link.active_)
+        const std::uint64_t coro_deadline = task->coro.deadline_ns.load(std::memory_order_acquire);
+        if (coro_deadline != 0 && !task->coro.timer_link.active_)
         {
             thread_timer_context& tc = timer_context();
             const std::uint64_t now = now_ns();
             (void)tc.wheel.advance(now);
-            const std::uint64_t delay = task->coro.deadline_ns > now ? task->coro.deadline_ns - now : 0;
+            const std::uint64_t delay = coro_deadline > now ? coro_deadline - now : 0;
             (void)tc.wheel.add(task->coro.timer_link, delay);
         }
 #endif
@@ -978,6 +1091,7 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             if (unit.ordered && task->region != nullptr)
             {
                 task->region->cursor = -1;
+                task->region->cursor_task = nullptr;
             }
             finish_ordered();
             notify_all(c);
@@ -1020,6 +1134,7 @@ inline bool finalize_chain_claim(core& c, claim& unit, execute_result* outcomes)
                 if (unit.ordered && task->region != nullptr)
                 {
                     task->region->cursor = -1;
+                    task->region->cursor_task = nullptr;
                 }
                 continue;
             }

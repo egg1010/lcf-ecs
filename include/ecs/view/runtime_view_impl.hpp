@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 #include <tuple>
@@ -687,8 +689,22 @@ template <typename... Ts, typename Func, size_t... Is>
 inline void runtime_view::for_each_typed_impl(Func&& func, std::index_sequence<Is...>) noexcept
 {
     static_assert(sizeof...(Ts) > 0, "for_each_typed requires at least one type");
+#if LCF_MINIMAL_STACK
+    // 类型数定长数组走堆, 不入栈
+    std::unique_ptr<single_class_set*[]> sets_arr_owner(new (std::nothrow) single_class_set*[sizeof...(Ts)]);
+    std::unique_ptr<void*[]> ptrs_owner(new (std::nothrow) void*[sizeof...(Ts)]);
+    if (!sets_arr_owner || !ptrs_owner) [[unlikely]] return;
+    single_class_set** sets_arr = sets_arr_owner.get();
+    void** ptrs = ptrs_owner.get();
+    {
+        size_t slot = 0;
+        ((sets_arr[slot++] = mgr_->get_single_class_set<Ts>()), ...);
+    }
+#else
     // C 数组替代 std::make_tuple, 避免 tuple 开销
     single_class_set* sets_arr[] = { mgr_->get_single_class_set<Ts>()... };
+    void* ptrs[sizeof...(Ts)];
+#endif
     single_class_set* primary = query_.primary_set_;
 
     // 用 cached_hits_ 遍历命中实体, 避免重复 check_blocks/is_entity_hit
@@ -698,14 +714,11 @@ inline void runtime_view::for_each_typed_impl(Func&& func, std::index_sequence<I
     // primary 组件用缓存的 dense 索引直接访问 (跳过稀疏表查找)
     // 非 primary 组件走稀疏表查找 (已优化为单次 sparse_entry 加载)
     auto call_one = [&](entity e, uint32_t primary_dense) {
-        void* ptrs[sizeof...(Ts)] = {
-            ((sets_arr[Is] == primary)
+        ((ptrs[Is] = ((sets_arr[Is] == primary)
                 ? static_cast<void*>(detail::get_component_ptr_cached<Ts>(
                     sets_arr[Is], primary_dense))
                 : static_cast<void*>(detail::get_component_ptr_from_set<Ts>(
-                    sets_arr[Is], e.index(), e.version()))
-            )...
-        };
+                    sets_arr[Is], e.index(), e.version())))), ...);
         // 折叠表达式替代运行时循环, 编译期展开 null 检查
         bool ok = (... && (ptrs[Is] != nullptr));
         if (!ok) return;

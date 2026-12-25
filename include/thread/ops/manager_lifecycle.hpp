@@ -72,6 +72,7 @@ inline operating_message shutdown_core(core& c) noexcept
             state->worker.join();
         }
     }
+    reclaim_removed_tasks(c);
     return operating_message{};
 }
 

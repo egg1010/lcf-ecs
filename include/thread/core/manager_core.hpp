@@ -305,6 +305,14 @@ struct table_block
     table_block* pool_next = nullptr;
 };
 
+// 区域键集合槽位：线性探测开放寻址，任务键 → 任务记录（设计 871：查重 O(1)、不扫表）。
+struct key_slot
+{
+    function_id function = 0;
+    std::uint32_t instance = 0;
+    task_record* task = nullptr;
+};
+
 struct runtime_region
 {
     int tag_id = 0;
@@ -349,6 +357,10 @@ struct runtime_region
     void (*observer_fn)(void*, const task_event_record&) noexcept = nullptr;
     dyn_array<post_entry> posts;
     std::uint32_t post_capacity = 256;
+    dyn_array<key_slot> key_slots;
+    std::uint32_t key_tasks = 0;
+    std::uint32_t key_live = 0;
+    task_record* cursor_task = nullptr;
 
     [[nodiscard]] task_record* at_index(std::int64_t index) noexcept;
     [[nodiscard]] std::int64_t index_of(const task_record* task) const noexcept;
@@ -420,6 +432,9 @@ public:
     std::uint32_t children_remaining = 0;
     bool edges_released = false;
     bool parent_released = false;
+    bool key_indexed = false;
+    runtime_region* key_region = nullptr;
+    bool reclaim_queued = false;
 
     [[nodiscard]] bool has_function(function_id fid) const noexcept
     {
@@ -452,6 +467,191 @@ public:
 [[nodiscard]] inline bool task_reclaimable(const task_record* task) noexcept
 {
     return task != nullptr && task->removed && task->children_remaining == 0 && task->running_count == 0;
+}
+
+[[nodiscard]] inline std::uint64_t region_key_hash(function_id function, std::uint32_t instance) noexcept
+{
+    std::uint64_t h = (static_cast<std::uint64_t>(function) << 32) | static_cast<std::uint64_t>(instance);
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 33;
+    return h;
+}
+
+// 插入一个键；命中同键则覆盖并返回 false（调用方据此决定是否计入存活数）。
+[[nodiscard]] inline bool region_key_insert_slot(dyn_array<key_slot>& slots, function_id function,
+                                                 std::uint32_t instance, task_record* task) noexcept
+{
+    const std::size_t mask = slots.size() - 1;
+    std::size_t at = static_cast<std::size_t>(region_key_hash(function, instance)) & mask;
+    while (slots[at].task != nullptr)
+    {
+        if (slots[at].function == function && slots[at].instance == instance)
+        {
+            slots[at].task = task;
+            return false;
+        }
+        at = (at + 1) & mask;
+    }
+    slots[at].function = function;
+    slots[at].instance = instance;
+    slots[at].task = task;
+    return true;
+}
+
+// 线性探测删除：把后续可前移的条目回填，避免墓碑堆积。
+inline void region_key_erase_at(dyn_array<key_slot>& slots, std::size_t at) noexcept
+{
+    const std::size_t mask = slots.size() - 1;
+    slots[at] = key_slot{};
+    std::size_t next = (at + 1) & mask;
+    while (slots[next].task != nullptr)
+    {
+        const std::size_t home =
+            static_cast<std::size_t>(region_key_hash(slots[next].function, slots[next].instance)) & mask;
+        const bool blocked = (at <= next) ? (home > at && home <= next) : (home > at || home <= next);
+        if (!blocked)
+        {
+            slots[at] = slots[next];
+            slots[next] = key_slot{};
+            at = next;
+        }
+        next = (next + 1) & mask;
+    }
+}
+
+[[nodiscard]] inline task_record* region_key_find(const runtime_region* region, function_id function,
+                                                 std::uint32_t instance) noexcept
+{
+    if (region == nullptr || region->key_slots.size() == 0)
+    {
+        return nullptr;
+    }
+    const dyn_array<key_slot>& slots = region->key_slots;
+    const std::size_t mask = slots.size() - 1;
+    std::size_t at = static_cast<std::size_t>(region_key_hash(function, instance)) & mask;
+    while (slots[at].task != nullptr)
+    {
+        if (slots[at].function == function && slots[at].instance == instance)
+        {
+            return slots[at].task;
+        }
+        at = (at + 1) & mask;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline bool region_key_grow(runtime_region* region, std::size_t want) noexcept
+{
+    std::size_t capacity = region->key_slots.size() == 0 ? 16 : region->key_slots.size();
+    while (capacity < want)
+    {
+        capacity *= 2;
+    }
+    dyn_array<key_slot> grown;
+    if (!grown.resize(capacity))
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < capacity; ++i)
+    {
+        grown[i] = key_slot{};
+    }
+    for (std::size_t i = 0; i < region->key_slots.size(); ++i)
+    {
+        const key_slot& slot = region->key_slots[i];
+        if (slot.task != nullptr)
+        {
+            (void)region_key_insert_slot(grown, slot.function, slot.instance, slot.task);
+        }
+    }
+    region->key_slots = std::move(grown);
+    return true;
+}
+
+inline void region_key_unindex(runtime_region* region, task_record* task) noexcept;
+
+// 任务入表时登记它的全部键；分配失败则保持扫描兜底（key_tasks 不增，守卫不成立）。
+inline void region_key_index(runtime_region* region, task_record* task) noexcept
+{
+    if (region == nullptr || task == nullptr || task->key_indexed)
+    {
+        return;
+    }
+    if (task->key_region != nullptr && task->key_region != region)
+    {
+        region_key_unindex(task->key_region, task);
+    }
+    const std::size_t need = (static_cast<std::size_t>(region->key_live) + task->members.size()) * 2;
+    if (region->key_slots.size() < need && !region_key_grow(region, need))
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < task->members.size(); ++i)
+    {
+        const function_id fid = task->members[i].function;
+        bool duplicate = false;
+        for (std::size_t j = 0; j < i; ++j)
+        {
+            if (task->members[j].function == fid)
+            {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate)
+        {
+            continue;
+        }
+        if (region_key_insert_slot(region->key_slots, fid, task->instance, task))
+        {
+            ++region->key_live;
+        }
+    }
+    task->key_indexed = true;
+    task->key_region = region;
+    ++region->key_tasks;
+}
+
+inline void region_key_unindex(runtime_region* region, task_record* task) noexcept
+{
+    if (task == nullptr || !task->key_indexed)
+    {
+        return;
+    }
+    runtime_region* owner = task->key_region != nullptr ? task->key_region : region;
+    task->key_indexed = false;
+    task->key_region = nullptr;
+    if (owner == nullptr || owner->key_slots.size() == 0)
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < task->members.size(); ++i)
+    {
+        const function_id fid = task->members[i].function;
+        const std::size_t mask = owner->key_slots.size() - 1;
+        std::size_t at = static_cast<std::size_t>(region_key_hash(fid, task->instance)) & mask;
+        while (owner->key_slots[at].task != nullptr)
+        {
+            if (owner->key_slots[at].task == task && owner->key_slots[at].function == fid &&
+                owner->key_slots[at].instance == task->instance)
+            {
+                region_key_erase_at(owner->key_slots, at);
+                if (owner->key_live > 0)
+                {
+                    --owner->key_live;
+                }
+                break;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+    if (owner->key_tasks > 0)
+    {
+        --owner->key_tasks;
+    }
 }
 
 [[nodiscard]] inline task_record* region_read_head(runtime_region* region) noexcept
@@ -760,6 +960,8 @@ struct function_pointer_id_entry
 {
     std::uintptr_t pointer = 0;
     function_id id = 0;
+    // true: 已被某个 function_id_of 实例化认领; false: 由 add_range 登记, 可被首个实例化复用
+    bool claimed = false;
 };
 
 inline std::mutex& function_pointer_id_mutex() noexcept
@@ -774,7 +976,7 @@ inline dyn_array<function_pointer_id_entry>& function_pointer_ids() noexcept
     return entries;
 }
 
-inline function_id find_function_pointer_id(std::uintptr_t pointer) noexcept
+inline bool find_function_pointer_entry(std::uintptr_t pointer, function_id& out_id, bool& out_claimed) noexcept
 {
     std::lock_guard<std::mutex> lock(function_pointer_id_mutex());
     dyn_array<function_pointer_id_entry>& entries = function_pointer_ids();
@@ -782,13 +984,22 @@ inline function_id find_function_pointer_id(std::uintptr_t pointer) noexcept
     {
         if (entries[i].pointer == pointer)
         {
-            return entries[i].id;
+            out_id = entries[i].id;
+            out_claimed = entries[i].claimed;
+            return true;
         }
     }
-    return 0;
+    return false;
 }
 
-inline void remember_function_pointer_id(std::uintptr_t pointer, function_id id) noexcept
+inline function_id find_function_pointer_id(std::uintptr_t pointer) noexcept
+{
+    function_id id = 0;
+    bool claimed = false;
+    return find_function_pointer_entry(pointer, id, claimed) ? id : 0;
+}
+
+inline void remember_function_pointer_id(std::uintptr_t pointer, function_id id, bool claimed = false) noexcept
 {
     std::lock_guard<std::mutex> lock(function_pointer_id_mutex());
     dyn_array<function_pointer_id_entry>& entries = function_pointer_ids();
@@ -799,23 +1010,54 @@ inline void remember_function_pointer_id(std::uintptr_t pointer, function_id id)
             return;
         }
     }
-    (void)entries.push_back(function_pointer_id_entry{pointer, id});
+    (void)entries.push_back(function_pointer_id_entry{pointer, id, claimed});
+}
+
+inline void claim_function_pointer_id(std::uintptr_t pointer) noexcept
+{
+    std::lock_guard<std::mutex> lock(function_pointer_id_mutex());
+    dyn_array<function_pointer_id_entry>& entries = function_pointer_ids();
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+        if (entries[i].pointer == pointer)
+        {
+            entries[i].claimed = true;
+            return;
+        }
+    }
 }
 
 template <auto Func>
 inline function_id function_id_of() noexcept
 {
+    // 每个模板实例化独占一个 id: MSVC 的 ICF 会把函数体完全相同的两个函数折叠成同一
+    // 地址, 按指针值复用 id 会让两个不同任务函数拿到同一个 function_id, 第二次
+    // add_task 直接撞 already_exists。指针表只用于 add_range 的运行时桥接。
     static const function_id id = []() noexcept {
+        function_id value = 0;
+        bool reuse = false;
         if constexpr (std::is_pointer_v<decltype(Func)>)
         {
             const auto pointer = reinterpret_cast<std::uintptr_t>(Func);
-            const function_id existing = find_function_pointer_id(pointer);
-            if (existing != 0)
+            function_id existing = 0;
+            bool claimed = true;
+            if (find_function_pointer_entry(pointer, existing, claimed) && existing != 0 && !claimed)
             {
-                return existing;
+                // add_range 已先行登记且尚无实例化认领: 复用同一 id,
+                // 保证 range_remaining(function_id_of<&fn>()) 与区间任务一致
+                claim_function_pointer_id(pointer);
+                value = existing;
+                reuse = true;
             }
         }
-        const function_id value = next_function_id();
+        if (!reuse)
+        {
+            value = next_function_id();
+            if constexpr (std::is_pointer_v<decltype(Func)>)
+            {
+                remember_function_pointer_id(reinterpret_cast<std::uintptr_t>(Func), value, true);
+            }
+        }
         function_registry_t& registry = function_registry();
         std::lock_guard<std::mutex> lock(registry.mutex);
         function_entry entry;
@@ -824,10 +1066,6 @@ inline function_id function_id_of() noexcept
         entry.invoke_tuple = &invoke_tuple_thunk<Func>;
         entry.arity = fn_traits<decltype(Func)>::arity;
         (void)registry.entries.push_back(entry);
-        if constexpr (std::is_pointer_v<decltype(Func)>)
-        {
-            remember_function_pointer_id(reinterpret_cast<std::uintptr_t>(Func), value);
-        }
         return value;
     }();
     return id;
@@ -874,6 +1112,10 @@ struct core
     std::uint32_t frame_counter = 0;
     std::uint32_t active_suspended = 0;
     std::uint32_t shrink_low_streak = 0;
+    std::uint32_t reclaim_pending = 0;
+    dyn_array<task_record*> reclaim_queue;
+    dyn_array<task_record*> retag_pending;
+    std::uint32_t successor_links = 0;
 };
 
 inline void capture_region_table(runtime_region* region, table_block* block) noexcept;
@@ -892,6 +1134,10 @@ inline void scrub_task_references(core& c, task_record* target) noexcept
             if (task->successors[j] == target)
             {
                 task->successors.erase_at(j);
+                if (c.successor_links > 0)
+                {
+                    --c.successor_links;
+                }
             }
             else
             {
@@ -903,6 +1149,7 @@ inline void scrub_task_references(core& c, task_record* target) noexcept
 
 inline void notify_all(core& c) noexcept
 {
+    std::lock_guard<std::recursive_mutex> lock(c.mutex);
     ++c.epoch;
     c.version.fetch_add(1, std::memory_order_release);
     for (std::size_t i = 0; i < c.regions.size(); ++i)
@@ -1193,6 +1440,7 @@ inline runtime_region* ensure_runtime_tag(core& c, std::string_view name, execut
 
 inline void link_tail(runtime_region* region, task_record* task) noexcept
 {
+    region_key_index(region, task);
     task->prev = region->tail;
     task->next = nullptr;
     if (region->tail != nullptr)
@@ -1210,6 +1458,7 @@ inline void link_tail(runtime_region* region, task_record* task) noexcept
 
 inline void link_head(runtime_region* region, task_record* task) noexcept
 {
+    region_key_index(region, task);
     task->prev = nullptr;
     task->next = region->head;
     if (region->head != nullptr)
@@ -1227,6 +1476,7 @@ inline void link_head(runtime_region* region, task_record* task) noexcept
 
 inline void link_at(runtime_region* region, task_record* task, std::uint32_t position) noexcept
 {
+    region_key_index(region, task);
     if (position == 0)
     {
         link_tail(region, task);
@@ -1265,6 +1515,7 @@ inline void unlink_task(runtime_region* region, task_record* task) noexcept
     {
         return;
     }
+    region_key_unindex(region, task);
     if (task->prev != nullptr)
     {
         task->prev->next = task->next;
@@ -1289,6 +1540,7 @@ inline void unlink_task(runtime_region* region, task_record* task) noexcept
         --region->task_entries;
     }
     region->cursor = -1;
+    region->cursor_task = nullptr;
 }
 
 struct core_access;
@@ -1462,7 +1714,7 @@ public:
     }
 
 private:
-    detail::core* core_ = nullptr;
+    [[maybe_unused]] detail::core* core_ = nullptr;
     detail::runtime_region* region_ = nullptr;
 };
 }

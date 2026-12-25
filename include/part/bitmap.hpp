@@ -25,7 +25,7 @@ struct bitmap_default_config
     using word_type = std::uint64_t;
     static constexpr std::size_t inline_words = 1;
     static constexpr bool bounds_check = false;
-    static constexpr bool use_avx2_scan = false;
+    [[maybe_unused]] static constexpr bool use_avx2_scan = false;
 };
 
 namespace bitmap_detail

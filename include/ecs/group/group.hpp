@@ -44,19 +44,24 @@ protected:
     // 必需类型掩码构建 (type id → multi_block_bitmask 布局经 type_id 统一辅助)
     void build_required_masks_() noexcept
     {
-        const int ids[N] = { type_id::get_type_id<First>(), type_id::get_type_id<Rest>()... };
-        for (size_t i = 0; i < N; ++i)
-        {
-            const uint32_t b = type_id::mask_block_of(ids[i]);
+        // 折叠表达式直接遍历类型包, 不落 N 定长栈数组
+        const auto scan_block = [this](int id) noexcept {
+            const uint32_t b = type_id::mask_block_of(id);
             if (b > max_block_) max_block_ = b;
-        }
+        };
+        scan_block(type_id::get_type_id<First>());
+        (scan_block(type_id::get_type_id<Rest>()), ...);
+
         required_masks_.clear();
         required_masks_.resize(static_cast<size_t>(max_block_ + 1) * 64);
-        for (size_t i = 0; i < N; ++i)
-        {
-            required_masks_.set(static_cast<size_t>(type_id::mask_block_of(ids[i])) * 64 +
-                                type_id::mask_offset_of(ids[i]));
-        }
+
+        const auto set_mask = [this](int id) noexcept {
+            required_masks_.set(static_cast<size_t>(type_id::mask_block_of(id)) * 64 +
+                                type_id::mask_offset_of(id));
+        };
+        set_mask(type_id::get_type_id<First>());
+        (set_mask(type_id::get_type_id<Rest>()), ...);
+
         use_mask_path_ = (N >= 3) || ((max_block_ + 1) <= 5);
         req_sets_.resize_fill(N, nullptr);
         for (size_t i = 0; i < N; ++i) req_sets_[i] = sets_[i];
@@ -639,6 +644,15 @@ private:
         auto* primary = sets_[primary_idx_];
         auto& indices = primary->get_entity_indices();
 
+#if LCF_MINIMAL_STACK
+        // 堆缓冲一次分配, 循环内复用 (不在逐实体热路径分配)
+        std::unique_ptr<uint32_t[]> dense_idx_owner(new (std::nothrow) uint32_t[N]);
+        if (!dense_idx_owner) [[unlikely]] return;
+        uint32_t* dense_idx = dense_idx_owner.get();
+#else
+        std::array<uint32_t, N> dense_idx;
+#endif
+
         for (size_t i = 0; i < owned_size_; ++i)
         {
             if (i + 8 < owned_size_) [[likely]]
@@ -646,13 +660,6 @@ private:
 
             uint32_t eid = indices[i];
 
-#if LCF_MINIMAL_STACK
-            std::unique_ptr<uint32_t[]> dense_idx_owner(new (std::nothrow) uint32_t[N]);
-            if (!dense_idx_owner) [[unlikely]] continue;
-            uint32_t* dense_idx = dense_idx_owner.get();
-#else
-            std::array<uint32_t, N> dense_idx;
-#endif
             for (size_t k = 0; k < N; ++k)
             {
                 if (k == primary_idx_)

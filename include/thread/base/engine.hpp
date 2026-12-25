@@ -3,6 +3,8 @@
 
 #include "thread_types.hpp"
 
+#include <thread>
+
 namespace thread
 {
 #if LCF_THREAD_COROUTINE
@@ -66,6 +68,8 @@ struct async_ops
     static void wake_waiter(async_slot_base& slot) noexcept;
     static bool second_waiter_pending(const async_slot_base& slot) noexcept;
     static void assign_producer(async_slot_base& slot, task_id id) noexcept;
+    static void lock_waiter(const async_slot_base& slot) noexcept;
+    static void unlock_waiter(const async_slot_base& slot) noexcept;
 };
 } // namespace detail
 
@@ -124,7 +128,11 @@ protected:
     operating_message om_{};
     std::atomic<std::uint8_t> cancel_{0};
     task_id producer_ = 0;
-    std::atomic<async_waker> waiter_{async_waker{}};
+    // 等待者槽: async_waker 为 16 字节, std::atomic<async_waker> 在多数平台非 lock-free,
+    // 链接需要 libatomic (GCC/Clang 的 CI 腿会 undefined reference)。
+    // 改用自旋锁保护普通字段: 临界区只搬运 16 字节, 唤醒回调在锁外调用。
+    mutable std::atomic<bool> waiter_lock_{false};
+    async_waker waiter_{};
     operating_message await_error_{};
 };
 
@@ -160,6 +168,7 @@ public:
         base_.state_.store(static_cast<std::uint8_t>(async_state::empty), std::memory_order_relaxed);
         base_.om_ = operating_message{};
         base_.cancel_.store(0, std::memory_order_relaxed);
+        base_.producer_ = 0; // 回到 empty 的槽不再有生产者，then 必须报 invalid_argument
         return value;
     }
 
@@ -370,9 +379,26 @@ inline void async_ops::publish_cancelled(async_slot_base& slot, operating_messag
     wake_waiter(slot);
 }
 
+inline void async_ops::lock_waiter(const async_slot_base& slot) noexcept
+{
+    while (slot.waiter_lock_.exchange(true, std::memory_order_acquire))
+    {
+        std::this_thread::yield();
+    }
+}
+
+inline void async_ops::unlock_waiter(const async_slot_base& slot) noexcept
+{
+    slot.waiter_lock_.store(false, std::memory_order_release);
+}
+
 inline void async_ops::wake_waiter(async_slot_base& slot) noexcept
 {
-    async_waker waker = slot.waiter_.exchange(async_waker{}, std::memory_order_acq_rel);
+    async_waker waker{};
+    lock_waiter(slot);
+    waker = slot.waiter_;
+    slot.waiter_ = async_waker{};
+    unlock_waiter(slot);
     if (waker.wake != nullptr)
     {
         waker.wake(waker.ctx, slot);
@@ -381,28 +407,41 @@ inline void async_ops::wake_waiter(async_slot_base& slot) noexcept
 
 inline bool async_ops::register_waiter(async_slot_base& slot, async_waker waker) noexcept
 {
-    async_waker expected{};
-    if (!slot.waiter_.compare_exchange_strong(expected, waker, std::memory_order_acq_rel))
+    lock_waiter(slot);
+    if (slot.waiter_.wake != nullptr)
     {
-        return false;
+        unlock_waiter(slot);
+        return false;   // 已有等待者
     }
-    if (slot.ready())
+    slot.waiter_ = waker;
+    unlock_waiter(slot);
+
+    if (!slot.ready())
     {
-        async_waker current = slot.waiter_.exchange(async_waker{}, std::memory_order_acq_rel);
-        if (current.wake == nullptr)
-        {
-            // 已被生产者取走，唤醒将到达。
-            return true;
-        }
-        // 我们自己拿回来了：恢复原状（无人等待），让 await_ready 立即返回。
-        if (current.wake == waker.wake && current.ctx == waker.ctx)
-        {
-            return false;
-        }
-        slot.waiter_.store(current, std::memory_order_release);
-        return false;
+        return true;
     }
-    return true;
+
+    // 槽已完成: 生产者可能已取走等待者 (唤醒在途), 也可能还没取。
+    lock_waiter(slot);
+    if (slot.waiter_.wake == nullptr)
+    {
+        unlock_waiter(slot);
+        return true;    // 已被生产者取走, 唤醒将到达
+    }
+    if (slot.waiter_.wake == waker.wake && slot.waiter_.ctx == waker.ctx)
+    {
+        slot.waiter_ = async_waker{};   // 自己拿回来了: 无人等待, 让 await_ready 立即返回
+    }
+    unlock_waiter(slot);
+    return false;
+}
+
+inline bool async_ops::second_waiter_pending(const async_slot_base& slot) noexcept
+{
+    lock_waiter(slot);
+    const bool pending = slot.waiter_.wake != nullptr;
+    unlock_waiter(slot);
+    return pending;
 }
 
 inline void async_ops::assign_producer(async_slot_base& slot, task_id id) noexcept

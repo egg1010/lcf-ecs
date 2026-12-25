@@ -33,7 +33,8 @@ inline bool token_check(const void* state, coroutine_slot* slot) noexcept
     {
         return true;
     }
-    if (slot->deadline_ns != 0 && now_ns() >= slot->deadline_ns)
+    const std::uint64_t deadline = slot->deadline_ns.load(std::memory_order_acquire);
+    if (deadline != 0 && now_ns() >= deadline)
     {
         return true;
     }

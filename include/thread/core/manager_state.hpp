@@ -85,11 +85,41 @@ inline bool contains_subscription(const thread_state* state, int tag_id) noexcep
     return false;
 }
 
+// 待迁移任务登记表：键集合快路径下仍要保留「迁入本标签的冲突」语义。
+inline void retag_pending_add(core& c, task_record* task) noexcept
+{
+    for (std::size_t i = 0; i < c.retag_pending.size(); ++i)
+    {
+        if (c.retag_pending[i] == task)
+        {
+            return;
+        }
+    }
+    (void)c.retag_pending.push_back(task);
+}
+
+inline void retag_pending_remove(core& c, task_record* task) noexcept
+{
+    for (std::size_t i = 0; i < c.retag_pending.size(); ++i)
+    {
+        if (c.retag_pending[i] == task)
+        {
+            c.retag_pending.erase_at(i);
+            return;
+        }
+    }
+}
+
 inline task_record* find_task(runtime_region* region, function_id function, std::uint32_t instance) noexcept
 {
     if (region == nullptr)
     {
         return nullptr;
+    }
+    if (region->key_tasks == region->task_entries)
+    {
+        task_record* hit = region_key_find(region, function, instance);
+        return (hit != nullptr && hit->in_table && !hit->removed) ? hit : nullptr;
     }
     for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
     {
@@ -106,6 +136,14 @@ inline task_record* find_task_any(runtime_region* region, function_id function) 
     if (region == nullptr)
     {
         return nullptr;
+    }
+    if (region->key_tasks == region->task_entries)
+    {
+        task_record* hit = region_key_find(region, function, 0);
+        if (hit != nullptr && hit->in_table && !hit->removed)
+        {
+            return hit;
+        }
     }
     task_record* fallback = nullptr;
     for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
@@ -237,6 +275,32 @@ inline void destroy_coro_frame(task_record* task) noexcept
 inline bool region_has_key(core& c, runtime_region* region, function_id function, std::uint32_t instance,
                            const task_record* exclude) noexcept
 {
+    if (region == nullptr)
+    {
+        return false;
+    }
+    if (region->key_tasks == region->task_entries)
+    {
+        task_record* hit = region_key_find(region, function, instance);
+        if (hit != nullptr && hit != exclude && hit->in_table && !hit->removed)
+        {
+            return true;
+        }
+        for (std::size_t i = 0; i < c.retag_pending.size(); ++i)
+        {
+            task_record* task = c.retag_pending[i];
+            if (task == nullptr || task == exclude || !task->in_table || task->removed)
+            {
+                continue;
+            }
+            if (task->has_pending_retag && task->pending_tag_id == region->tag_id &&
+                task->has_key(function, instance))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     for (std::size_t i = 0; i < c.tasks.size(); ++i)
     {
         task_record* task = c.tasks[i];
@@ -306,6 +370,7 @@ inline void apply_retag(core& c, task_record* task) noexcept
     if (target == nullptr)
     {
         task->has_pending_retag = false;
+        retag_pending_remove(c, task);
         return;
     }
     if (was_in)
@@ -335,6 +400,7 @@ inline void apply_retag(core& c, task_record* task) noexcept
 #endif
     emit_event(c, task, task_event::retagged, static_cast<std::uint32_t>(target->tag_id));
     task->has_pending_retag = false;
+    retag_pending_remove(c, task);
     task->pending_tag_id = 0;
     task->pending_order = 0;
     task->last_round = 0;
@@ -363,6 +429,7 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
             task->pending_tag_id = target->tag_id;
             task->pending_order = order;
             task->has_pending_retag = true;
+            retag_pending_add(c, task);
         }
         else
         {
@@ -405,6 +472,7 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
     task->pending_tag_id = target->tag_id;
     task->pending_order = order;
     task->has_pending_retag = true;
+    retag_pending_add(c, task);
     if (task->running_count == 0)
     {
         apply_retag(c, task);

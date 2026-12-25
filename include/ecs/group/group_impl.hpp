@@ -55,7 +55,9 @@ inline void group<First, Rest...>::rebuild() noexcept
         {
             if (!check_blocks(indices[i])) continue;
             uint32_t eid = indices[i];
-            std::array<uint32_t, N> entry{};
+            // 直接在容器尾部元素上构建, 不落 N 定长栈数组
+            dense_mappings_.emplace_back();
+            auto& entry = dense_mappings_.back();
             entry[primary_idx_] = static_cast<uint32_t>(i);
             for (size_t k = 0; k < N; ++k)
             {
@@ -63,7 +65,6 @@ inline void group<First, Rest...>::rebuild() noexcept
                 entry[k] = sets_[k]->sparse_dense_at(eid);
             }
             cached_.emplace_back(static_cast<uint32_t>(i));
-            dense_mappings_.emplace_back(entry);
         }
     }
     else
@@ -86,7 +87,9 @@ inline void group<First, Rest...>::rebuild() noexcept
             {
                 continue;
             }
-            std::array<uint32_t, N> entry{};
+            // 直接在容器尾部元素上构建, 失败回退 pop (不落 N 定长栈数组)
+            dense_mappings_.emplace_back();
+            auto& entry = dense_mappings_.back();
             entry[primary_idx_] = static_cast<uint32_t>(i);
             bool has_all = true;
             for (size_t k = 0; k < N; ++k)
@@ -103,7 +106,10 @@ inline void group<First, Rest...>::rebuild() noexcept
             if (has_all)
             {
                 cached_.emplace_back(static_cast<uint32_t>(i));
-                dense_mappings_.emplace_back(entry);
+            }
+            else
+            {
+                dense_mappings_.pop_back();
             }
         }
     }

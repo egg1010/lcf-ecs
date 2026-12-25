@@ -118,6 +118,7 @@ Runtime forms: `create_thread_runtime(tag_name, thread_name, enable_coroutine)`,
 - `adjust_order_runtime(manager&, std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
 - `reorder<Tag, Funcs...>(manager&) -> operating_message`; `reorder<Tag>(manager&, const task_key* keys, std::size_t count)`
 - `reorder_runtime(manager&, std::string_view tag_name, const function_id* functions, std::size_t count)`
+  - Error codes: key not in the tag -> `not_found`; duplicate key -> `invalid_argument`; count above the task count -> `out_of_range` (keys are validated before the count); non-ordered tag -> `unsupported_operation`.
 - `for_each_task<Tag>(manager&, Callback&&) -> operating_message` (callback `(task_key, std::size_t position)`, position is 1-based)
 - `for_each_task_runtime(manager&, std::string_view tag_name, Callback&&)`
 - `task_count<Tag>(manager&) -> std::size_t`; `task_count_runtime(manager&, std::string_view tag_name)`
@@ -174,6 +175,8 @@ thread::post<main_tag>(m, &hide_loading);
 ## Async result slots
 
 Common `async_slot<T>` members: `state()` (`async_state::empty / running / ready / failed / cancelled`), `ready()`, `error()`, `result()`, `take()`, `set()`, `fail()`, `view_result()`, `cancel_requested()`, `cancel()`, `timeout(ns)`, `timeout_cancel(ns)`. `async_result<T>` has `operator bool`, `value` and `om`.
+
+`cancel()`: an empty slot turns `cancelled` and returns `true`; a running slot only sets the request bit and returns `false` (observe it with `cancel_requested()` / `is_cancelled()` in the task body). After `take()` the slot is `empty` again, and `then` / `then_ok` then return `invalid_argument`.
 
 ```cpp
 thread::async_slot<int> slot;

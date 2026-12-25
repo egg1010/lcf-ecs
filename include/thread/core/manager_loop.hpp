@@ -51,7 +51,17 @@ inline bool slot_cancelled(const void* task_ptr) noexcept
 inline bool admit_room_for(void* region_ptr) noexcept
 {
     runtime_region* region = static_cast<runtime_region*>(region_ptr);
-    if (region == nullptr || region->max_pending == 0)
+    if (region == nullptr)
+    {
+        return true;
+    }
+    detail::core* const owner_core = current_core;
+    std::unique_lock<std::recursive_mutex> lock;
+    if (owner_core != nullptr)
+    {
+        lock = std::unique_lock<std::recursive_mutex>(owner_core->mutex);
+    }
+    if (region->max_pending == 0)
     {
         return true;
     }
@@ -85,6 +95,12 @@ inline tag_capability current_capabilities() noexcept
     if (current_task == nullptr || current_task->region == nullptr)
     {
         return tag_capability::none;
+    }
+    detail::core* const owner_core = current_core;
+    std::unique_lock<std::recursive_mutex> lock;
+    if (owner_core != nullptr)
+    {
+        lock = std::unique_lock<std::recursive_mutex>(owner_core->mutex);
     }
     return static_cast<tag_capability>(current_task->region->caps);
 }
@@ -127,7 +143,9 @@ inline std::uint64_t region_pending(runtime_region* region) noexcept
             pending += task->running_count;
             continue;
         }
-        if (task->count_available() && task->ready_at_ns <= now)
+        // 只计真正可提取的任务：被前驱挡住的任务在其前驱完成时由 notify_successors 计入，
+        // 否则悬空边（前驱已移出）会让 wait_idle / run_until_idle 永远等不到。
+        if (task->count_available() && task->ready(now))
         {
             ++pending;
         }
@@ -204,7 +222,7 @@ inline execute_result run_claim_body(core& c, claim& unit, execute_result* chain
             {
                 try
                 {
-                    workers[started] = std::thread([&c, &unit, chain_outcomes, i, &started]() {
+                    workers[started] = std::thread([&c, &unit, chain_outcomes, i]() {
                         current_core = &c;
                         current_task = unit.chain[i];
                         chain_outcomes[i] = execute_body(c, unit.chain[i], false);
@@ -319,6 +337,10 @@ inline void idle_wait(core& c, std::unique_lock<std::recursive_mutex>& lock) noe
 
 inline void safe_point_all(core& c, thread_state* state) noexcept
 {
+    if (c.reclaim_pending != 0 || c.reclaim_queue.size() >= 32)
+    {
+        reclaim_removed_tasks(c);
+    }
     for (std::size_t i = 0; i < state->subscriptions.size(); ++i)
     {
         runtime_region* subscribed = find_region(c, state->subscriptions[i]);
@@ -559,22 +581,20 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
             finalize_claim(c, unit, outcome);
         }
         did = true;
-        if (one_unit || until_idle)
+        if (one_unit)
         {
-            bool suspended_ready = false;
-#if LCF_THREAD_COROUTINE
-            suspended_ready = region_has_suspended_work(c, region, now_ns());
-#endif
-            if (until_idle && !one_unit && (region_pending(region) != 0 || suspended_ready))
-            {
-                continue;
-            }
             break;
+        }
+        if (until_idle)
+        {
+            // 逐单元不再做 O(n) 的 pending 统计：claim 为空时上方会判 region_pending 并收尾。
+            continue;
         }
     }
     region->driver_slot.active_version.store(~std::uint64_t{0}, std::memory_order_release);
     region->driver_slot.driver_active.store(0, std::memory_order_release);
     try_reclaim_retired(c, region);
+    reclaim_removed_tasks(c);
     region->external_owner = false;
     current_thread = prev_thread;
     current_core = prev_core;
@@ -825,6 +845,7 @@ inline operating_message add_task_locked(core& c, runtime_region* region, const 
                 detach_task(c, task);
                 return make_om(om_err_out_of_memory.code);
             }
+            ++c.successor_links;
         }
     }
     if (coro_task)

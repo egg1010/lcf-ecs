@@ -9,7 +9,7 @@
 //      注册钩子: 触发钩子 + 诊断含 [OOM]/out_of_memory/站点名 + 非零退出;
 //      注销钩子: 仍致命终止, 无钩子输出。
 // OOM 注入 (禁 sanitizer): 巨量请求 (SIZE_MAX 量级, nothrow new 必失败)、
-//   big 块簿记表填满 (string_to_code, 静默 nullptr 守卫)、
+//   Job 提交上限 + 池填满 (string_to_code: 专用段分配必然失败)、
 //   Job 对象进程提交内存上限 (bitmask 34GB 请求 / class_pool bitmap 二段分配)。
 #include "test_common.hpp"
 #include "include/part/memory/oom_handler.hpp"
@@ -126,21 +126,20 @@ int child_main(const std::string& arg) noexcept
     }
     else if (name == "stc")
     {
-        // 填满 thread_local layered 的 big 块簿记表 (BOOKKEEP_CAPACITY=4096),
-        // acquire_big 容量守卫静默返回 nullptr (无钩子也不在池内 abort),
-        // 使 >128B 的编码堆分配确定性失败于 string_to_code 自身漏斗。
+        // Job 提交上限 256MB: 先建 2MiB 源串, 再用 8192 字节块把提交内存填到上限;
+        // 之后 >512KiB 的请求只能走专用段 → new_os_segment 的 OS 分配必然失败。
+        // 有钩子: 池可恢复返回空 → string_to_code::assign_heap 自身漏斗致命。
+        // 无钩子: 池的 new_os_segment 漏斗直接致命 (站点名见 fatal_scenario::site_nohook)。
+        limit_process_memory(size_t{256} << 20);
+        std::string s(size_t{2} << 20, 'x');
         memory::layered_allocator& a = string_to_code::allocator();
-        for (int i = 0; i < 4096; ++i)
+        for (int i = 0; i < 100000; ++i)
         {
-            void* p = a.acquire(8192);
-            if (!p)
+            if (a.acquire(8192) == nullptr)
             {
-                std::fprintf(stderr, "FILL_FAILED_AT:%d\n", i);
-                std::fflush(stderr);
-                return 2;
+                break;   // 已到提交上限: 之后的专用段分配必然失败
             }
         }
-        std::string s(5000, 'x');
         string_to_code::code_value v{utf8_view(s)};
     }
     else if (name == "bitmask")
@@ -322,8 +321,9 @@ void test_recoverable_inproc()
 struct fatal_scenario
 {
     const char* name;
-    const char* site;
+    const char* site;              // hook 模式期望的站点名
     bool recoverable;   // true: 有钩子时应返回 false 而非终止
+    const char* site_nohook = nullptr;   // nohook 模式期望的站点名 (nullptr = 同 site)
 };
 
 void test_fatal_subprocess()
@@ -343,7 +343,7 @@ void test_fatal_subprocess()
     static const fatal_scenario scenarios[] = {
         { "dense_plain",   "dense::allocate_data",                  false },
         { "dense_aligned", "dense::allocate_data",                  false },
-        { "stc",           "string_to_code::assign_heap",           false },
+        { "stc",           "string_to_code::assign_heap",           false, "list_memory_pool::new_os_segment" },
         { "bitmask",       "multi_block_bitmask::alloc_overflow",   false },
         { "cp_data",       "class_pool::allocate_data",             false },
         { "cp_bitmap",     "class_pool::allocate_bitmap",           false },
@@ -357,7 +357,8 @@ void test_fatal_subprocess()
         // cp_bitmap 用 Job 提交上限做二段分配 (data 230MB 成功 → bitmap 28.75MB 失败)，
         // 依赖进程基线占用 < 26MB。ASan 运行时基线远超此值，data 段会先于 bitmap 段失败，
         // 注入手法与 sanitizer 不兼容 (见文件头「OOM 注入 禁 sanitizer」)，故 ASan 下跳过。
-        if (k_address_sanitizer && std::strcmp(s.name, "cp_bitmap") == 0)
+        if (k_address_sanitizer &&
+            (std::strcmp(s.name, "cp_bitmap") == 0 || std::strcmp(s.name, "stc") == 0))
         {
             std::printf("      [%s 跳过: ASan 基线占用使 Job 提交上限注入失效]\n", s.name);
             continue;
@@ -385,7 +386,9 @@ void test_fatal_subprocess()
             t_check((label + " 致命终止 (非零退出)").c_str(), r.code != 0 && !r.hung);
             t_check((label + " 诊断含 [OOM]").c_str(), has(r.out, "[OOM]"));
             t_check((label + " 诊断含 out_of_memory").c_str(), has(r.out, "out_of_memory"));
-            t_check((label + " 诊断含站点名").c_str(), has(r.out, s.site));
+            // 无钩子时池自身的可恢复站点会先致命 (站点名不同), 见 fatal_scenario::site_nohook
+            const char* expected_site = (!with_hook && s.site_nohook != nullptr) ? s.site_nohook : s.site;
+            t_check((label + " 诊断含站点名").c_str(), has(r.out, expected_site));
             if (with_hook)
             {
                 const std::string marker = std::string("HOOK_CALLED:") + s.site;

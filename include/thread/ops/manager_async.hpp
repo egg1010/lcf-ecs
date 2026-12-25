@@ -240,6 +240,7 @@ inline operating_message then_submit(core& c, runtime_region* region, const asyn
             detach_task(c, out);
             return make_om(om_err_out_of_memory.code);
         }
+        ++c.successor_links;
         ++out->waiting_predecessors;
     }
     return operating_message{};

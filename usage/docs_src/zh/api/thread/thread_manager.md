@@ -118,6 +118,7 @@ struct thread::tag_traits<io_tag> { using policy_type = io_policy; };
 - `adjust_order_runtime(manager&, std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
 - `reorder<Tag, Funcs...>(manager&) -> operating_message`；`reorder<Tag>(manager&, const task_key* keys, std::size_t count)`
 - `reorder_runtime(manager&, std::string_view tag_name, const function_id* functions, std::size_t count)`
+  - 错误码：键不在该标签 → `not_found`；键重复 → `invalid_argument`；数量超过任务数 → `out_of_range`（先校验键，再校验数量）；非有序标签 → `unsupported_operation`。
 - `for_each_task<Tag>(manager&, Callback&&) -> operating_message`（回调 `(task_key, std::size_t position)`，position 从 1 起）
 - `for_each_task_runtime(manager&, std::string_view tag_name, Callback&&)`
 - `task_count<Tag>(manager&) -> std::size_t`；`task_count_runtime(manager&, std::string_view tag_name)`
@@ -174,6 +175,8 @@ thread::post<main_tag>(m, &hide_loading);
 ## 异步结果槽
 
 `async_slot<T>` 的常用成员：`state()`（`async_state::empty / running / ready / failed / cancelled`）、`ready()`、`error()`、`result()`、`take()`、`set()`、`fail()`、`view_result()`、`cancel_requested()`、`cancel()`、`timeout(ns)`、`timeout_cancel(ns)`。`async_result<T>` 有 `operator bool`，`value` 与 `om`。
+
+`cancel()`：空槽直接转 `cancelled` 并返回 `true`；运行中的槽只置请求位并返回 `false`（任务体用 `cancel_requested()` / `is_cancelled()` 观察）。槽被 `take()` 取走后回到 `empty`，此时 `then` / `then_ok` 返回 `invalid_argument`。
 
 ```cpp
 thread::async_slot<int> slot;

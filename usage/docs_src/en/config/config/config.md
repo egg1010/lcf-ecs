@@ -27,12 +27,15 @@ Different macros take effect in different ways:
 
 > `utf8pp_config.hpp` and `void_any_config.hpp` unconditionally `#define` their switches when included. Toggle them by commenting/uncommenting inside those config files rather than relying on `-D` flags alone.
 
-## Stack usage control (LCF_MINIMAL_STACK)
+## Global stack memory control (LCF_MINIMAL_STACK)
 
-- `0` (default): regular stack buffers and default inlining.
-- `1`: large temporary buffers in ECS batch/group/reorder operations, radix sort helpers, and UTF-8 stream processing move to heap allocation, and forced inlining is disabled (`LCF_FORCE_INLINE` becomes `inline`).
-- Use case: embedded targets or threads with very small stacks.
-- Allocation failure fallback: ECS swap temporaries fall back to small chunked processing; other sites follow their fallback path.
+Goal: reduce stack usage as far as possible.
+
+- `0` (default, desktop): keeps stack allocation and default inlining.
+- `1`: disables most stack allocation and moves large arrays to the heap. The scope covers, across the whole ECS module (`include/ecs`), every local buffer whose size grows with the component type count, the inline buffers of iterators and iteration guards, and the component swap / batch temporaries (heap allocation or a buffer-free path), plus the large temporaries in radix sort helpers and UTF-8 stream processing; forced inlining is disabled as well (`LCF_FORCE_INLINE` becomes `inline`, `LCF_FLATTEN` is emptied).
+- Not affected: fixed small arrays stored as object members (such as cached version arrays in views) and the element types of heap containers — they live inside objects or containers, not in library stack frames.
+- Use case: embedded targets or threads with very small stacks; desktop builds keep the default `0`.
+- Allocation failure fallback: ECS swap temporaries fall back to small chunked processing; view and group traversal buffers return from the current traversal without invoking the callback and retry on the next access; iterators and iteration guards use the set's own heap overflow buffer.
 
 ```cpp
 #define LCF_MINIMAL_STACK 1

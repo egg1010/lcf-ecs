@@ -52,6 +52,7 @@ public:
                     block->used[i] = 1;
                     ++block->live_count;
                     dense_[size_] = static_cast<std::uint32_t>(b * BlockSlots + i);
+                    block->dense_of[i] = size_;
                     ++size_;
                     T* slot = reinterpret_cast<T*>(block->data) + i;
                     return ::new (static_cast<void*>(slot)) T(std::forward<Args>(args)...);
@@ -72,6 +73,7 @@ public:
             return nullptr;
         }
         dense_[size_] = static_cast<std::uint32_t>((block_count_ - 1) * BlockSlots);
+        block->dense_of[0] = size_;
         ++size_;
         T* slot = reinterpret_cast<T*>(block->data);
         return ::new (static_cast<void*>(slot)) T(std::forward<Args>(args)...);
@@ -100,19 +102,34 @@ public:
                 {
                     return;
                 }
+                const std::uint32_t global = static_cast<std::uint32_t>(b * BlockSlots) + index;
+                std::uint32_t pos = block->dense_of[index];
+                if (pos >= size_ || dense_[pos] != global)
+                {
+                    pos = size_;
+                    for (std::size_t k = 0; k < size_; ++k)
+                    {
+                        if (dense_[k] == global)
+                        {
+                            pos = static_cast<std::uint32_t>(k);
+                            break;
+                        }
+                    }
+                }
                 pointer->~T();
                 block->used[index] = 0;
                 --block->live_count;
-                std::uint32_t global = static_cast<std::uint32_t>(b * BlockSlots) + index;
-                for (std::size_t i = 0; i < size_; ++i)
+                if (pos < size_)
                 {
-                    if (dense_[i] == global)
+                    const std::uint32_t last = size_ - 1;
+                    if (pos != last)
                     {
-                        dense_[i] = dense_[size_ - 1];
-                        break;
+                        const std::uint32_t moved = dense_[last];
+                        dense_[pos] = moved;
+                        blocks_[moved / BlockSlots]->dense_of[moved % BlockSlots] = pos;
                     }
+                    --size_;
                 }
-                --size_;
                 return;
             }
         }
@@ -270,6 +287,7 @@ private:
     {
         alignas(alignof(T) > 64 ? alignof(T) : 64) unsigned char data[block_bytes];
         std::uint32_t used[BlockSlots]{};
+        std::uint32_t dense_of[BlockSlots]{};
         std::uint32_t live_count = 0;
     };
 

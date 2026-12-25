@@ -35,7 +35,7 @@ struct list_pool_bitmap_config
     using word_type = std::uint64_t;
     static constexpr std::size_t inline_words = 1;
     static constexpr bool bounds_check = false;
-    static constexpr bool use_avx2_scan = false;
+    [[maybe_unused]] static constexpr bool use_avx2_scan = false;
 };
 
 class list_memory_pool
@@ -254,7 +254,7 @@ private:
     {
         if (block_bytes <= MIN_BLOCK_SIZE)
             return 0;
-        const unsigned w = std::bit_width(block_bytes - 1);
+        const unsigned w = static_cast<unsigned>(std::bit_width(block_bytes - 1));
         if (w < 5)
             return 0;
         const std::size_t cls = static_cast<std::size_t>(w - 5);
@@ -587,9 +587,16 @@ private:
     {
         if (bytes == 0)
             return nullptr;
+        // 算术溢出守卫: 请求连同块头与对齐都无法用 size_t 表示 → 防御性返回空 (非 OOM, 不通知)
+        if (bytes > std::numeric_limits<std::size_t>::max() - BLOCK_HEADER_SIZE - ALIGNMENT)
+            return nullptr;
         if (bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()) -
                         BLOCK_HEADER_SIZE - ALIGNMENT)
+        {
+            // 超出 32 位块头可表示范围: 统一 OOM 漏斗 (有钩子通知后返回空, 无钩子致命)
+            (void)handle_oom_recoverable(bytes, "list_memory_pool::acquire");
             return nullptr;
+        }
         const std::size_t rounded = (bytes + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
         std::size_t need = rounded + BLOCK_HEADER_SIZE;
         if (need < MIN_BLOCK_SIZE)

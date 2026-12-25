@@ -2,6 +2,8 @@
 #include "config/ecs_config.hpp"
 #include <tuple>
 #include <array>
+#include <memory>
+#include <new>
 #include <limits>
 #include "ecs/group/group.hpp"
 
@@ -137,11 +139,19 @@ private:
         auto* primary = sets_[primary_idx_];
         auto& indices = primary->get_entity_indices();
 
+#if LCF_MINIMAL_STACK
+        // 堆缓冲一次分配, 循环内复用 (不在逐实体热路径分配)
+        std::unique_ptr<uint32_t[]> dense_idx_owner(new (std::nothrow) uint32_t[N]);
+        if (!dense_idx_owner) [[unlikely]] return;
+        uint32_t* dense_idx = dense_idx_owner.get();
+#else
+        std::array<uint32_t, N> dense_idx;
+#endif
+
         for (size_t i = 0; i < s->owned_size; ++i)
         {
             uint32_t eid = indices[i];
 
-            std::array<uint32_t, N> dense_idx;
             for (size_t k = 0; k < N; ++k)
             {
                 dense_idx[k] = (k == primary_idx_)

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -14,32 +15,32 @@ namespace
 {
 struct tag_ordered
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
 };
 
 struct tag_random
 {
-    static constexpr execution_mode mode = execution_mode::random;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
 };
 
 struct tag_other
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
 };
 
 struct tag_coro
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
 };
 
 struct tag_coro_policy : thread::tag_policy<>
 {
-    static constexpr tag_capability capabilities = tag_capability::cross_thread_wake;
+    [[maybe_unused]] static constexpr tag_capability capabilities = tag_capability::cross_thread_wake;
 };
 
 struct tag_observer
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
 
     struct observer
     {
@@ -50,18 +51,41 @@ struct tag_observer
 
 struct tag_parallel
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
-    static constexpr bool parallel_units = true;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr bool parallel_units = true;
 };
 
 struct tag_budget
 {
-    static constexpr execution_mode mode = execution_mode::ordered;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::ordered;
 };
 
 struct tag_planned
 {
-    static constexpr execution_mode mode = execution_mode::random;
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct tag_err_random
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct tag_cap_cancel
+{
+};
+
+struct tag_cap_cancel_policy : thread::tag_policy<>
+{
+    [[maybe_unused]] static constexpr tag_capability capabilities = tag_capability::cancellable;
+};
+
+struct tag_cap_backpressure
+{
+};
+
+struct tag_cap_backpressure_policy : thread::tag_policy<>
+{
+    [[maybe_unused]] static constexpr tag_capability capabilities = tag_capability::backpressure;
 };
 
 int g_log[64];
@@ -82,24 +106,44 @@ int g_slice_calls = 0;
 int g_spawn_calls = 0;
 int g_strategy_calls = 0;
 std::atomic<int> g_parallel_calls{0};
+std::atomic<int> g_parallel_a{0};
+std::atomic<int> g_parallel_b{0};
+std::atomic<int> g_parallel_inflight{0};
+std::atomic<int> g_parallel_max{0};
 int g_switch_calls = 0;
 void switch_work() noexcept { ++g_switch_calls; }
 int g_retag_self_ok = 0;
 void retag_self_work() noexcept { g_retag_self_ok = retag_self<tag_other>().ok() ? 1 : 0; }
-int g_hook_start = 0;
-int g_hook_stop = 0;
-void hook_on_start(void*) noexcept { ++g_hook_start; }
-void hook_on_stop(void*) noexcept { ++g_hook_stop; }
+std::atomic<int> g_hook_start{0};
+std::atomic<int> g_hook_stop{0};
+void hook_on_start(void*) noexcept { g_hook_start.fetch_add(1, std::memory_order_relaxed); }
+void hook_on_stop(void*) noexcept { g_hook_stop.fetch_add(1, std::memory_order_relaxed); }
+
+void parallel_enter() noexcept
+{
+    const int cur = g_parallel_inflight.fetch_add(1, std::memory_order_acq_rel) + 1;
+    int seen = g_parallel_max.load(std::memory_order_relaxed);
+    while (cur > seen && !g_parallel_max.compare_exchange_weak(seen, cur, std::memory_order_acq_rel))
+    {
+        // 竞争失败时 seen 已被刷新，继续比较
+    }
+}
 
 void parallel_work_a() noexcept
 {
+    parallel_enter();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    g_parallel_inflight.fetch_sub(1, std::memory_order_acq_rel);
+    g_parallel_a.fetch_add(1, std::memory_order_relaxed);
     ++g_parallel_calls;
 }
 
 void parallel_work_b() noexcept
 {
+    parallel_enter();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    g_parallel_inflight.fetch_sub(1, std::memory_order_acq_rel);
+    g_parallel_b.fetch_add(1, std::memory_order_relaxed);
     ++g_parallel_calls;
 }
 
@@ -160,6 +204,18 @@ thread::task coro_timeout_work(async_slot<int>* s)
 #endif
 int g_then_ok_called = 0;
 operating_message fail_work() noexcept { return make_om(om_err_invalid_argument.code); }
+
+std::atomic<int> g_stress_calls{0};
+void stress_work() noexcept { g_stress_calls.fetch_add(1, std::memory_order_relaxed); }
+int g_cancel_seen = 0;
+void cancel_probe() noexcept { ++g_cancel_seen; }
+int g_long_running_ticks = 0;
+void long_running_work() noexcept { ++g_long_running_ticks; }
+int g_periodic_ticks = 0;
+void periodic_work() noexcept { ++g_periodic_ticks; }
+int g_then_after_fail = 0;
+void then_after_fail_work() noexcept { ++g_then_after_fail; }
+operating_message fail_work_int() noexcept { return make_om(om_err_invalid_argument.code); }
 } // namespace
 
 template <>
@@ -167,6 +223,19 @@ struct thread::tag_traits<tag_coro>
 {
     using policy_type = tag_coro_policy;
 };
+
+template <>
+struct thread::tag_traits<tag_cap_cancel>
+{
+    using policy_type = tag_cap_cancel_policy;
+};
+
+template <>
+struct thread::tag_traits<tag_cap_backpressure>
+{
+    using policy_type = tag_cap_backpressure_policy;
+};
+
 
 int main()
 {
@@ -334,6 +403,10 @@ int main()
         auto p1 = create_thread<tag_parallel>("p1");
         auto p2 = create_thread<tag_parallel>("p2");
         g_parallel_calls = 0;
+        g_parallel_a.store(0);
+        g_parallel_b.store(0);
+        g_parallel_inflight.store(0);
+        g_parallel_max.store(0);
         task_config cfg{};
         cfg.long_running = true;
         cfg.execution_count = 0;
@@ -341,11 +414,13 @@ int main()
                                           add_task<tag_parallel, &parallel_work_b>(m, cfg).ok());
         t_check("parallel 线程创建", add_thread<tag_parallel>(m, "p1", std::move(p1)).ok() &&
                                           add_thread<tag_parallel>(m, "p2", std::move(p2)).ok());
-        for (int i = 0; i < 200 && g_parallel_calls.load() < 2; ++i)
+        for (int i = 0; i < 200 && (g_parallel_a.load() < 1 || g_parallel_b.load() < 1); ++i)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        t_check("parallel 两个任务都执行", g_parallel_calls == 2);
+        // long_running 任务会重复执行，只能断言「都跑过」而不是「恰好两次」。
+        t_check("parallel 两个任务都执行", g_parallel_a.load() >= 1 && g_parallel_b.load() >= 1);
+        t_check("parallel 真并行重叠", g_parallel_max.load() >= 2);
         shutdown(m);
     }
 
@@ -513,8 +588,8 @@ int main()
     t_section(17, "thread_hooks 回调");
     {
         manager m;
-        g_hook_start = 0;
-        g_hook_stop = 0;
+        g_hook_start.store(0, std::memory_order_relaxed);
+        g_hook_stop.store(0, std::memory_order_relaxed);
         thread_hooks hooks{&hook_on_start, &hook_on_stop, nullptr};
         auto bt = create_thread<tag_ordered>("hooked", hooks);
         t_check("带 hooks 线程创建成功", bt.valid());
@@ -593,6 +668,346 @@ int main()
         run_until_idle<tag_ordered>(m);
         t_check("then_ok 失败槽跳过", g_then_ok_called == 0 && fs.state() == async_state::failed);
         shutdown(m);
+    }
+
+    t_section(21, "错误码矩阵");
+    {
+        manager m;
+        t_check("空线程名 create_thread 无效", !create_thread<tag_ordered>(std::string_view{}).valid());
+        t_check("subscribe_tags 后 add_thread 前 可用", [&]
+        {
+            auto bt = create_thread<tag_other>("sub-before");
+            return subscribe_tags<tag_ordered>(bt).ok();
+        }());
+        t_check("add_thread 身份不符 type_mismatch", [&]
+        {
+            auto bt = create_thread<tag_ordered>("wrong-tag");
+            return add_thread<tag_other>(m, "wrong-tag", std::move(bt)).code() == om_err_type_mismatch.code;
+        }());
+        t_check("重复线程名 already_exists", [&]
+        {
+            manager m2;
+            auto bt = create_thread<tag_other>("dup");
+            (void)add_thread<tag_other>(m2, "dup", std::move(bt));
+            auto bt2 = create_thread<tag_other>("dup");
+            const bool ok = add_thread<tag_other>(m2, "dup", std::move(bt2)).code() == om_err_already_exists.code;
+            shutdown(m2);
+            return ok;
+        }());
+        t_check("find_thread_runtime 不存在 not_found", find_thread_runtime(m, "no_such_tag", "x") == nullptr);
+        t_check("adjust_order 越界 out_of_range", [&]
+        {
+            (void)add_task<tag_ordered, &log_one>(m, task_config{});
+            return adjust_order<tag_ordered, &log_one>(m, 0).code() == om_err_out_of_range.code;
+        }());
+        t_check("adjust_order 不存在 not_found", [&]
+        {
+            return adjust_order<tag_ordered, &log_two>(m, 1).code() == om_err_not_found.code;
+        }());
+        t_check("remove_task 不存在 not_found",
+                remove_task<tag_ordered, &log_two>(m).code() == om_err_not_found.code);
+        t_check("reorder 不存在 not_found", reorder<tag_ordered, &log_two>(m).code() == om_err_not_found.code);
+        t_check("add_task 重复 key already_exists", [&]
+        {
+            return add_task<tag_ordered, &log_one>(m, task_config{}).code() == om_err_already_exists.code;
+        }());
+        t_check("add_task 越界 order out_of_range", [&]
+        {
+            return add_task<tag_ordered, &log_three>(m, task_config{9u, 0u}).code() == om_err_out_of_range.code;
+        }());
+        t_check("add_range begin>=end invalid_argument", [&]
+        {
+            return add_range<tag_ordered>(m, "bad", range_config{5, 5, 1}, task_config{}, &range_sum).code() == om_err_invalid_argument.code;
+        }());
+        t_check("add_range 重复 already_exists", [&]
+        {
+            (void)add_range<tag_ordered>(m, "dup_range", range_config{0, 10, 5}, task_config{}, &range_sum);
+            return add_range<tag_ordered>(m, "dup_range", range_config{0, 10, 5}, task_config{}, &range_sum).code() == om_err_already_exists.code;
+        }());
+        t_check("add_range_runtime 新标签自动创建并重复 already_exists", [&]
+        {
+            (void)add_range_runtime(m, "rt_new_range", "x", range_config{0, 10, 5}, task_config{}, &range_sum);
+            return add_range_runtime(m, "rt_new_range", "x", range_config{0, 10, 5}, task_config{}, &range_sum).code() == om_err_already_exists.code;
+        }());
+        (void)add_task<tag_err_random, &log_one>(m, task_config{});
+        t_check("for_each_task 随机标签 unsupported", [&]
+        {
+            return for_each_task<tag_err_random>(m, [](task_key, std::uint32_t) noexcept {}).code() == om_err_unsupported_operation.code;
+        }());
+        t_check("reorder 随机标签 unsupported",
+                reorder<tag_err_random, &log_one>(m).code() == om_err_unsupported_operation.code);
+        t_check("set_random_plan 有序标签 unsupported",
+                set_random_plan<tag_ordered>(m, random_plan::planned).code() == om_err_unsupported_operation.code);
+        t_check("set_strategy_runtime 未注册 not_found",
+                set_strategy_runtime(m, "rt_strategy", 9999u).code() == om_err_not_found.code);
+        t_check("set_tag_mode_runtime 空标签 invalid_argument",
+                set_tag_mode_runtime(m, std::string_view{}, execution_mode::random).code() == om_err_invalid_argument.code);
+        t_check("adjust_order 随机标签 unsupported", [&]
+        {
+            (void)set_tag_mode_runtime(m, "rt_adj", execution_mode::random);
+            (void)add_task_runtime<&switch_work>(m, "rt_adj", task_config{});
+            return adjust_order_runtime(m, "rt_adj", function_id_of<&switch_work>(), 1).code() == om_err_unsupported_operation.code;
+        }());
+        t_check("add_after 成环 invalid_argument", [&]
+        {
+            (void)add_task<tag_ordered, &log_two>(m, task_config{});
+            function_id self[1] = {function_id_of<&log_two>()};
+            return add_after<tag_ordered>(m, function_id_of<&log_two>(), std::span<const function_id>(self, 1)).code() == om_err_invalid_argument.code;
+        }());
+        t_check("add_after 前驱不存在 not_found", [&]
+        {
+            function_id missing[1] = {4242u};
+            return add_after<tag_ordered>(m, function_id_of<&log_one>(), std::span<const function_id>(missing, 1)).code() == om_err_not_found.code;
+        }());
+        t_check("add_bundle 成员重复 already_exists",
+                add_bundle<tag_ordered, &log_one, &log_one>(m, task_config{}).code() == om_err_already_exists.code);
+        t_check("subscribe_tags 重复 already_exists", [&]
+        {
+            auto bt = create_thread<tag_other>("sub-dup");
+            (void)subscribe_tags<tag_ordered>(bt);
+            return subscribe_tags<tag_ordered>(bt).code() == om_err_already_exists.code;
+        }());
+        t_check("unsubscribe 创建标签 unsupported", [&]
+        {
+            auto bt = create_thread<tag_other>("unsub");
+            return unsubscribe_tag<tag_other>(bt).code() == om_err_unsupported_operation.code;
+        }());
+        t_check("unsubscribe 不存在 not_found", [&]
+        {
+            auto bt = create_thread<tag_other>("unsub2");
+            return unsubscribe_tag_runtime(bt, "rt_adj").code() == om_err_not_found.code;
+        }());
+        t_check("add_bundle_runtime 空指针 invalid_argument",
+                add_bundle_runtime(m, "rt_adj", nullptr, 0, task_config{}).code() == om_err_invalid_argument.code);
+        shutdown(m);
+        t_check("shutdown 后 add_thread shutting_down", [&]
+        {
+            auto bt = create_thread_runtime("rt_adj", "late");
+            return bt.valid() && add_thread_runtime(m, "rt_adj", "late", std::move(bt)).code() == om_err_shutting_down.code;
+        }());
+    }
+
+    t_section(22, "能力门禁");
+    {
+        manager m;
+        (void)add_task<tag_ordered, &cancel_probe>(m, task_config{});
+        t_check("cancel_task 无能力 unsupported",
+                cancel_task<tag_ordered, &cancel_probe>(m).code() == om_err_unsupported_operation.code);
+        t_check("set_max_pending 无能力 unsupported",
+                set_max_pending<tag_ordered>(m, 4).code() == om_err_unsupported_operation.code);
+        t_check("set_max_pending 0 无需能力", set_max_pending<tag_ordered>(m, 0).ok());
+        t_check("remove_thread 无能力 unsupported", [&]
+        {
+            auto bt = create_thread<tag_ordered>("no-elastic");
+            (void)add_thread<tag_ordered>(m, "no-elastic", std::move(bt));
+            return remove_thread<tag_ordered>(m, "no-elastic").code() == om_err_unsupported_operation.code;
+        }());
+        (void)add_task<tag_cap_cancel, &cancel_probe>(m, task_config{});
+        t_check("cancel_task 有能力成功", cancel_task<tag_cap_cancel, &cancel_probe>(m).ok());
+        t_check("cancel_task 幂等再取消 ok", cancel_task<tag_cap_cancel, &cancel_probe>(m).ok());
+        t_check("cancel_task 不存在实例 not_found",
+                cancel_task<tag_cap_cancel, &cancel_probe>(m, 7).code() == om_err_not_found.code);
+        t_check("set_max_pending 无标签 not_found",
+                set_max_pending<tag_cap_backpressure>(m, 8).code() == om_err_not_found.code);
+        (void)add_task<tag_cap_backpressure, &cancel_probe>(m, task_config{});
+        t_check("set_max_pending 有能力成功", set_max_pending<tag_cap_backpressure>(m, 8).ok());
+        t_check("set_max_pending 无能力 unsupported",
+                set_max_pending<tag_cap_cancel>(m, 8).code() == om_err_unsupported_operation.code);
+        shutdown(m);
+    }
+
+    t_section(23, "任务槽复用、周期与长任务");
+    {
+        manager m;
+        g_long_running_ticks = 0;
+        task_config lr{};
+        lr.long_running = true;
+        lr.execution_count = 0;
+        (void)add_task<tag_ordered, &long_running_work>(m, lr);
+        t_check("run_one 执行", run_one<tag_ordered>(m));
+        t_check("run_one 再执行", run_one<tag_ordered>(m));
+        t_check("long_running 留表", g_long_running_ticks == 2 && task_count<tag_ordered>(m) == 1);
+        t_check("remove_task_all 长任务", remove_task_all<tag_ordered, &long_running_work>(m) == 1);
+
+        g_periodic_ticks = 0;
+        task_config pc{};
+        pc.long_running = true;
+        pc.period_ns = 1000000u;
+        pc.execution_count = 0;
+        (void)add_task<tag_other, &periodic_work>(m, pc);
+        t_check("run_one 周期首跑", run_one<tag_other>(m) && g_periodic_ticks == 1);
+        t_check("周期未到期不跑", !run_one<tag_other>(m));
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        t_check("周期到期再跑", run_one<tag_other>(m) && g_periodic_ticks == 2);
+        (void)remove_task_all<tag_other, &periodic_work>(m);
+
+        task_config bad{};
+        bad.period_ns = 1;
+        t_check("period 非 long_running invalid_argument",
+                add_task<tag_other, &periodic_work>(m, bad).code() == om_err_invalid_argument.code);
+        task_config dangling{};
+        dangling.after_count = 1;
+        t_check("after_count 无数组 invalid_argument",
+                add_task<tag_other, &periodic_work>(m, dangling).code() == om_err_invalid_argument.code);
+        shutdown(m);
+    }
+
+    t_section(24, "async 边界");
+    {
+        manager m;
+        async_slot<int> s;
+        (void)async_run<tag_ordered>(m, s, []() noexcept { return 1; });
+        t_check("async_run 非 empty 槽 already_exists",
+                async_run<tag_ordered>(m, s, []() noexcept { return 2; }).code() == om_err_already_exists.code);
+        run_until_idle<tag_ordered>(m);
+        t_check("首个 async 结果 1", s.ready() && *s.result() == 1);
+        t_check("take 后 empty", [&]
+        {
+            const int v = s.take();
+            return s.state() == async_state::empty && v == 1;
+        }());
+        t_check("then 无生产者 invalid_argument",
+                then<tag_ordered>(m, s, "x", []() noexcept {}).code() == om_err_invalid_argument.code);
+        async_slot<int> s2;
+        t_check("async_run 空标签 runtime invalid_argument",
+                async_run_runtime(m, std::string_view{}, s2, []() noexcept { return 2; }).code() == om_err_invalid_argument.code);
+        t_check("失败槽状态 failed", s2.state() == async_state::failed);
+        async_slot<void> s3;
+        (void)async_run<tag_ordered>(m, s3, []() noexcept { return fail_work_int(); });
+        run_until_idle<tag_ordered>(m);
+        t_check("返回失败 om 槽 failed", s3.state() == async_state::failed && !s3.error().ok());
+        g_then_after_fail = 0;
+        t_check("then 接失败槽仍执行", then<tag_ordered>(m, s3, "afterfail", &then_after_fail_work).ok());
+        run_until_idle<tag_ordered>(m);
+        t_check("then 失败后续已执行", g_then_after_fail == 1);
+        async_slot<int> s4;
+        t_check("wait_for 等到结果", [&]
+        {
+            // wait_for 只轮询不参与执行，需要一个真正在跑的工作线程。
+            manager m2;
+            auto bt = create_thread<tag_ordered>("async-wait");
+            if (!add_thread<tag_ordered>(m2, "async-wait", std::move(bt)).ok())
+            {
+                return false;
+            }
+            async_slot<int> slot;
+            if (!async_run<tag_ordered>(m2, slot, []() noexcept { return 4; }).ok())
+            {
+                return false;
+            }
+            const bool waited = wait_for(slot, std::chrono::seconds(2)).ok();
+            const bool got = slot.ready() && *slot.result() == 4;
+            shutdown(m2);
+            return waited && got;
+        }());
+        async_slot<int> s5;
+        (void)async_run<tag_ordered>(m, s5, []() noexcept { return 5; });
+        t_check("运行中槽 cancel 请求生效", [&]
+        {
+            // 设计 15.8：cancel() 返回「是否由本调用推到 cancelled」；运行中只置请求位。
+            const bool c = s5.cancel();
+            run_until_idle<tag_ordered>(m);
+            return !c && s5.cancel_requested() && s5.state() == async_state::cancelled &&
+                   s5.error().code() == om_err_cancelled.code;
+        }());
+        t_check("空槽 cancel 直接 cancelled", [&]
+        {
+            async_slot<int> s7;
+            const bool c = s7.cancel();
+            return c && s7.state() == async_state::cancelled && s7.error().code() == om_err_cancelled.code;
+        }());
+        shutdown(m);
+        t_check("shutdown 后 async_run shutting_down", [&]
+        {
+            async_slot<int> s6;
+            return async_run<tag_ordered>(m, s6, []() noexcept { return 6; }).code() == om_err_shutting_down.code &&
+                   s6.state() == async_state::failed;
+        }());
+    }
+
+    t_section(25, "runtime 系列覆盖");
+    {
+        manager m;
+        auto bt = create_thread_runtime("rt_full", "w0");
+        t_check("create_thread_runtime 有效", bt.valid() && bt.identity().name == "w0");
+        const std::string_view subs[1] = {"rt_full2"};
+        t_check("subscribe_tags_runtime 成功", subscribe_tags_runtime(bt, subs, 1).ok());
+        t_check("subscribe_tags_runtime count0 invalid",
+                subscribe_tags_runtime(bt, nullptr, 0).code() == om_err_invalid_argument.code);
+        g_switch_calls = 0;
+        // 任务表操作先在没有工作线程的情况下完成（工作线程会立刻抢走一次性任务，查询结果不确定）。
+        t_check("add_task_runtime 成功", add_task_runtime<&switch_work>(m, "rt_full", task_config{}).ok());
+        t_check("task_count_runtime==1", task_count_runtime(m, "rt_full") == 1);
+        t_check("for_each_task_runtime 成功", for_each_task_runtime(m, "rt_full", [&](task_key, std::uint32_t) noexcept {}).ok());
+        function_id order[1] = {function_id_of<&switch_work>()};
+        t_check("reorder_runtime 成功", reorder_runtime(m, "rt_full", order, 1).ok());
+        t_check("adjust_order_runtime 成功", adjust_order_runtime(m, "rt_full", function_id_of<&switch_work>(), 1).ok());
+        t_check("retag_task_runtime 成功", retag_task_runtime(m, "rt_full", function_id_of<&switch_work>(), "rt_full2").ok());
+        t_check("retag 后数量", task_count_runtime(m, "rt_full") == 0 && task_count_runtime(m, "rt_full2") == 1);
+        t_check("add_thread_runtime 成功", add_thread_runtime(m, "rt_full", "w0", std::move(bt)).ok());
+        t_check("find_thread_runtime 命中", find_thread_runtime(m, "rt_full", "w0") != nullptr);
+        t_check("thread_count_runtime==1", thread_count_runtime(m, "rt_full") == 1);
+        t_check("run_runtime 成功", run_runtime(m, "rt_full2").ok() && g_switch_calls == 1);
+        t_check("run_one_runtime 无任务 false", !run_one_runtime(m, "rt_full2"));
+        t_check("retag_self_runtime 任务外 unsupported",
+                retag_self_runtime("rt_full2").code() == om_err_unsupported_operation.code);
+        t_check("spawn 任务外 unsupported",
+                spawn<tag_ordered, &spawn_child>(m).code() == om_err_unsupported_operation.code);
+        t_check("wait_children 任务外 unsupported",
+                wait_children(m).code() == om_err_unsupported_operation.code);
+        function_id no_fn[1] = {4242u};
+        t_check("remove_task_runtime 不存在 not_found",
+                remove_task_runtime(m, "rt_full2", 4242u).code() == om_err_not_found.code);
+        t_check("remove_task_all_runtime 不存在 0", remove_task_all_runtime(m, "rt_full2", 4242u) == 0);
+        t_check("reorder_runtime 不存在 not_found", [&]
+        {
+            const operating_message om = reorder_runtime(m, "rt_full2", no_fn, 1);
+            return om.code() == om_err_not_found.code;
+        }());
+        t_check("frame_budget_runtime 默认 0", frame_budget_runtime(m, "rt_full2") == 0.0);
+        t_check("set_frame_budget_runtime 成功", [&]
+        {
+            set_frame_budget_runtime(m, "rt_full2", 5000000.0);
+            return frame_budget_runtime(m, "rt_full2") == 5000000.0;
+        }());
+        t_check("run_for_runtime 成功", run_for_runtime(m, "rt_full2", 1000000.0).ok());
+        wait_idle_runtime(m, "rt_full2");
+        t_check("wait_idle_runtime 调用", true);
+        t_check("pending_count_runtime==0", pending_count_runtime(m, "rt_full2") == 0);
+        t_check("wait_idle_for_runtime 成功", wait_idle_for_runtime(m, "rt_full2", 1000000.0));
+        t_check("range_remaining_runtime 不存在 0", range_remaining_runtime(m, 4242u) == 0);
+        t_check("pending_predecessors_runtime 不存在 0", pending_predecessors_runtime(m, 4242u) == 0);
+        t_check("pending_posts_runtime==0", pending_posts_runtime(m, "rt_full2") == 0);
+        t_check("post_runtime 成功", post_runtime(m, "rt_full2", []() noexcept {}));
+        t_check("stats_runtime threads==1", stats_runtime(m, "rt_full2").threads == 1);
+        set_tag_capability_runtime(m, "rt_full2", tag_capability::elastic_threads, true);
+        t_check("remove_thread_runtime 成功", remove_thread_runtime(m, "rt_full2", "w0").ok());
+        shutdown_runtime(m);
+        t_check("shutdown_runtime 调用", true);
+    }
+
+    t_section(26, "并发压力与槽复用");
+    {
+        manager m;
+        constexpr int k_workers = 4;
+        basic_thread workers[k_workers];
+        for (int i = 0; i < k_workers; ++i)
+        {
+            workers[i] = create_thread<tag_err_random>("stress" + std::to_string(i));
+            t_check("stress add_thread", add_thread<tag_err_random>(m, "stress" + std::to_string(i), std::move(workers[i])).ok());
+        }
+        g_stress_calls = 0;
+        constexpr int k_tasks = 2000;
+        for (int i = 0; i < k_tasks; ++i)
+        {
+            task_config cfg{};
+            cfg.instance = static_cast<std::uint32_t>(i);
+            (void)add_task<tag_err_random, &stress_work>(m, cfg);
+        }
+        t_check("stress wait_idle_for", wait_idle_for<tag_err_random>(m, 10000000000.0));
+        shutdown(m);
+        t_check("stress 全部执行", g_stress_calls.load() == k_tasks);
+        t_check("stress 槽归零", memory_usage(m).task_slots_used == 0);
     }
 
     return t_end("test_module_thread");

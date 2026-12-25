@@ -2933,10 +2933,15 @@ private:
     single_class_set* set_;
     uint32_t index_{0};
 
+#if LCF_MINIMAL_STACK
+    // 补访队列: 一律借用堆缓冲, 迭代器对象内不留定长数组
+    uint32_t pending_count_{0};
+#else
     // 补访队列: 被 swap 到已访问区的实体
     static constexpr uint32_t INLINE_PENDING_CAP = 16;
     entity pending_inline_[INLINE_PENDING_CAP];
     uint32_t pending_count_{0};
+#endif
 
     // 栈缓冲溢出时借用的堆缓冲
     dense<entity>* pending_overflow_{nullptr};
@@ -2993,6 +2998,13 @@ public:
 
     void push_pending(entity e) noexcept
     {
+#if LCF_MINIMAL_STACK
+        if (!pending_overflow_) [[unlikely]]
+        {
+            pending_overflow_ = set_->acquire_overflow_buffer_();
+        }
+        pending_overflow_->emplace_back(e);
+#else
         if (pending_count_ < INLINE_PENDING_CAP) [[likely]]
         {
             pending_inline_[pending_count_++] = e;
@@ -3004,6 +3016,7 @@ public:
             pending_overflow_ = set_->acquire_overflow_buffer_();
         }
         pending_overflow_->emplace_back(e);
+#endif
     }
 
     [[nodiscard]] bool pending_empty() const noexcept
@@ -3014,19 +3027,27 @@ public:
 
     [[nodiscard]] entity pending_back() const noexcept
     {
+#if LCF_MINIMAL_STACK
+        return pending_overflow_->back();
+#else
         if (pending_overflow_ && !pending_overflow_->empty()) [[unlikely]]
             return pending_overflow_->back();
         return pending_inline_[pending_count_ - 1];
+#endif
     }
 
     void pending_pop() noexcept
     {
+#if LCF_MINIMAL_STACK
+        pending_overflow_->pop_back();
+#else
         if (pending_overflow_ && !pending_overflow_->empty()) [[unlikely]]
         {
             pending_overflow_->pop_back();
             return;
         }
         --pending_count_;
+#endif
     }
 
     [[nodiscard]] entity operator*() const noexcept
@@ -3084,7 +3105,8 @@ inline single_class_set::single_class_set(entity e, T&& object, size_t r_size) n
 }
 
 // 迭代守卫: 构造 enter_iteration_, 析构 leave_iteration_ (深度回 0 flush 延迟变更)
-// 栈数组 16 + 溢出 dense, for_each 热路径零堆分配; 禁拷贝; 析构逆序退出 (owner 实体级 flush 最后)
+// 默认栈数组 16 + 溢出 dense, for_each 热路径零堆分配; LCF_MINIMAL_STACK=1 时全走 dense
+// 禁拷贝; 析构逆序退出 (owner 实体级 flush 最后)
 class iteration_guard
 {
 public:
@@ -3103,6 +3125,12 @@ public:
     iteration_guard& operator=(const iteration_guard&) = delete;
     ~iteration_guard() noexcept
     {
+#if LCF_MINIMAL_STACK
+        for (size_t i = stack_.size(); i > 0; --i)
+        {
+            stack_[i - 1]->leave_iteration_();
+        }
+#else
         for (size_t i = overflow_.size(); i > 0; --i)
         {
             overflow_[i - 1]->leave_iteration_();
@@ -3111,6 +3139,7 @@ public:
         {
             stack_[i - 1]->leave_iteration_();
         }
+#endif
     }
     void add(single_class_set* s) noexcept
     {
@@ -3118,6 +3147,9 @@ public:
         {
             return;
         }
+#if LCF_MINIMAL_STACK
+        stack_.emplace_back(s);
+#else
         if (n_ < 16)
         {
             stack_[n_++] = s;
@@ -3126,10 +3158,15 @@ public:
         {
             overflow_.emplace_back(s);
         }
+#endif
         s->enter_iteration_();
     }
 private:
+#if LCF_MINIMAL_STACK
+    dense<single_class_set*> stack_;
+#else
     single_class_set* stack_[16]{};
+#endif
     size_t n_{0};
     dense<single_class_set*> overflow_;
 };

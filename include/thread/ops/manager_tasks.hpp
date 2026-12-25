@@ -40,6 +40,7 @@ inline bool move_task_position(runtime_region* region, task_record* task, std::u
     unlink_task(region, task);
     link_at(region, task, order);
     region->cursor = -1;
+    region->cursor_task = nullptr;
     return true;
 }
 
@@ -52,10 +53,6 @@ inline operating_message reorder_region(runtime_region* region, const task_key* 
     if (region->mode != execution_mode::ordered)
     {
         return make_om(om_err_unsupported_operation.code);
-    }
-    if (count > region->task_entries)
-    {
-        return make_om(om_err_out_of_range.code);
     }
     if (count > 0 && keys == nullptr)
     {
@@ -70,15 +67,23 @@ inline operating_message reorder_region(runtime_region* region, const task_key* 
         }
     }
     dyn_array<task_record*> chosen;
+    const bool indexed = region->key_tasks == region->task_entries;
     for (std::size_t i = 0; i < count; ++i)
     {
         task_record* hit = nullptr;
-        for (std::size_t j = 0; j < all.size(); ++j)
+        if (indexed)
         {
-            if (all[j]->has_key(keys[i].function, keys[i].instance))
+            hit = region_key_find(region, keys[i].function, keys[i].instance);
+        }
+        else
+        {
+            for (std::size_t j = 0; j < all.size(); ++j)
             {
-                hit = all[j];
-                break;
+                if (all[j]->has_key(keys[i].function, keys[i].instance))
+                {
+                    hit = all[j];
+                    break;
+                }
             }
         }
         if (hit == nullptr)
@@ -96,6 +101,10 @@ inline operating_message reorder_region(runtime_region* region, const task_key* 
         {
             return make_om(om_err_out_of_memory.code);
         }
+    }
+    if (count > all.size())
+    {
+        return make_om(om_err_out_of_range.code);
     }
     for (std::size_t i = 0; i < all.size(); ++i)
     {
@@ -122,6 +131,7 @@ inline operating_message reorder_region(runtime_region* region, const task_key* 
         link_tail(region, chosen[i]);
     }
     region->cursor = -1;
+    region->cursor_task = nullptr;
     return operating_message{};
 }
 } // namespace detail

@@ -460,6 +460,7 @@ namespace msg
     {
 #if defined(_MSC_VER)
         __debugbreak();
+        __assume(0);   // __debugbreak 会返回: 声明后续不可达, 保持 noreturn 语义
 #else
         LCF_TRAP();
 #endif

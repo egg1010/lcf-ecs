@@ -195,6 +195,7 @@ inline void frame_end(manager& self) noexcept
     {
         return;
     }
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
     c->frame_parked = true;
     if (c->policy.auto_shrink && c->policy.min_interval_frames > 0)
     {
@@ -233,6 +234,7 @@ inline void frame_begin(manager& self) noexcept
     {
         return;
     }
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
     c->frame_parked = false;
     detail::notify_all(*c);
 }
@@ -668,6 +670,7 @@ inline void set_memory_policy(manager& self, memory_policy policy) noexcept
     detail::core* c = self.core_ptr();
     if (c != nullptr)
     {
+        std::lock_guard<std::recursive_mutex> lock(c->mutex);
         c->policy = policy;
     }
 }
@@ -680,6 +683,7 @@ inline memory_stats memory_usage(manager& self) noexcept
     {
         return out;
     }
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
     out.task_slots_used = c->tasks.size();
     out.task_slots_capacity = c->tasks.capacity();
     out.region_bytes = c->regions.size() * sizeof(detail::runtime_region);

@@ -281,9 +281,9 @@ struct coroutine_slot
     runtime_region* region = nullptr;
     void* task = nullptr;
     std::atomic<bool> notified{false};
-    bool (*check)(const void* state, coroutine_slot* slot) noexcept = nullptr;
-    const void* check_state = nullptr;
-    std::uint64_t deadline_ns = 0;
+    std::atomic<bool (*)(const void* state, coroutine_slot* slot) noexcept> check{nullptr};
+    std::atomic<const void*> check_state{nullptr};
+    std::atomic<std::uint64_t> deadline_ns{0};
     ::timer_node timer_link{};
     void* token = nullptr;
     std::uint32_t worker_owner = 0xFFFFFFFFu;
@@ -320,9 +320,9 @@ inline void coro_arm(std::coroutine_handle<P> h, coro_check_fn check, const void
         return;
     }
     slot->notified.store(false, std::memory_order_release);
-    slot->check = check;
-    slot->check_state = state;
-    slot->deadline_ns = deadline_ns;
+    slot->check.store(check, std::memory_order_release);
+    slot->check_state.store(state, std::memory_order_release);
+    slot->deadline_ns.store(deadline_ns, std::memory_order_release);
 }
 } // namespace detail
 

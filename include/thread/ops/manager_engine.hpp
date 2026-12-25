@@ -418,6 +418,7 @@ inline operating_message add_after(manager& self, function_id target,
             {
                 return make_om(om_err_out_of_memory.code);
             }
+            ++c->successor_links;
             ++task->waiting_predecessors;
         }
     }
@@ -473,6 +474,7 @@ inline operating_message add_after_runtime(manager& self, function_id target,
             {
                 return make_om(om_err_out_of_memory.code);
             }
+            ++c->successor_links;
             ++task->waiting_predecessors;
         }
     }
@@ -870,31 +872,33 @@ inline bool resume(resume_token& token) noexcept
 
 inline operating_message resume_after(resume_token& token, std::chrono::nanoseconds delay) noexcept
 {
-    if (void* const pending_waiter = token.waiter_.load(std::memory_order_acquire); pending_waiter != nullptr)
+    void* const waiter = token.waiter_.load(std::memory_order_acquire);
+    detail::coroutine_slot* const slot =
+        waiter != nullptr ? static_cast<detail::coroutine_slot*>(waiter) : nullptr;
+    detail::core* const slot_core = slot != nullptr ? slot->core_ptr : nullptr;
+    std::unique_lock<std::recursive_mutex> core_lock;
+    if (slot_core != nullptr)
     {
-        auto* const pending_slot = static_cast<detail::coroutine_slot*>(pending_waiter);
-        if (pending_slot->region != nullptr &&
-            !has_capability(static_cast<tag_capability>(pending_slot->region->caps), tag_capability::timed_wait))
-        {
-            return make_om(om_err_unsupported_operation.code);
-        }
+        core_lock = std::unique_lock<std::recursive_mutex>(slot_core->mutex);
+    }
+    if (slot != nullptr && slot->region != nullptr &&
+        !has_capability(static_cast<tag_capability>(slot->region->caps), tag_capability::timed_wait))
+    {
+        return make_om(om_err_unsupported_operation.code);
     }
     const std::int64_t count = delay.count();
     const std::uint64_t deadline =
         count <= 0 ? std::uint64_t{0} : detail::now_ns() + static_cast<std::uint64_t>(count);
     token.deadline_ns_.store(deadline, std::memory_order_release);
-    void* waiter = token.waiter_.load(std::memory_order_acquire);
-    if (waiter != nullptr)
+    if (slot != nullptr)
     {
-        auto* slot = static_cast<detail::coroutine_slot*>(waiter);
-        const std::uint64_t previous_deadline = slot->deadline_ns;
-        slot->deadline_ns = deadline == 0 ? detail::now_ns() : deadline;
-        if (slot->core_ptr != nullptr)
-        {
-            (void)previous_deadline;
-            detail::notify_core_raw(slot->core_ptr);
-        }
+        slot->deadline_ns.store(deadline == 0 ? detail::now_ns() : deadline, std::memory_order_release);
     }
+    if (slot_core != nullptr)
+    {
+        detail::notify_all(*slot_core);
+    }
+    core_lock.unlock();
     if (count <= 0)
     {
         (void)resume(token);

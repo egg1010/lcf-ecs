@@ -92,7 +92,13 @@
             cached_entity_versions_.clear();
             cached_entity_versions_.resize_fill(n, uint32_t{0});
 
+#if LCF_MINIMAL_STACK
+            std::unique_ptr<size_t[]> set_sparse_size_owner(new (std::nothrow) size_t[N]);
+            if (!set_sparse_size_owner) [[unlikely]] return;
+            size_t* set_sparse_size = set_sparse_size_owner.get();
+#else
             std::array<size_t, N> set_sparse_size;
+#endif
             for (size_t k = 0; k < N; ++k)
                 set_sparse_size[k] = sets_[k]->get_sparse_size();
 
