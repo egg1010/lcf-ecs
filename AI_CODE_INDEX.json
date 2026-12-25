@@ -1,7 +1,7 @@
 {
   "schema": "lcf-ecs-ai-code-index/1",
   "title": "lcf-ecs 代码文件索引（给 AI 看）",
-  "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位；新增/改名/删除代码文件时请同步维护本文件。",
+  "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位。",
   "root": ".",
   "file_count": 322,
   "series": [
