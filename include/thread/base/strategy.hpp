@@ -63,6 +63,7 @@ struct ordered_plan_state
     std::uint32_t start = 0;
     std::uint32_t cursor = 0;
     std::uint32_t limit = 0;
+    const task_record* node = nullptr;
 };
 
 struct random_plan_state
@@ -70,6 +71,10 @@ struct random_plan_state
     std::size_t cursor = 0;
     std::size_t end = 0;
     std::size_t stride = 1;
+    std::size_t steal_index = 0;
+    const task_record* node = nullptr;
+    const task_record* steal_node = nullptr;
+    bool steal_started = false;
 };
 
 struct planned_plan_state
@@ -242,31 +247,35 @@ struct ordered_strategy
         *state = detail::ordered_plan_state{};
         const std::uint64_t now = detail::now_ns();
         const std::size_t count = region.position_count();
-        for (std::size_t i = 1; i <= count; ++i)
+        const detail::task_record* current = region.at_position(1);
+        for (std::size_t i = 1; i <= count && current != nullptr; ++i)
         {
-            const task_record* first = region.at_position(i);
-            if (first == nullptr || !detail::strategy_task_ready(first, now) || first->last_round == first->region->round)
+            const task_record* first = current;
+            if (!detail::strategy_task_ready(first, now) || first->last_round == first->region->round)
             {
+                current = region.next_task(current);
                 continue;
             }
             std::uint32_t take = 1;
             if (detail::strategy_task_mergeable(first))
             {
                 const std::size_t max = count < 64 ? count : 64;
-                while (i + take <= max)
+                const detail::task_record* next = region.next_task(first);
+                while (i + take <= max && next != nullptr)
                 {
-                    const task_record* next = region.at_position(i + take);
-                    if (next == nullptr || !detail::strategy_task_mergeable(next) || !detail::strategy_task_ready(next, now) ||
+                    if (!detail::strategy_task_mergeable(next) || !detail::strategy_task_ready(next, now) ||
                         next->last_round == next->region->round)
                     {
                         break;
                     }
                     ++take;
+                    next = region.next_task(next);
                 }
             }
             state->limit = take;
             state->cursor = 0;
             state->start = static_cast<std::uint32_t>(i - 1);
+            state->node = current;
             return take;
         }
         return 0;
@@ -277,20 +286,18 @@ struct ordered_strategy
         auto* state = reinterpret_cast<detail::ordered_plan_state*>(plan.storage);
         if (state->cursor >= state->limit)
         {
+            state->node = nullptr;
             unit.first = nullptr;
             unit.count = 0;
             return false;
         }
         const std::size_t count = region.position_count();
         std::uint32_t taken = 0;
-        while (state->cursor < state->limit && state->start + state->cursor < count)
+        while (state->cursor < state->limit && state->start + state->cursor < count && state->node != nullptr)
         {
-            const task_record* t = region.at_position(state->start + state->cursor + 1);
+            const task_record* t = state->node;
+            state->node = region.next_task(state->node);
             ++state->cursor;
-            if (t == nullptr)
-            {
-                continue;
-            }
             task_record* task = const_cast<task_record*>(t);
             if (region.try_claim(task))
             {
@@ -304,6 +311,10 @@ struct ordered_strategy
                     break;
                 }
             }
+        }
+        if (state->cursor >= state->limit)
+        {
+            state->node = nullptr;
         }
         unit.count = taken;
         return taken != 0;
@@ -328,6 +339,12 @@ struct random_strategy
         state->cursor = static_cast<std::size_t>(thread_index % slices);
         state->end = total;
         state->stride = slices;
+        const task_record* node = region.first_task();
+        for (std::size_t i = 0; node != nullptr && i < state->cursor; ++i)
+        {
+            node = region.next_task(node);
+        }
+        state->node = node;
         return static_cast<std::uint32_t>(total == 0 || state->cursor >= total ? 0 : (total - state->cursor + slices - 1) / slices);
     }
 
@@ -336,9 +353,14 @@ struct random_strategy
         auto* state = reinterpret_cast<detail::random_plan_state*>(plan.storage);
         while (state->cursor < state->end)
         {
-            const std::size_t cursor = state->cursor;
+            const task_record* t = state->node;
+            const task_record* next_node = state->node;
+            for (std::size_t s = 0; s < state->stride && next_node != nullptr; ++s)
+            {
+                next_node = region.next_task(next_node);
+            }
             state->cursor += state->stride;
-            const task_record* t = region.at_index(cursor);
+            state->node = next_node;
             if (t == nullptr || t->is_range)
             {
                 continue;
@@ -355,19 +377,35 @@ struct random_strategy
                 return true;
             }
         }
+        state->node = nullptr;
         // 自己的分片扫完：从其它分片尾部偷一个就绪任务（伪随机起点简化为轮转扫描）。
         if (state->stride > 1 && state->end != 0)
         {
             const std::size_t own = state->cursor % state->stride;
-            for (std::size_t i = state->end; i > 0; --i)
+            if (!state->steal_started)
             {
-                const std::size_t index = i - 1;
+                state->steal_started = true;
+                const task_record* tail_node = region.first_task();
+                std::size_t count = 0;
+                while (tail_node != nullptr && count < state->end)
+                {
+                    state->steal_node = tail_node;
+                    tail_node = region.next_task(tail_node);
+                    ++count;
+                }
+                state->steal_index = count;
+            }
+            while (state->steal_index > 0 && state->steal_node != nullptr)
+            {
+                const task_record* t = state->steal_node;
+                const std::size_t index = state->steal_index - 1;
+                state->steal_node = t->prev;
+                --state->steal_index;
                 if (index % state->stride == own)
                 {
                     continue;
                 }
-                const task_record* t = region.at_index(index);
-                if (t == nullptr || t->is_range)
+                if (t->is_range)
                 {
                     continue;
                 }
@@ -383,6 +421,8 @@ struct random_strategy
                     return true;
                 }
             }
+            state->steal_node = nullptr;
+            state->steal_index = 0;
         }
         unit.first = nullptr;
         unit.count = 0;
@@ -677,6 +717,10 @@ struct random_planned_strategy
 static_assert(extraction_strategy<ordered_strategy>);
 static_assert(extraction_strategy<random_strategy>);
 static_assert(extraction_strategy<random_planned_strategy>);
+static_assert(sizeof(detail::ordered_plan_state) <= sizeof(extraction_plan));
+static_assert(std::is_trivially_copyable_v<detail::ordered_plan_state>);
+static_assert(sizeof(detail::random_plan_state) <= sizeof(extraction_plan));
+static_assert(std::is_trivially_copyable_v<detail::random_plan_state>);
 static_assert(sizeof(detail::planned_plan_state) == sizeof(extraction_plan));
 static_assert(std::is_trivially_copyable_v<detail::planned_plan_state>);
 

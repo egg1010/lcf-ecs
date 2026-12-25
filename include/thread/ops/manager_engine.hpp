@@ -20,7 +20,7 @@ struct post_invoker
 template <typename F, typename... Args>
 inline bool post_impl(core& c, runtime_region* region, F&& fn, Args&&... args) noexcept
 {
-    if (region == nullptr || region->posts.size() >= region->post_capacity)
+    if (region == nullptr || region->post_count.load(std::memory_order_relaxed) >= region->post_capacity)
     {
         return false;
     }
@@ -34,7 +34,8 @@ inline bool post_impl(core& c, runtime_region* region, F&& fn, Args&&... args) n
     {
         return false;
     }
-    notify_all(c);
+    region->post_count.fetch_add(1, std::memory_order_relaxed);
+    notify_region_work(c, region);
     return true;
 }
 
@@ -135,6 +136,10 @@ inline operating_message add_range_impl(core& c, runtime_region* region, range_c
     task->chunk_size = grain;
     task->next_chunk = 0;
     task->chunk_done = 0;
+    ++region->range_count;
+    region->has_range_tasks = true;
+    detail::refresh_pending_contrib(region, task);
+    detail::sync_active_table(region);
     return operating_message{};
 }
 
@@ -314,6 +319,12 @@ inline bool manager::post(F&& fn, Args&&... args) noexcept
     {
         return false;
     }
+    // 队列满锁外快速失败：已满时不再抢 core::mutex，避免失败重试挤占消费者出队锁。
+    if (detail::runtime_region* existing = detail::find_region_fast(*c, detail::tag_id_of<Tag>());
+        existing != nullptr && existing->post_count.load(std::memory_order_relaxed) >= existing->post_capacity)
+    {
+        return false;
+    }
     std::lock_guard<std::recursive_mutex> lock(c->mutex);
     detail::note_tag_meta<Tag>();
     detail::runtime_region* region = detail::region_for_tag<Tag>(*c, true);
@@ -325,6 +336,11 @@ inline bool manager::post_runtime(std::string_view tag_name, F&& fn, Args&&... a
 {
     detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
+    {
+        return false;
+    }
+    if (detail::runtime_region* existing = detail::find_region_fast(*c, detail::runtime_tag_id_global(tag_name, false));
+        existing != nullptr && existing->post_count.load(std::memory_order_relaxed) >= existing->post_capacity)
     {
         return false;
     }
@@ -347,7 +363,7 @@ inline std::size_t manager::pending_posts() noexcept
     }
     std::lock_guard<std::recursive_mutex> lock(c->mutex);
     detail::runtime_region* region = detail::region_for_tag<Tag>(*c, false);
-    return region == nullptr ? 0 : region->posts.size();
+    return region == nullptr ? 0 : (region->posts.size() - region->post_head);
 }
 
 inline std::size_t manager::pending_posts_runtime(std::string_view tag_name) noexcept
@@ -360,7 +376,7 @@ inline std::size_t manager::pending_posts_runtime(std::string_view tag_name) noe
     std::lock_guard<std::recursive_mutex> lock(c->mutex);
     const int id = detail::runtime_tag_id_global(tag_name, false);
     detail::runtime_region* region = id == 0 ? nullptr : detail::find_region(*c, id);
-    return region == nullptr ? 0 : region->posts.size();
+    return region == nullptr ? 0 : (region->posts.size() - region->post_head);
 }
 
 template <typename Tag>
@@ -647,8 +663,7 @@ inline std::uint64_t manager::pending_count() noexcept
     {
         return 0;
     }
-    std::lock_guard<std::recursive_mutex> lock(c->mutex);
-    detail::runtime_region* region = detail::region_for_tag<Tag>(*c, false);
+    detail::runtime_region* region = detail::find_region_fast(*c, detail::tag_id_of<Tag>());
     return region == nullptr ? 0 : detail::region_pending(region);
 }
 
@@ -659,9 +674,8 @@ inline std::uint64_t manager::pending_count_runtime(std::string_view tag_name) n
     {
         return 0;
     }
-    std::lock_guard<std::recursive_mutex> lock(c->mutex);
     const int id = detail::runtime_tag_id_global(tag_name, false);
-    detail::runtime_region* region = id == 0 ? nullptr : detail::find_region(*c, id);
+    detail::runtime_region* region = id == 0 ? nullptr : detail::find_region_fast(*c, id);
     return region == nullptr ? 0 : detail::region_pending(region);
 }
 

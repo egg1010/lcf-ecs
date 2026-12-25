@@ -32,6 +32,10 @@ inline detail::core& detail::core_of(manager& self) noexcept
 inline manager::manager() noexcept
 {
     core_ = detail::heap_allocate_object<detail::core>();
+    if (core_ != nullptr)
+    {
+        core_->heap_lane_id = static_cast<int>(detail::next_heap_lane_index());
+    }
 }
 
 inline manager::~manager()

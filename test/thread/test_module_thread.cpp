@@ -236,6 +236,586 @@ struct thread::tag_traits<tag_cap_backpressure>
     using policy_type = tag_cap_backpressure_policy;
 };
 
+namespace
+{
+struct contention_random_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_range_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_busy_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_idle_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_multi_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_after_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_post_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_post_shrink_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct contention_churn_tag
+{
+    [[maybe_unused]] static constexpr execution_mode mode = execution_mode::random;
+};
+
+std::atomic<int> g_cont_once{0};
+std::atomic<int> g_cont_long{0};
+std::atomic<int> g_cont_range_sum{0};
+std::atomic<int> g_cont_busy_count{0};
+std::atomic<int> g_cont_multi_hits[600];
+std::atomic<int> g_cont_pred_done{0};
+std::atomic<std::uint64_t> g_cont_seq_counter{0};
+std::atomic<std::uint64_t> g_cont_pred_stamp{0};
+std::atomic<int> g_cont_after_ran{0};
+std::atomic<int> g_cont_after_bad{0};
+std::atomic<int> g_cont_post_total{0};
+std::atomic<int> g_cont_post_tail{0};
+std::atomic<int> g_cont_post_seen[200];
+std::atomic<int> g_cont_gate_entered{0};
+std::atomic<bool> g_cont_gate_open{false};
+std::atomic<int> g_cont_churn_hits[1500];
+std::atomic<int> g_cont_victim_ran{0};
+
+void cont_once_inc() noexcept { g_cont_once.fetch_add(1, std::memory_order_relaxed); }
+void cont_long_inc() noexcept { g_cont_long.fetch_add(1, std::memory_order_relaxed); }
+void cont_range_add(std::uint64_t begin, std::uint64_t end) noexcept
+{
+    g_cont_range_sum.fetch_add(static_cast<int>(end - begin), std::memory_order_relaxed);
+}
+void cont_busy_inc() noexcept { g_cont_busy_count.fetch_add(1, std::memory_order_relaxed); }
+void cont_multi_exec(std::uint32_t index) noexcept
+{
+    if (index < 600u)
+    {
+        g_cont_multi_hits[index].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void cont_after_pred() noexcept
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+    g_cont_pred_stamp.store(g_cont_seq_counter.fetch_add(1, std::memory_order_seq_cst),
+                            std::memory_order_release);
+    g_cont_pred_done.store(1, std::memory_order_release);
+}
+void cont_after_succ() noexcept
+{
+    const std::uint64_t my_stamp = g_cont_seq_counter.fetch_add(1, std::memory_order_seq_cst);
+    const bool pred_done = g_cont_pred_done.load(std::memory_order_acquire) != 0;
+    const std::uint64_t pred_stamp = g_cont_pred_stamp.load(std::memory_order_acquire);
+    g_cont_after_ran.fetch_add(1, std::memory_order_relaxed);
+    if (!pred_done || pred_stamp == 0 || my_stamp <= pred_stamp)
+    {
+        g_cont_after_bad.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void cont_gate_body() noexcept
+{
+    g_cont_gate_entered.store(1, std::memory_order_release);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!g_cont_gate_open.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+}
+void cont_churn_once(std::uint32_t index) noexcept
+{
+    if (index < 1500u)
+    {
+        g_cont_churn_hits[index].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+void cont_churn_victim() noexcept { g_cont_victim_ran.fetch_add(1, std::memory_order_relaxed); }
+
+bool cont_all_post_seen_once() noexcept
+{
+    for (int i = 0; i < 200; ++i)
+    {
+        if (g_cont_post_seen[i].load(std::memory_order_relaxed) != 1)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+void test_concurrency_regression()
+{
+    const std::size_t pass_before = t_stats::pass;
+    const std::size_t fail_before = t_stats::fail;
+    const auto t_begin_reg = std::chrono::steady_clock::now();
+
+    t_section(27, "回归1: O(1) pending_count 一致性");
+    {
+        manager m;
+        bool add_ok = true;
+        task_config cfg{};
+        cfg.execution_count = 1;
+        for (std::uint32_t i = 0; i < 128u; ++i)
+        {
+            cfg.instance = i;
+            add_ok = m.add_task<contention_random_tag, &cont_once_inc>(cfg).ok() && add_ok;
+        }
+        task_config lr{};
+        lr.long_running = true;
+        lr.execution_count = 0;
+        for (std::uint32_t i = 0; i < 4u; ++i)
+        {
+            lr.instance = i;
+            add_ok = m.add_task<contention_random_tag, &cont_long_inc>(lr).ok() && add_ok;
+        }
+        t_check("回归1 普通+long_running 全部加入成功", add_ok);
+        const std::uint64_t p0 = m.pending_count<contention_random_tag>();
+        t_check("回归1 加入后 pending_count 非零", p0 != 0u);
+        t_check("回归1 pending_count 与 stats().pending 一致", p0 == m.stats<contention_random_tag>().pending);
+        (void)m.run_one<contention_random_tag>();
+        const std::uint64_t p1 = m.pending_count<contention_random_tag>();
+        t_check("回归1 run_one 后 pending_count 仍与 stats 一致且非零",
+                p1 != 0u && p1 == m.stats<contention_random_tag>().pending);
+        t_check("回归1 remove_task 移除单个长任务",
+                m.remove_task<contention_random_tag, &cont_long_inc>(0u).ok());
+        t_check("回归1 remove_task_all 移除剩余长任务",
+                m.remove_task_all<contention_random_tag, &cont_long_inc>() == 3u);
+        m.run_until_idle<contention_random_tag>();
+        t_check("回归1 run_until_idle 后普通任务精确执行 128 次", g_cont_once.load(std::memory_order_relaxed) == 128);
+        t_check("回归1 跑完 pending_count==0 且 stats().pending==0",
+                m.pending_count<contention_random_tag>() == 0u &&
+                m.stats<contention_random_tag>().pending == 0u &&
+                m.task_count<contention_random_tag>() == 0u);
+
+        g_cont_range_sum.store(0, std::memory_order_relaxed);
+        task_config rcfg{};
+        auto ar = m.add_range<contention_range_tag>("cont_range", range_config{0, 6400, 64}, rcfg,
+                                                   &cont_range_add);
+        t_check("回归1 add_range 成功", ar.ok());
+        const auto rid = function_id_of<&cont_range_add>();
+        t_check("回归1 range 加入后 range_remaining 与 pending_count 非零",
+                m.range_remaining<contention_range_tag>(rid) != 0u &&
+                m.pending_count<contention_range_tag>() != 0u);
+        m.run_until_idle<contention_range_tag>();
+        t_check("回归1 range 精确覆盖 6400 区间", g_cont_range_sum.load(std::memory_order_relaxed) == 6400);
+        t_check("回归1 range_remaining 与 pending_count 归零",
+                m.range_remaining<contention_range_tag>(rid) == 0u &&
+                m.pending_count<contention_range_tag>() == 0u);
+        m.shutdown();
+        t_check("回归1 shutdown 干净完成", true);
+    }
+
+    t_section(28, "回归2: 跨标签唤醒隔离与空闲 worker 不干扰");
+    for (int round = 0; round < 3; ++round)
+    {
+        manager m;
+        bool idle_threads_ok = true;
+        for (int k = 0; k < 8; ++k)
+        {
+            const std::string name = "cont-idle-" + std::to_string(k);
+            thread::basic_thread th = thread::basic_thread::create<contention_idle_tag>(name);
+            idle_threads_ok = th.valid() && idle_threads_ok;
+            if (th.valid())
+            {
+                idle_threads_ok = m.add_thread<contention_idle_tag>(name, std::move(th)).ok() && idle_threads_ok;
+            }
+        }
+        bool busy_threads_ok = true;
+        for (int k = 0; k < 4; ++k)
+        {
+            const std::string name = "cont-busy-" + std::to_string(k);
+            thread::basic_thread th = thread::basic_thread::create<contention_busy_tag>(name);
+            busy_threads_ok = th.valid() && busy_threads_ok;
+            if (th.valid())
+            {
+                busy_threads_ok = m.add_thread<contention_busy_tag>(name, std::move(th)).ok() && busy_threads_ok;
+            }
+        }
+        t_check("回归2 8 个 idle worker 加入成功且 0 任务",
+                idle_threads_ok && m.thread_count<contention_idle_tag>() == 8u &&
+                m.pending_count<contention_idle_tag>() == 0u);
+        t_check("回归2 4 个 busy worker 加入成功",
+                busy_threads_ok && m.thread_count<contention_busy_tag>() == 4u);
+
+        // 先让 idle 线程进入睡眠，再只向 busy 标签投递任务。
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        g_cont_busy_count.store(0, std::memory_order_relaxed);
+        bool add_ok = true;
+        for (std::uint32_t i = 0; i < 2000u; ++i)
+        {
+            task_config cfg{};
+            cfg.instance = i;
+            cfg.execution_count = 1;
+            add_ok = m.add_task<contention_busy_tag, &cont_busy_inc>(cfg).ok() && add_ok;
+        }
+        t_check("回归2 2000 个计数任务加入成功", add_ok);
+        const auto w0 = std::chrono::steady_clock::now();
+        const bool woke = m.wait_idle_for<contention_busy_tag>(5e9);
+        const double elapsed_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+        m.run_until_idle<contention_busy_tag>();
+        t_check("回归2 wait_idle_for 在远小于 5 秒内完成", woke && elapsed_s < 1.5);
+        t_check("回归2 计数精确 2000 且 pending 归零",
+                g_cont_busy_count.load(std::memory_order_relaxed) == 2000 &&
+                m.pending_count<contention_busy_tag>() == 0u);
+        t_check("回归2 idle 标签始终 0 任务不受干扰",
+                m.pending_count<contention_idle_tag>() == 0u && m.task_count<contention_idle_tag>() == 0u);
+        m.shutdown();
+        t_check("回归2 shutdown 干净退出不挂死", true);
+    }
+
+    t_section(29, "回归3: random 多实例精确次数与 after 依赖");
+    {
+        manager m;
+        for (int i = 0; i < 600; ++i)
+        {
+            g_cont_multi_hits[i].store(0, std::memory_order_relaxed);
+        }
+        bool add_ok = true;
+        task_config cfg{};
+        cfg.execution_count = 3;
+        for (std::uint32_t i = 0; i < 600u; ++i)
+        {
+            cfg.instance = i;
+            add_ok = m.add_task<contention_multi_tag, &cont_multi_exec>(
+                         cfg, static_cast<std::uint32_t>(i))
+                         .ok() &&
+                     add_ok;
+        }
+        t_check("回归3 600 个多实例任务加入成功且 task_count==600",
+                add_ok && m.task_count<contention_multi_tag>() == 600u);
+        t_check("回归3 起跑前 pending_count 非零且与 stats 一致",
+                m.pending_count<contention_multi_tag>() != 0u &&
+                m.pending_count<contention_multi_tag>() == m.stats<contention_multi_tag>().pending);
+
+        bool threads_ok = true;
+        for (int k = 0; k < 6; ++k)
+        {
+            const std::string name = "cont-multi-" + std::to_string(k);
+            thread::basic_thread th = thread::basic_thread::create<contention_multi_tag>(name);
+            threads_ok = th.valid() && threads_ok;
+            if (th.valid())
+            {
+                threads_ok = m.add_thread<contention_multi_tag>(name, std::move(th)).ok() && threads_ok;
+            }
+        }
+        t_check("回归3 6 个 worker 加入成功", threads_ok && m.thread_count<contention_multi_tag>() == 6u);
+        const bool idle = m.wait_idle_for<contention_multi_tag>(5e9);
+        m.run_until_idle<contention_multi_tag>();
+
+        int wrong_instances = 0;
+        long long total_hits = 0;
+        for (int i = 0; i < 600; ++i)
+        {
+            const int hits = g_cont_multi_hits[i].load(std::memory_order_relaxed);
+            total_hits += hits;
+            if (hits != 3)
+            {
+                ++wrong_instances;
+            }
+        }
+        t_check("回归3 每个 instance 恰好执行 3 次", idle && wrong_instances == 0);
+        t_check("回归3 总执行次数恰好 1800", total_hits == 1800);
+        t_check("回归3 跑完 task_count==0 且 pending_count==0",
+                m.task_count<contention_multi_tag>() == 0u &&
+                m.pending_count<contention_multi_tag>() == 0u);
+        m.shutdown();
+    }
+    {
+        manager m;
+        bool threads_ok = true;
+        for (int k = 0; k < 6; ++k)
+        {
+            const std::string name = "cont-after-" + std::to_string(k);
+            thread::basic_thread th = thread::basic_thread::create<contention_after_tag>(name);
+            threads_ok = th.valid() && threads_ok;
+            if (th.valid())
+            {
+                threads_ok = m.add_thread<contention_after_tag>(name, std::move(th)).ok() && threads_ok;
+            }
+        }
+        t_check("回归3 after 测试 6 个 worker 就绪", threads_ok);
+        const function_id pred_fid = function_id_of<&cont_after_pred>();
+        bool all_ok = true;
+        bool all_done = true;
+        bool all_quiescent = true;
+        for (int r = 0; r < 3; ++r)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            g_cont_pred_done.store(0, std::memory_order_relaxed);
+            g_cont_pred_stamp.store(0, std::memory_order_relaxed);
+            g_cont_seq_counter.store(1, std::memory_order_seq_cst);
+            g_cont_after_ran.store(0, std::memory_order_relaxed);
+            g_cont_after_bad.store(0, std::memory_order_relaxed);
+
+            task_config pc{};
+            pc.instance = 0;
+            pc.execution_count = 1;
+            all_ok = m.add_task<contention_after_tag, &cont_after_pred>(pc).ok() && all_ok;
+
+            for (std::uint32_t j = 1; j <= 50u; ++j)
+            {
+                task_config sc{};
+                sc.instance = j;
+                sc.execution_count = 1;
+                sc.after = &pred_fid;
+                sc.after_count = 1;
+                all_ok = m.add_task<contention_after_tag, &cont_after_succ>(sc).ok() && all_ok;
+            }
+            const bool idle = m.wait_idle_for<contention_after_tag>(5e9);
+            m.run_until_idle<contention_after_tag>();
+            all_done = all_done && idle &&
+                       g_cont_after_ran.load(std::memory_order_relaxed) == 50 &&
+                       g_cont_after_bad.load(std::memory_order_relaxed) == 0;
+            all_quiescent = all_quiescent &&
+                            m.task_count<contention_after_tag>() == 0u &&
+                            m.pending_count<contention_after_tag>() == 0u;
+        }
+        t_check("回归3 after=task_config 依赖边全部加入成功", all_ok);
+        t_check("回归3 后继 150 次均晚于前驱完成执行(原子序号验证)", all_done);
+        t_check("回归3 after 各轮结束后表与 pending 清空", all_quiescent);
+        m.shutdown();
+    }
+
+    t_section(30, "回归4: post 游标、pending_posts 与 shrink");
+    {
+        manager m;
+        g_cont_post_total.store(0, std::memory_order_relaxed);
+        bool post_ok = true;
+        for (int i = 0; i < 200; ++i)
+        {
+            post_ok = m.post<contention_post_tag>([]() noexcept {
+                          g_cont_post_total.fetch_add(1, std::memory_order_relaxed);
+                      }) && post_ok;
+        }
+        t_check("回归4 首波 200 个 post 成功且 pending_posts==200",
+                post_ok && m.pending_posts<contention_post_tag>() == 200u);
+
+        bool threads_ok = true;
+        for (int k = 0; k < 4; ++k)
+        {
+            const std::string name = "cont-post-" + std::to_string(k);
+            thread::basic_thread th = thread::basic_thread::create<contention_post_tag>(name);
+            threads_ok = th.valid() && threads_ok;
+            if (th.valid())
+            {
+                threads_ok = m.add_thread<contention_post_tag>(name, std::move(th)).ok() && threads_ok;
+            }
+        }
+        t_check("回归4 4 个 post 消费 worker 加入成功", threads_ok);
+        bool waves_ok = m.wait_idle_for<contention_post_tag>(5e9);
+        m.run_until_idle<contention_post_tag>();
+        waves_ok = waves_ok && g_cont_post_total.load(std::memory_order_relaxed) == 200 &&
+                   m.pending_posts<contention_post_tag>() == 0u;
+        t_check("回归4 首波 200 个 post 全部执行且 pending_posts 归零", waves_ok);
+
+        // 队列已空（游标已前移）时连续收缩再投递，验证 post_head / shrink_to_fit 不错位。
+        t_check("回归4 空队列 shrink_tag 成功", m.shrink_tag<contention_post_tag>().ok());
+        t_check("回归4 空队列 shrink 后 pending_posts 仍 0",
+                m.shrink().ok() && m.pending_posts<contention_post_tag>() == 0u);
+
+        bool two_more_ok = true;
+        for (int wave = 0; wave < 2; ++wave)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            bool wave_post_ok = true;
+            for (int i = 0; i < 200; ++i)
+            {
+                wave_post_ok = m.post<contention_post_tag>([]() noexcept {
+                                   g_cont_post_total.fetch_add(1, std::memory_order_relaxed);
+                               }) && wave_post_ok;
+            }
+            const std::size_t pend_after_post = m.pending_posts<contention_post_tag>();
+            two_more_ok = two_more_ok && wave_post_ok && pend_after_post <= 200u;
+            two_more_ok = m.wait_idle_for<contention_post_tag>(5e9) && two_more_ok;
+            m.run_until_idle<contention_post_tag>();
+            two_more_ok = two_more_ok &&
+                          g_cont_post_total.load(std::memory_order_relaxed) == (wave + 2) * 200 &&
+                          m.pending_posts<contention_post_tag>() == 0u;
+            two_more_ok = m.shrink_tag<contention_post_tag>().ok() && two_more_ok;
+        }
+        t_check("回归4 再分两波各 200 个 post 全部精确执行且 shrink 正常", two_more_ok);
+
+        // 收缩后再次验证不丢不重：再投 200 个消费确认累计 800。
+        for (int i = 0; i < 200; ++i)
+        {
+            (void)m.post<contention_post_tag>([]() noexcept {
+                g_cont_post_total.fetch_add(1, std::memory_order_relaxed);
+            });
+        }
+        (void)m.wait_idle_for<contention_post_tag>(5e9);
+        m.run_until_idle<contention_post_tag>();
+        t_check("回归4 收缩后继续 post 200 个累计精确 800",
+                g_cont_post_total.load(std::memory_order_relaxed) == 800 &&
+                m.pending_posts<contention_post_tag>() == 0u);
+        m.shutdown();
+        t_check("回归4 shutdown 干净退出", true);
+    }
+    {
+        // 非空且游标非零收缩：阻塞第 1 个 post，使后续 200 个留在队列、游标已前移。
+        for (int i = 0; i < 200; ++i)
+        {
+            g_cont_post_seen[i].store(0, std::memory_order_relaxed);
+        }
+        g_cont_gate_entered.store(0, std::memory_order_relaxed);
+        g_cont_gate_open.store(false, std::memory_order_relaxed);
+        g_cont_post_tail.store(0, std::memory_order_relaxed);
+
+        manager m;
+        thread::basic_thread th = thread::basic_thread::create<contention_post_shrink_tag>("cont-post-gate");
+        const bool added = th.valid() &&
+                           m.add_thread<contention_post_shrink_tag>("cont-post-gate", std::move(th)).ok();
+        t_check("回归4 非空 shrink 门控 worker 就绪", added);
+        (void)m.post<contention_post_shrink_tag>([]() noexcept { cont_gate_body(); });
+        const auto gate_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (g_cont_gate_entered.load(std::memory_order_acquire) == 0 &&
+               std::chrono::steady_clock::now() < gate_deadline)
+        {
+            std::this_thread::yield();
+        }
+        bool tail_post_ok = true;
+        for (int i = 0; i < 200; ++i)
+        {
+            tail_post_ok = m.post<contention_post_shrink_tag>([i]() noexcept {
+                              g_cont_post_seen[i].fetch_add(1, std::memory_order_relaxed);
+                              g_cont_post_tail.fetch_add(1, std::memory_order_relaxed);
+                          }) && tail_post_ok;
+        }
+        const std::size_t before_shrink = m.pending_posts<contention_post_shrink_tag>();
+        t_check("回归4 游标前移后队列仍非空且 200 个后续 post 成功",
+                tail_post_ok && before_shrink != 0u && before_shrink <= 200u);
+        const bool s1 = m.shrink_tag<contention_post_shrink_tag>().ok();
+        const bool s2 = m.shrink().ok();
+        t_check("回归4 非空 shrink_tag 与 shrink 成功且 pending_posts 不变",
+                s1 && s2 && m.pending_posts<contention_post_shrink_tag>() == before_shrink);
+
+        g_cont_gate_open.store(true, std::memory_order_release);
+        const bool idle = m.wait_idle_for<contention_post_shrink_tag>(5e9);
+        m.run_until_idle<contention_post_shrink_tag>();
+        t_check("回归4 非空收缩后全部 200 个 post 各执行恰好一次(不重放死前缀)",
+                idle && g_cont_post_tail.load(std::memory_order_relaxed) == 200 &&
+                cont_all_post_seen_once() && m.pending_posts<contention_post_shrink_tag>() == 0u);
+        m.shutdown();
+    }
+
+    t_section(31, "回归5: 槽池 churn 与 allocate/release 复用");
+    {
+        manager m;
+        for (int i = 0; i < 1500; ++i)
+        {
+            g_cont_churn_hits[i].store(0, std::memory_order_relaxed);
+        }
+        g_cont_victim_ran.store(0, std::memory_order_relaxed);
+
+        bool add_ok = true;
+        bool victim_remove_ok = true;
+        bool rounds_exact = true;
+        bool rounds_quiescent = true;
+        bool shrink_ok = true;
+        int first_bad_round = -1;
+        int first_bad_inst = -1;
+        int first_bad_val = -1;
+
+        for (int r = 0; r < 20; ++r)
+        {
+            if (r % 2 == 0)
+            {
+                for (std::uint32_t i = 0; i < 300u; ++i)
+                {
+                    task_config vc{};
+                    vc.instance = 100000u + i;
+                    vc.execution_count = 1;
+                    victim_remove_ok =
+                        m.add_task<contention_churn_tag, &cont_churn_victim>(vc).ok() && victim_remove_ok;
+                }
+                // 跑前移除这 300 个牺牲品，触发槽释放但不执行它们。
+                victim_remove_ok =
+                    (m.remove_task_all<contention_churn_tag, &cont_churn_victim>() == 300u) &&
+                    victim_remove_ok;
+            }
+
+            task_config cfg{};
+            cfg.execution_count = 1;
+            for (std::uint32_t i = 0; i < 1500u; ++i)
+            {
+                cfg.instance = i;
+                add_ok = m.add_task<contention_churn_tag, &cont_churn_once>(
+                             cfg, static_cast<std::uint32_t>(i))
+                             .ok() &&
+                         add_ok;
+            }
+            m.run_until_idle<contention_churn_tag>();
+
+            for (std::uint32_t i = 0; i < 1500u; ++i)
+            {
+                const int hits = g_cont_churn_hits[i].load(std::memory_order_relaxed);
+                if (hits != r + 1)
+                {
+                    if (first_bad_round < 0)
+                    {
+                        first_bad_round = r;
+                        first_bad_inst = static_cast<int>(i);
+                        first_bad_val = hits;
+                    }
+                    rounds_exact = false;
+                }
+            }
+            rounds_quiescent = rounds_quiescent &&
+                               m.task_count<contention_churn_tag>() == 0u &&
+                               m.pending_count<contention_churn_tag>() == 0u;
+
+            if (r % 2 == 0)
+            {
+                shrink_ok = m.shrink().ok() && shrink_ok;
+            }
+            else
+            {
+                shrink_ok = m.shrink_tag<contention_churn_tag>().ok() && shrink_ok;
+            }
+        }
+
+        if (first_bad_round >= 0)
+        {
+            std::printf("    [churn 诊断] 首轮错位 round=%d instance=%d hits=%d\n",
+                        first_bad_round, first_bad_inst, first_bad_val);
+        }
+        t_check("回归5 20 轮 1500 实例一次性任务全部加入成功", add_ok);
+        t_check("回归5 牺牲品 remove_task_all 精确移除 300 且从未执行",
+                victim_remove_ok && g_cont_victim_ran.load(std::memory_order_relaxed) == 0);
+        t_check("回归5 每轮每个 instance 累计次数严格 == round+1(无丢失/重复/串槽)", rounds_exact);
+        t_check("回归5 每轮跑完 task_count 与 pending_count 均归零", rounds_quiescent);
+        t_check("回归5 交替 shrink / shrink_tag 全部成功", shrink_ok);
+        m.shutdown();
+        t_check("回归5 shutdown 后 task_slots_used 归零",
+                m.memory_usage().task_slots_used == 0u);
+    }
+
+    const double reg_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_begin_reg).count();
+    std::printf("\n  [regression] 新增竞争回归段汇总: 通过 %zu / 失败 %zu / 耗时 %.2f ms\n\n",
+                t_stats::pass - pass_before, t_stats::fail - fail_before, reg_ms);
+}
 
 int main()
 {
@@ -1008,6 +1588,8 @@ int main()
         t_check("stress 全部执行", g_stress_calls.load() == k_tasks);
         t_check("stress 槽归零", m.memory_usage().task_slots_used == 0);
     }
+
+    test_concurrency_regression();
 
     return t_end("test_module_thread");
 }

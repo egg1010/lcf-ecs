@@ -164,9 +164,8 @@ private:
 			return;
 		}
 #endif
-		std::memcpy(std::assume_aligned<bitmap_align>(dst),
-		            std::assume_aligned<bitmap_align>(src),
-		            bytes);
+		// inline 位图是类内 uint64_t 成员（仅 8 字节对齐），不能用 assume_aligned<32>
+		std::memcpy(dst, src, bytes);
 	}
 
 	static constexpr size_t cache_line = 64;

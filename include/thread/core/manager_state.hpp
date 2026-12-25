@@ -214,9 +214,9 @@ inline void emit_event(core& c, task_record* task, task_event event, std::uint32
     region->observer_fn(region->observer_ctx, record);
 }
 
-inline void notify_successors(task_record* task) noexcept
+inline void notify_successors(core& c, task_record* task) noexcept
 {
-    bool changed = false;
+
     for (std::size_t i = 0; i < task->successors.size(); ++i)
     {
         task_record* successor = task->successors[i];
@@ -227,12 +227,15 @@ inline void notify_successors(task_record* task) noexcept
         if (successor->waiting_predecessors > 0)
         {
             --successor->waiting_predecessors;
-            changed = true;
+            if (successor->region != nullptr)
+            {
+                refresh_pending_contrib(successor->region, successor);
+                if (successor->waiting_predecessors == 0)
+                {
+                    notify_region_work(c, successor->region);
+                }
+            }
         }
-    }
-    if (changed && task->region != nullptr)
-    {
-        // 由调用方持有 core 锁，唤醒在调用方完成
     }
 }
 
@@ -455,8 +458,8 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
             }
             task->last_round = 0;
         }
-        // 改序 + 轮次复位让任务重新可领取, 必须唤醒, 否则空闲 worker 永久睡死。
-        notify_all(c);
+        // 改序 + 轮次复位让任务重新可领取, 只唤醒目标标签。
+        notify_region_work(c, target);
         return true;
     }
     if (retag_conflict(c, target, task))
@@ -484,7 +487,6 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
     }
     return true;
 }
-
 
 } // namespace detail
 } // namespace thread

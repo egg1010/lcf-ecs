@@ -66,7 +66,7 @@ inline bool admit_room_for(void* region_ptr) noexcept
     {
         return true;
     }
-    std::uint64_t pending = region->posts.size();
+    std::uint64_t pending = region->posts.size() - region->post_head;
     for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
     {
         if (task->in_table && !task->removed && task->count_available())
@@ -117,72 +117,71 @@ inline std::uint64_t region_pending(runtime_region* region) noexcept
     {
         return 0;
     }
-    std::uint64_t pending = region->posts.size();
-    const std::uint64_t now = now_ns();
-    for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
-    {
-        if (!task->in_table || task->removed)
-        {
-            continue;
-        }
-        if (task->is_range)
-        {
-            if (task->count_available())
-            {
-                pending += (task->chunk_count > task->chunk_done) ? (task->chunk_count - task->chunk_done) : 0;
-            }
-            continue;
-        }
-#if LCF_THREAD_COROUTINE
-        if (task->coro_active.load(std::memory_order_acquire))
-        {
-            continue;
-        }
-#endif
-        if (task->running_count > 0)
-        {
-            pending += task->running_count;
-            continue;
-        }
-        // 只计真正可提取的任务：被前驱挡住的任务在其前驱完成时由 notify_successors 计入，
-        // 否则悬空边（前驱已移出）会让 wait_idle / run_until_idle 永远等不到。
-        if (task->count_available() && task->ready(now))
-        {
-            ++pending;
-        }
-    }
-    return pending;
+    // O(1) 读增量维护的待执行单元计数与待处理投递计数，无需在锁内遍历链表。
+    const std::int64_t units = region->pending_units.load(std::memory_order_acquire);
+    const std::uint64_t ready_units = units > 0 ? static_cast<std::uint64_t>(units) : 0;
+    return ready_units + region->post_count.load(std::memory_order_acquire) +
+           region->executing_posts.load(std::memory_order_acquire);
 }
 
-inline bool pop_post(core& c, thread_state* state, post_entry& out) noexcept
+// 把 [post_head, size()) 的有效投递前移到 0 并重置游标；shrink 前也走它，保证收缩不拷贝死前缀。
+inline void compact_posts(runtime_region* region) noexcept
 {
-    (void)c;
+    if (region == nullptr || region->post_head == 0)
+    {
+        return;
+    }
+    const std::size_t remain = region->posts.size() > region->post_head
+                                   ? region->posts.size() - region->post_head
+                                   : 0;
+    for (std::size_t i = 0; i < remain; ++i)
+    {
+        region->posts[i] = std::move(region->posts[region->post_head + i]);
+    }
+    (void)region->posts.resize(remain);
+    region->post_head = 0;
+}
+
+inline bool pop_region_post(runtime_region* region, post_entry& out) noexcept
+{
+    if (region == nullptr || region->post_head >= region->posts.size())
+    {
+        return false;
+    }
+    out = std::move(region->posts[region->post_head++]);
+    region->executing_posts.fetch_add(1, std::memory_order_relaxed);
+    std::uint32_t pc = region->post_count.load(std::memory_order_relaxed);
+    while (pc > 0 && !region->post_count.compare_exchange_weak(pc, pc - 1, std::memory_order_relaxed))
+    {
+    }
+    if (region->post_head == region->posts.size())
+    {
+        (void)region->posts.resize(0);
+        region->post_head = 0;
+    }
+    else if (region->post_head >= 256 && region->post_head * 2 >= region->posts.size())
+    {
+        compact_posts(region);
+    }
+    return true;
+}
+
+inline bool pop_post(core& c, thread_state* state, post_entry& out, runtime_region*& out_region) noexcept
+{
     if (state == nullptr)
     {
         return false;
     }
     for (std::size_t i = 0; i < state->subscriptions.size(); ++i)
     {
-        runtime_region* region = find_region(c, state->subscriptions[i]);
-        if (region != nullptr && region->posts.size() != 0)
+        runtime_region* region = find_region_fast(c, state->subscriptions[i]);
+        if (region != nullptr && region->post_head < region->posts.size())
         {
-            out = std::move(region->posts[0]);
-            (void)region->posts.erase_at(0);
-            return true;
+            out_region = region;
+            return pop_region_post(region, out);
         }
     }
     return false;
-}
-
-inline bool pop_region_post(runtime_region* region, post_entry& out) noexcept
-{
-    if (region == nullptr || region->posts.size() == 0)
-    {
-        return false;
-    }
-    out = std::move(region->posts[0]);
-    (void)region->posts.erase_at(0);
-    return true;
 }
 
 inline void drain_posts_locked(core& c, std::thread::id self) noexcept
@@ -195,7 +194,7 @@ inline claim pick_claim(core& c, thread_state* state, runtime_region** chosen_re
 {
     for (std::size_t i = 0; i < state->subscriptions.size(); ++i)
     {
-        runtime_region* region = find_region(c, state->subscriptions[i]);
+        runtime_region* region = find_region_fast(c, state->subscriptions[i]);
         if (region == nullptr)
         {
             continue;
@@ -270,80 +269,105 @@ inline execute_result run_claim_body(core& c, claim& unit, execute_result* chain
     return outcome;
 }
 
-inline void idle_wait(core& c, std::unique_lock<std::recursive_mutex>& lock) noexcept
+inline void idle_wait(core& c, std::unique_lock<std::recursive_mutex>& lock, thread_state* state = nullptr,
+                      runtime_region* fallback_region = nullptr) noexcept
 {
-    // 停帧等待必须有谓词 + 有界兜底: 任何漏掉的 notify 都不能让 worker 永久睡死。
-    const std::uint64_t seq = c.idle_epoch.load(std::memory_order_acquire);
-    const auto changed = [&c, seq]() noexcept {
-        return !c.frame_parked || c.shutting_down.load(std::memory_order_acquire) ||
-               c.idle_epoch.load(std::memory_order_acquire) != seq;
-    };
-    if (c.frame_parked)
+    // 单订阅 worker（或指定 fallback 的驱动循环）睡在对应 region->cv 上：
+    // 用同一把 lock（c.mutex）作谓词判读与睡眠交接，与 notify_region_work/notify_all 持 c.mutex 配对，绝无丢唤醒；
+    // 其它标签的普通任务投递只通知其自身 region->cv，不会唤醒本 worker。
+    runtime_region* sub = fallback_region;
+    if (state != nullptr && state->subscriptions.size() != 1)
     {
-        c.cv.wait_for(lock, std::chrono::milliseconds(2), changed);
-        return;
+        sub = nullptr;
     }
-    const std::uint64_t start = now_ns();
-    lock.unlock();
-    bool woke = false;
-    while (now_ns() - start < 5000)
+    else if (sub == nullptr && state != nullptr)
     {
-        if (c.idle_epoch.load(std::memory_order_acquire) != seq ||
-            c.shutting_down.load(std::memory_order_acquire))
-        {
-            woke = true;
-            break;
-        }
-        std::this_thread::yield();
+        sub = find_region_fast(c, state->subscriptions[0]);
     }
-    while (!woke && now_ns() - start < 55000)
+
+    if (sub != nullptr)
     {
-        if (c.idle_epoch.load(std::memory_order_acquire) != seq ||
-            c.shutting_down.load(std::memory_order_acquire))
+        if (!c.frame_parked)
         {
-            woke = true;
-            break;
-        }
-        std::this_thread::yield();
-    }
-    lock.lock();
-    if (!woke)
-    {
-        if (c.frame_parked)
-        {
-            c.cv.wait_for(lock, std::chrono::milliseconds(2), changed);
-        }
-        else
-        {
-#if LCF_THREAD_COROUTINE
-            thread_timer_context& tc = timer_context();
-            if (tc.wheel.size() != 0)
+            // 非停帧模式保留极短自适应自旋窗口（仅看本标签序号，不全局自旋），平衡唤醒延迟与功耗。
+            const std::uint64_t seq0 = sub->wake_seq.load(std::memory_order_acquire);
+            const std::uint64_t start = now_ns();
+            lock.unlock();
+            while (now_ns() - start < 5000)
             {
-                const std::uint64_t now = now_ns();
-                if (tc.wheel.advance(now) != 0)
+                if (sub->wake_seq.load(std::memory_order_acquire) != seq0 ||
+                    c.shutting_down.load(std::memory_order_acquire))
                 {
+                    lock.lock();
                     return;
                 }
-                const std::uint64_t next = tc.wheel.next_expire_ns();
-                if (next != 0)
-                {
-                    const std::uint64_t delta = next > now ? next - now : 0;
-                    c.cv.wait_for(lock, std::chrono::nanoseconds(delta > 1000000000u ? 1000000000u : delta));
-                }
-                else
-                {
-                    c.cv.wait_for(lock, std::chrono::microseconds(1000));
-                }
+                std::this_thread::yield();
             }
-            else
+            lock.lock();
+        }
+        const std::uint64_t seq = sub->wake_seq.load(std::memory_order_acquire);
+        const std::uint64_t control_seq = c.idle_epoch.load(std::memory_order_acquire);
+        const auto changed = [&c, sub, seq, control_seq]() noexcept {
+            return c.shutting_down.load(std::memory_order_acquire) ||
+                   sub->wake_seq.load(std::memory_order_acquire) != seq ||
+                   c.idle_epoch.load(std::memory_order_acquire) != control_seq;
+        };
+        sub->sleepers.fetch_add(1, std::memory_order_seq_cst);
+#if LCF_THREAD_COROUTINE
+        thread_timer_context& tc = timer_context();
+        if (tc.wheel.size() != 0)
+        {
+            const std::uint64_t now = now_ns();
+            if (tc.wheel.advance(now) != 0)
             {
-                c.cv.wait_for(lock, std::chrono::microseconds(1000));
+                sub->sleepers.fetch_sub(1, std::memory_order_seq_cst);
+                return;
             }
-#else
-            c.cv.wait_for(lock, std::chrono::microseconds(1000));
+            const std::uint64_t next = tc.wheel.next_expire_ns();
+            if (next != 0)
+            {
+                const std::uint64_t delta = next > now ? next - now : 0;
+                sub->cv.wait_for(lock, std::chrono::nanoseconds(delta > 2000000u ? 2000000u : delta), changed);
+                sub->sleepers.fetch_sub(1, std::memory_order_seq_cst);
+                return;
+            }
+        }
 #endif
+        sub->cv.wait_for(lock, std::chrono::milliseconds(2), changed);
+        sub->sleepers.fetch_sub(1, std::memory_order_seq_cst);
+        return;
+    }
+
+    if (state != nullptr && state->subscriptions.size() > 1)
+    {
+        // 先置标志再读 idle_epoch（同持 c.mutex），通知方随后可见并广播 c.cv。
+        c.has_multi_sub_workers.store(true, std::memory_order_release);
+    }
+    const std::uint64_t seq = c.idle_epoch.load(std::memory_order_acquire);
+    const auto changed = [&c, seq]() noexcept {
+        return c.shutting_down.load(std::memory_order_acquire) || !c.frame_parked ||
+               c.idle_epoch.load(std::memory_order_acquire) != seq;
+    };
+    if (!c.frame_parked)
+    {
+        const std::uint64_t start = now_ns();
+        lock.unlock();
+        while (now_ns() - start < 5000)
+        {
+            if (changed())
+            {
+                lock.lock();
+                return;
+            }
+            std::this_thread::yield();
+        }
+        lock.lock();
+        if (changed())
+        {
+            return;
         }
     }
+    c.cv.wait_for(lock, std::chrono::milliseconds(2), changed);
 }
 
 inline void safe_point_all(core& c, thread_state* state) noexcept
@@ -354,7 +378,7 @@ inline void safe_point_all(core& c, thread_state* state) noexcept
     }
     for (std::size_t i = 0; i < state->subscriptions.size(); ++i)
     {
-        runtime_region* subscribed = find_region(c, state->subscriptions[i]);
+        runtime_region* subscribed = find_region_fast(c, state->subscriptions[i]);
         if (subscribed == nullptr || state->thread_index >= subscribed->epoch_capacity)
         {
             continue;
@@ -373,6 +397,7 @@ inline void worker_loop(core& c, thread_state* state) noexcept
 {
     current_thread = state;
     current_core = &c;
+    tls_heap_lane = &heap_lanes()[static_cast<std::size_t>(c.heap_lane_id) & 15u];
 #if LCF_THREAD_COROUTINE
     timer_context_enter(c);
 #endif
@@ -396,11 +421,15 @@ inline void worker_loop(core& c, thread_state* state) noexcept
             break;
         }
         post_entry post;
-        if (pop_post(c, state, post))
+        runtime_region* post_region = nullptr;
+        if (pop_post(c, state, post, post_region))
         {
             lock.unlock();
             post.body();
             lock.lock();
+            post_region->executing_posts.fetch_sub(1, std::memory_order_release);
+            c.cv.notify_all();
+            post_region->cv.notify_all();
             continue;
         }
         runtime_region* region = nullptr;
@@ -452,7 +481,7 @@ inline void worker_loop(core& c, thread_state* state) noexcept
             finalize_chain_claim(c, unit, chain_outcomes);
             continue;
         }
-        idle_wait(c, lock);
+        idle_wait(c, lock, state);
     }
     lock.unlock();
     if (state->hooks.on_stop != nullptr)
@@ -481,6 +510,7 @@ inline void worker_loop(core& c, thread_state* state) noexcept
     }
     current_thread = nullptr;
     current_core = nullptr;
+    tls_heap_lane = nullptr;
 }
 
 inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, bool one_unit, bool until_idle) noexcept
@@ -492,8 +522,10 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
     thread_state* prev_thread = current_thread;
     core* prev_core = current_core;
     task_record* prev_task = current_task;
+    heap_lane* const prev_lane = tls_heap_lane;
     current_thread = nullptr;
     current_core = &c;
+    tls_heap_lane = &heap_lanes()[static_cast<std::size_t>(c.heap_lane_id) & 15u];
 #if LCF_THREAD_COROUTINE
     timer_context_enter(c);
 #endif
@@ -504,6 +536,8 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
     {
         current_thread = prev_thread;
         current_core = prev_core;
+        current_task = prev_task;
+        tls_heap_lane = prev_lane;
         return false;
     }
     region->external_owner = true;
@@ -538,6 +572,9 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
             lock.unlock();
             post.body();
             lock.lock();
+            region->executing_posts.fetch_sub(1, std::memory_order_release);
+            c.cv.notify_all();
+            region->cv.notify_all();
             did = true;
             continue;
         }
@@ -558,7 +595,7 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
                 {
                     break;
                 }
-                c.cv.wait_for(lock, std::chrono::microseconds(200));
+                idle_wait(c, lock, nullptr, region);
                 continue;
             }
             idle_wait(c, lock);
@@ -612,6 +649,7 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
     current_thread = prev_thread;
     current_core = prev_core;
     current_task = prev_task;
+    tls_heap_lane = prev_lane;
     return did;
 }
 
@@ -859,6 +897,19 @@ inline operating_message add_task_locked(core& c, runtime_region* region, const 
                 return make_om(om_err_out_of_memory.code);
             }
             ++c.successor_links;
+            if (predecessor->edges_released)
+            {
+                // 前驱本轮边已释放过，新加的这条边立即抵消，避免后继永久等待。
+                if (task->waiting_predecessors > 0)
+                {
+                    --task->waiting_predecessors;
+                }
+                refresh_pending_contrib(region, task);
+                if (task->waiting_predecessors == 0)
+                {
+                    notify_region_work(c, region);
+                }
+            }
         }
     }
     if (coro_task)
@@ -869,27 +920,13 @@ inline operating_message add_task_locked(core& c, runtime_region* region, const 
     {
         async_ops::assign_producer(*async_target, task->id);
     }
-    {
-        table_block* draft = clone_active(region);
-        if (draft != nullptr)
-        {
-            capture_region_table(region, draft);
-            if (region->block_alloc.push_back(draft))
-            {
-                publish_region(c, region, draft);
-            }
-            else
-            {
-                heap_release_object(draft);
-            }
-        }
-    }
+    sync_active_table(region);
     emit_event(c, task, task_event::added);
     if (out != nullptr)
     {
         *out = task;
     }
-    notify_all(c);
+    notify_region_work(c, region);
     return operating_message{};
 }
 } // namespace detail

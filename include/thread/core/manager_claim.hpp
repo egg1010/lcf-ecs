@@ -31,10 +31,13 @@ inline void detach_task(core& c, task_record* task) noexcept
     if (!task->edges_released)
     {
         task->edges_released = true;
-        notify_successors(task);
+        notify_successors(c, task);
     }
     release_parent(task);
-    notify_all(c);
+    if (task->region != nullptr)
+    {
+        notify_region_work(c, task->region);
+    }
 }
 
 inline void remove_task_locked(core& c, runtime_region* region, task_record* task) noexcept
@@ -58,9 +61,7 @@ inline void complete_execution(core& c, task_record* task, bool cancelled_run) n
     task->executed += 1;
     task->waiting_predecessors = task->config.after_count;
     task->edges_released = false;
-    const bool remove = task->removed || !task_available(task->config, task->executed) ||
-                        (!task->config.long_running && task->config.period_ns == 0 &&
-                         task->config.execution_count != 0);
+    const bool remove = task->removed || !task_available(task->config, task->executed);
     if (region != nullptr && task->in_table)
     {
         if (remove)
@@ -78,9 +79,10 @@ inline void complete_execution(core& c, task_record* task, bool cancelled_run) n
             {
                 task->ready_at_ns = 0;
             }
+            notify_successors(c, task);
+            task->edges_released = true;
         }
     }
-    notify_successors(task);
     release_parent(task);
     if (task->has_pending_retag)
     {
@@ -90,8 +92,16 @@ inline void complete_execution(core& c, task_record* task, bool cancelled_run) n
     {
         region->completed += 1;
     }
+    if (region != nullptr)
+    {
+        refresh_pending_contrib(region, task);
+        sync_active_table(region);
+    }
     emit_event(c, task, cancelled_run ? task_event::cancelled : task_event::finished, 0);
-    notify_all(c);
+    if (region != nullptr)
+    {
+        notify_region_work(c, region);
+    }
 }
 
 inline void complete_range(core& c, task_record* task) noexcept
@@ -100,9 +110,7 @@ inline void complete_range(core& c, task_record* task) noexcept
     task->executed += 1;
     task->waiting_predecessors = task->config.after_count;
     task->edges_released = false;
-    const bool remove = task->removed || !task_available(task->config, task->executed) ||
-                        (!task->config.long_running && task->config.period_ns == 0 &&
-                         task->config.execution_count != 0);
+    const bool remove = task->removed || !task_available(task->config, task->executed);
     if (region != nullptr && task->in_table)
     {
         if (remove)
@@ -115,9 +123,10 @@ inline void complete_range(core& c, task_record* task) noexcept
             task->chunk_done = 0;
             task->last_round = 0;
             task->ready_at_ns = task->config.period_ns > 0 ? now_ns() + task->config.period_ns : 0;
+            notify_successors(c, task);
+            task->edges_released = true;
         }
     }
-    notify_successors(task);
     release_parent(task);
     if (task->has_pending_retag)
     {
@@ -127,8 +136,16 @@ inline void complete_range(core& c, task_record* task) noexcept
     {
         region->completed += 1;
     }
+    if (region != nullptr)
+    {
+        refresh_pending_contrib(region, task);
+        sync_active_table(region);
+    }
     emit_event(c, task, task_event::finished, 0);
-    notify_all(c);
+    if (region != nullptr)
+    {
+        notify_region_work(c, region);
+    }
 }
 
 // 归还已移除任务的槽位：只回收没有任何引用者的记录。
@@ -198,19 +215,9 @@ inline void reclaim_removed_tasks(core& c) noexcept
     c.reclaim_queue.resize(keep);
     if (released)
     {
-        // 已发布的表快照可能还指着被回收的记录，重新捕获一遍。
         for (std::size_t i = 0; i < c.regions.size(); ++i)
         {
-            runtime_region* region = c.regions[i];
-            if (region == nullptr)
-            {
-                continue;
-            }
-            table_block* block = region->active.load(std::memory_order_acquire);
-            if (block != nullptr)
-            {
-                capture_region_table(region, block);
-            }
+            sync_active_table(c.regions[i]);
         }
     }
 }
@@ -378,12 +385,14 @@ inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) no
                             out.chunk_end = task->range.end;
                             task->next_chunk = task->chunk_count;
                             task->running_count += 1;
+                            refresh_pending_contrib(region, task);
                             region->ordered_running = 1;
                             return out;
                         }
                         task->last_round = region->round;
                         task->running = true;
                         task->running_count += 1;
+                        refresh_pending_contrib(region, task);
                         region->cursor = static_cast<std::int64_t>(index);
                         region->cursor_task = task;
                         out.task = task;
@@ -401,6 +410,7 @@ inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) no
                                 next->last_round = region->round;
                                 next->running = true;
                                 next->running_count += 1;
+                                refresh_pending_contrib(region, next);
                                 out.chain[out.chain_count++] = next;
                                 ++chain_index;
                                 region->cursor = static_cast<std::int64_t>(chain_index);
@@ -504,6 +514,7 @@ inline claim claim_random(core& c, runtime_region* region) noexcept
             best->last_round = region->round;
             best->running = true;
             best->running_count += 1;
+            refresh_pending_contrib(region, best);
             out.task = best;
             out.chain[0] = best;
             out.chain_count = 1;
@@ -530,6 +541,10 @@ inline claim claim_random(core& c, runtime_region* region) noexcept
 inline claim claim_range_chunk(core& c, runtime_region* region) noexcept
 {
     claim out;
+    if (region == nullptr || region->range_count == 0)
+    {
+        return out;
+    }
     const std::uint64_t now = now_ns();
     for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
     {
@@ -553,6 +568,7 @@ inline claim claim_range_chunk(core& c, runtime_region* region) noexcept
         task->next_chunk += 1;
         task->last_round = region->round;
         task->running_count += 1;
+        refresh_pending_contrib(region, task);
         out.task = task;
         out.is_chunk = true;
         out.chunk_begin = task->range.begin + chunk * task->chunk_size;
@@ -631,6 +647,7 @@ inline claim claim_resume_coro(core& c, runtime_region* region, std::uint64_t no
             task->coro.deadline_ns.store(0, std::memory_order_release);
             task->running = true;
             task->running_count += 1;
+            refresh_pending_contrib(region, task);
             out.task = task;
             out.resume_coro = true;
             out.chain[0] = task;
@@ -846,6 +863,7 @@ inline claim claim_via_strategy(core& c, runtime_region* region, thread_state* s
         out.chunk_begin = out.task->range.begin;
         out.chunk_end = out.task->range.end;
         out.task->next_chunk = out.task->chunk_count;
+        refresh_pending_contrib(region, out.task);
         // next() 内部已经 try_claim 过, running_count 不能再加一次, 否则收尾只减一次永远归不了零。
         region->ordered_running = 1;
         out.ordered = true;
@@ -917,7 +935,11 @@ inline claim claim_one(core& c, runtime_region* region, thread_state* state, boo
     {
         return result;
     }
-    return claim_resume_coro(c, region, now);
+    if (region->has_coro_tasks)
+    {
+        return claim_resume_coro(c, region, now);
+    }
+    return claim{};
 }
 
 struct execute_result
@@ -1064,7 +1086,11 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             {
                 apply_retag(c, task);
             }
-            notify_all(c);
+            refresh_pending_contrib(task->region, task);
+            if (task->region != nullptr)
+            {
+                notify_region_work(c, task->region);
+            }
         }
         return;
     }
@@ -1087,7 +1113,11 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             }
             task->running = false;
             finish_ordered();
-            notify_all(c);
+            if (task->region != nullptr)
+            {
+                refresh_pending_contrib(task->region, task);
+                notify_region_work(c, task->region);
+            }
             return;
         }
         if (!task->coro_active.load(std::memory_order_acquire) || outcome.completed || cancelled)
@@ -1142,7 +1172,11 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             }
         }
 #endif
-        notify_all(c);
+        if (task->region != nullptr)
+        {
+            refresh_pending_contrib(task->region, task);
+            notify_region_work(c, task->region);
+        }
         return;
     }
 #else
@@ -1168,7 +1202,11 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
                 task->region->cursor_task = nullptr;
             }
             finish_ordered();
-            notify_all(c);
+            if (task->region != nullptr)
+            {
+                refresh_pending_contrib(task->region, task);
+                notify_region_work(c, task->region);
+            }
             return;
         }
         if (unit.ordered && task->region != nullptr && task->region->ordered_running > 0)
@@ -1221,8 +1259,11 @@ inline bool finalize_chain_claim(core& c, claim& unit, execute_result* outcomes)
     {
         --claimed_region->ordered_running;
     }
-    // 上面几步让工作重新可领取, 必须唤醒; 否则停在 cv 上的 worker 永久睡死。
-    notify_all(c);
+    // 上面 complete_execution 已逐任务唤醒本标签；这里兜底唤醒本标签覆盖 sliced 未结分支。
+    if (claimed_region != nullptr)
+    {
+        notify_region_work(c, claimed_region);
+    }
     return true;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <condition_variable>
 // thread 模块内部实现：管理器核心状态、任务记录、区域与线程状态。
 
 #include "../base/thread_types.hpp"
@@ -53,27 +54,117 @@ inline std::mutex& thread_heap_mutex() noexcept
     return mutex;
 }
 
-template <typename T, typename... Args>
-inline T* heap_allocate_object(Args&&... args) noexcept
+// 16 条独立分配通道：不同 core / 不同线程默认分流到不同 lane，消除全局单锁竞争；
+// 每次分配的头部记录所属 lane，释放时按归属 lane 加锁归还，跨线程释放安全。
+struct heap_lane
 {
+    ::memory::layered_allocator alloc;
+    std::mutex mtx;
+};
+
+inline heap_lane* heap_lanes() noexcept
+{
+    static heap_lane lanes[16];
+    return lanes;
+}
+
+inline thread_local heap_lane* tls_heap_lane = nullptr;
+
+inline std::uint32_t next_heap_lane_index() noexcept
+{
+    static std::atomic<std::uint32_t> counter{0};
+    return counter.fetch_add(1, std::memory_order_relaxed) & 15u;
+}
+
+inline heap_lane* current_heap_lane() noexcept
+{
+    if (tls_heap_lane != nullptr)
+    {
+        return tls_heap_lane;
+    }
+    const std::size_t h = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    return &heap_lanes()[h & 15u];
+}
+
+struct heap_header
+{
+    ::memory::layered_allocator* alloc;
+    std::mutex* mtx;
+};
+
+constexpr std::size_t heap_header_bytes(std::size_t align) noexcept
+{
+    std::size_t bytes = 16;
+    while (bytes < align)
+    {
+        bytes *= 2;
+    }
+    return bytes;
+}
+
+inline void* heap_alloc_lane_raw(std::size_t bytes, std::size_t align) noexcept
+{
+    heap_lane* lane = current_heap_lane();
+    const std::size_t hdr = heap_header_bytes(align < 16 ? 16 : align);
     void* memory = nullptr;
     {
-        std::lock_guard<std::mutex> lock(thread_heap_mutex());
-        ::memory::layered_allocator& allocator = thread_heap_allocator();
-        if constexpr (alignof(T) > ::memory::base_alignment)
+        std::lock_guard<std::mutex> lock(lane->mtx);
+        if (align > ::memory::base_alignment)
         {
-            memory = allocator.acquire_aligned(sizeof(T), alignof(T));
+            memory = lane->alloc.acquire_aligned(bytes + hdr, align);
         }
         else
         {
-            memory = allocator.acquire_sized<sizeof(T)>();
+            memory = lane->alloc.acquire(bytes + hdr);
         }
     }
     if (memory == nullptr)
     {
         return nullptr;
     }
-    return new (memory) T(std::forward<Args>(args)...);
+    heap_header* header = new (memory) heap_header{&lane->alloc, &lane->mtx};
+    (void)header;
+    return static_cast<char*>(memory) + hdr;
+}
+
+inline void heap_free_lane_raw(void* pointer, std::size_t align) noexcept
+{
+    if (pointer == nullptr)
+    {
+        return;
+    }
+    const std::size_t hdr = heap_header_bytes(align < 16 ? 16 : align);
+    void* base = static_cast<char*>(pointer) - hdr;
+    heap_header* header = static_cast<heap_header*>(base);
+    ::memory::layered_allocator* alloc = header->alloc;
+    std::mutex* mtx = header->mtx;
+    std::lock_guard<std::mutex> lock(*mtx);
+    alloc->hard_delete(base);
+}
+
+template <typename T, typename... Args>
+inline T* heap_allocate_object(Args&&... args) noexcept
+{
+    constexpr std::size_t align = alignof(T) < 16 ? 16 : alignof(T);
+    void* memory = nullptr;
+    heap_lane* lane = current_heap_lane();
+    {
+        std::lock_guard<std::mutex> lock(lane->mtx);
+        if constexpr (alignof(T) > ::memory::base_alignment)
+        {
+            memory = lane->alloc.acquire_aligned(sizeof(T) + heap_header_bytes(align), alignof(T));
+        }
+        else
+        {
+            memory = lane->alloc.template acquire_sized<sizeof(T) + heap_header_bytes(align)>();
+        }
+    }
+    if (memory == nullptr)
+    {
+        return nullptr;
+    }
+    new (memory) heap_header{&lane->alloc, &lane->mtx};
+    return new (static_cast<char*>(memory) + heap_header_bytes(align)) T(std::forward<Args>(args)...);
 }
 
 template <typename T>
@@ -82,8 +173,7 @@ inline void heap_release_object(T* pointer) noexcept
     if (pointer != nullptr)
     {
         pointer->~T();
-        std::lock_guard<std::mutex> lock(thread_heap_mutex());
-        thread_heap_allocator().hard_delete(pointer);
+        heap_free_lane_raw(pointer, alignof(T));
     }
 }
 
@@ -94,19 +184,7 @@ inline T* heap_allocate_array(std::size_t count) noexcept
     {
         return nullptr;
     }
-    void* memory = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(thread_heap_mutex());
-        ::memory::layered_allocator& allocator = thread_heap_allocator();
-        if constexpr (alignof(T) > ::memory::base_alignment)
-        {
-            memory = allocator.acquire_aligned(count * sizeof(T), alignof(T));
-        }
-        else
-        {
-            memory = allocator.acquire(count * sizeof(T));
-        }
-    }
+    void* memory = heap_alloc_lane_raw(count * sizeof(T), alignof(T));
     if (memory == nullptr)
     {
         return nullptr;
@@ -130,8 +208,7 @@ inline void heap_release_array(T* pointer, std::size_t count) noexcept
     {
         pointer[i].~T();
     }
-    std::lock_guard<std::mutex> lock(thread_heap_mutex());
-    thread_heap_allocator().hard_delete(pointer);
+    heap_free_lane_raw(pointer, alignof(T));
 }
 
 template <typename T>
@@ -386,6 +463,12 @@ struct runtime_region
     std::uint32_t threads = 0;
     std::uint32_t coro_threads = 0;
     bool has_coro_tasks = false;
+    bool has_range_tasks = false;
+    std::uint32_t range_count = 0;
+    bool has_periodic_tasks = false;
+    std::atomic<std::int64_t> pending_units{0};
+    std::atomic<std::uint32_t> post_count{0};
+    std::atomic<std::uint32_t> executing_posts{0};
     std::uint64_t completed = 0;
     std::uint64_t next_order = 1;
     dyn_array<shard_line> shards;
@@ -409,10 +492,15 @@ struct runtime_region
     void (*observer_fn)(void*, const task_event_record&) noexcept = nullptr;
     dyn_array<post_entry> posts;
     std::uint32_t post_capacity = 256;
+    std::uint32_t post_head = 0;
     dyn_array<key_slot> key_slots;
     std::uint32_t key_tasks = 0;
     std::uint32_t key_live = 0;
     task_record* cursor_task = nullptr;
+    std::condition_variable_any cv;
+    std::mutex sleep_mutex;
+    std::atomic<std::uint32_t> sleepers{0};
+    std::atomic<std::uint64_t> wake_seq{0};
 
     [[nodiscard]] task_record* at_index(std::int64_t index) noexcept;
     [[nodiscard]] std::int64_t index_of(const task_record* task) const noexcept;
@@ -445,6 +533,7 @@ public:
     std::uint32_t running_count = 0;
     std::uint64_t executed = 0;
     std::uint32_t waiting_predecessors = 0;
+    std::uint64_t pending_contrib = 0;
     dyn_array<task_record*> successors;
     task_record* prev = nullptr;
     task_record* next = nullptr;
@@ -713,10 +802,84 @@ inline void region_key_unindex(runtime_region* region, task_record* task) noexce
     {
         return nullptr;
     }
-    const table_block* block = region->active.load(std::memory_order_acquire);
-    return block != nullptr ? block->head : region->head;
+    return region->head;
 }
 
+// 与 region_pending 单任务口径一致：非周期任务的计数在锁内变化时增量同步到 pending_units，
+// 外部查询无需持锁扫描链表。
+inline std::uint64_t task_pending_now(task_record* task, std::uint64_t now) noexcept
+{
+    if (task == nullptr || !task->in_table || task->removed)
+    {
+        return 0;
+    }
+    if (task->is_range)
+    {
+        if (!task->count_available())
+        {
+            return 0;
+        }
+        return task->chunk_count > task->chunk_done ? (task->chunk_count - task->chunk_done) : 0;
+    }
+#if LCF_THREAD_COROUTINE
+    if (task->coro_active.load(std::memory_order_acquire))
+    {
+        return 0;
+    }
+#endif
+    if (task->running_count > 0)
+    {
+        return task->running_count;
+    }
+    if (task->count_available() && task->ready(now))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+inline void refresh_pending_contrib(runtime_region* region, task_record* task) noexcept
+{
+    if (region == nullptr || task == nullptr)
+    {
+        return;
+    }
+    const std::uint64_t now_v = task_pending_now(task, now_ns());
+    const std::int64_t old_v = static_cast<std::int64_t>(task->pending_contrib);
+    const std::int64_t new_v = static_cast<std::int64_t>(now_v);
+    task->pending_contrib = now_v;
+    if (old_v != new_v)
+    {
+        region->pending_units.fetch_add(new_v - old_v, std::memory_order_relaxed);
+    }
+}
+
+// 原地同步快照头字段：表块对象地址终身不变，链表节点只改 head 指针即可被快照读侧看到，
+// 无需每次克隆整表或退役旧块。
+inline void sync_active_table(runtime_region* region) noexcept
+{
+    if (region == nullptr)
+    {
+        return;
+    }
+    table_block* block = region->active.load(std::memory_order_acquire);
+    if (block == nullptr)
+    {
+        return;
+    }
+    block->head = region->head;
+    block->tail = region->tail;
+    block->task_entries = region->task_entries;
+    block->ordered_running = region->ordered_running;
+    block->cursor = region->cursor;
+    block->round = region->round;
+    block->completed = region->completed;
+    block->next_order = region->next_order;
+    block->shard_count = region->shard_count;
+    block->has_coro_tasks = region->has_coro_tasks;
+}
+
+inline void notify_region_work(core& c, runtime_region* region) noexcept;
 struct planned_layout
 {
     std::uint64_t serial = 0;
@@ -1193,6 +1356,11 @@ struct core
     dyn_array<task_record*> reclaim_queue;
     dyn_array<task_record*> retag_pending;
     std::uint32_t successor_links = 0;
+    int heap_lane_id = 0;
+    std::atomic<runtime_region*> tag_map[129]{};
+    std::atomic<runtime_region*> notify_regions[256]{};
+    std::atomic<std::uint32_t> notify_region_count{0};
+    std::atomic<bool> has_multi_sub_workers{false};
 };
 
 inline void capture_region_table(runtime_region* region, table_block* block) noexcept;
@@ -1226,23 +1394,46 @@ inline void scrub_task_references(core& c, task_record* target) noexcept
 
 inline void notify_all(core& c) noexcept
 {
+    // 锁 c.mutex（递归锁，已持有也可安全重入）保证与任何 CV 的 wait_for(lock, ...) 不丢唤醒；
+    // 只递增全局控制序号并唤醒睡眠者，不再克隆表块或遍历改 region->version。
     std::lock_guard<std::recursive_mutex> lock(c.mutex);
-    ++c.epoch;
-    c.version.fetch_add(1, std::memory_order_release);
-    for (std::size_t i = 0; i < c.regions.size(); ++i)
+    c.idle_epoch.fetch_add(1, std::memory_order_seq_cst);
+    c.cv.notify_all();
+    const std::size_t size = c.regions.size();
+    for (std::size_t i = 0; i < size; ++i)
     {
-        if (c.regions[i] != nullptr)
+        runtime_region* region = c.regions[i];
+        if (region != nullptr)
         {
-            c.regions[i]->version.fetch_add(1, std::memory_order_release);
-            table_block* block = c.regions[i]->active.load(std::memory_order_relaxed);
-            if (block != nullptr)
+            region->wake_seq.fetch_add(1, std::memory_order_release);
+            if (region->sleepers.load(std::memory_order_seq_cst) != 0)
             {
-                capture_region_table(c.regions[i], block);
+                region->cv.notify_all();
             }
         }
     }
-    c.idle_epoch.fetch_add(1, std::memory_order_release);
-    c.cv.notify_all();
+}
+
+// 唤醒指定标签的等待者（内部持递归锁 c.mutex，与 region->cv 睡眠使用的 lock 同一把锁配对，绝不丢唤醒）：
+// 只递增本标签 wake_seq、无本标签睡眠者时不进 CV、不碰其它标签，也不克隆表块；若存在多订阅 worker 同步通知 c.cv。
+inline void notify_region_work(core& c, runtime_region* region) noexcept
+{
+    if (region == nullptr)
+    {
+        return;
+    }
+    std::lock_guard<std::recursive_mutex> lock(c.mutex);
+    sync_active_table(region);
+    region->wake_seq.fetch_add(1, std::memory_order_release);
+    if (region->sleepers.load(std::memory_order_seq_cst) != 0)
+    {
+        region->cv.notify_all();
+    }
+    if (c.has_multi_sub_workers.load(std::memory_order_acquire))
+    {
+        c.idle_epoch.fetch_add(1, std::memory_order_release);
+        c.cv.notify_all();
+    }
 }
 
 inline table_block* clone_active(runtime_region* region) noexcept
@@ -1414,6 +1605,10 @@ inline bool thread_has_timers() noexcept
 
 inline runtime_region* find_region(core& c, int tag_id) noexcept
 {
+    if (tag_id > 0 && tag_id <= 128)
+    {
+        return c.tag_map[tag_id].load(std::memory_order_acquire);
+    }
     for (std::size_t i = 0; i < c.regions.size(); ++i)
     {
         if (c.regions[i]->tag_id == tag_id)
@@ -1492,7 +1687,32 @@ inline runtime_region* ensure_region(core& c, int tag_id, execution_mode mode = 
         heap_release_object(region);
         return nullptr;
     }
+    if (region->tag_id > 0 && region->tag_id <= 128)
+    {
+        c.tag_map[region->tag_id].store(region, std::memory_order_release);
+    }
+    const std::uint32_t notify_idx = c.notify_region_count.load(std::memory_order_relaxed);
+    if (notify_idx < 256)
+    {
+        c.notify_regions[notify_idx].store(region, std::memory_order_release);
+        c.notify_region_count.store(notify_idx + 1, std::memory_order_release);
+    }
     return region;
+}
+
+[[nodiscard]] inline runtime_region* find_region_fast(core& c, int tag_id) noexcept
+{
+    if (tag_id > 0 && tag_id <= 128)
+    {
+        runtime_region* region = c.tag_map[tag_id].load(std::memory_order_acquire);
+        if (region != nullptr)
+        {
+            return region;
+        }
+        return nullptr;
+    }
+    std::lock_guard<std::recursive_mutex> lock(c.mutex);
+    return find_region(c, tag_id);
 }
 
 inline runtime_region* ensure_runtime_tag(core& c, std::string_view name, execution_mode mode,
@@ -1532,6 +1752,14 @@ inline void link_tail(runtime_region* region, task_record* task) noexcept
     region->tail = task;
     task->in_table = true;
     ++region->task_entries;
+    region->version.fetch_add(1, std::memory_order_release);
+    if (task->is_range)
+    {
+        ++region->range_count;
+        region->has_range_tasks = true;
+    }
+    refresh_pending_contrib(region, task);
+    sync_active_table(region);
 }
 
 inline void link_head(runtime_region* region, task_record* task) noexcept
@@ -1550,6 +1778,14 @@ inline void link_head(runtime_region* region, task_record* task) noexcept
     region->head = task;
     task->in_table = true;
     ++region->task_entries;
+    region->version.fetch_add(1, std::memory_order_release);
+    if (task->is_range)
+    {
+        ++region->range_count;
+        region->has_range_tasks = true;
+    }
+    refresh_pending_contrib(region, task);
+    sync_active_table(region);
 }
 
 inline void link_at(runtime_region* region, task_record* task, std::uint32_t position) noexcept
@@ -1585,6 +1821,14 @@ inline void link_at(runtime_region* region, task_record* task, std::uint32_t pos
     current->prev = task;
     task->in_table = true;
     ++region->task_entries;
+    region->version.fetch_add(1, std::memory_order_release);
+    if (task->is_range)
+    {
+        ++region->range_count;
+        region->has_range_tasks = true;
+    }
+    refresh_pending_contrib(region, task);
+    sync_active_table(region);
 }
 
 inline void unlink_task(runtime_region* region, task_record* task) noexcept
@@ -1619,6 +1863,14 @@ inline void unlink_task(runtime_region* region, task_record* task) noexcept
     }
     region->cursor = -1;
     region->cursor_task = nullptr;
+    region->version.fetch_add(1, std::memory_order_release);
+    if (task->is_range && region->range_count > 0)
+    {
+        --region->range_count;
+    }
+    region->has_range_tasks = region->range_count != 0;
+    refresh_pending_contrib(region, task);
+    sync_active_table(region);
 }
 
 struct core_access;
@@ -2058,6 +2310,7 @@ public:
         }
         task->running = true;
         task->running_count += 1;
+        detail::refresh_pending_contrib(region_, task);
         task->last_round = region_->round;
         return true;
     }

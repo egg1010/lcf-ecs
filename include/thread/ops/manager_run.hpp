@@ -484,8 +484,7 @@ inline tag_stats manager::stats() noexcept
     }
     out.threads = region->threads;
     out.pending = static_cast<std::uint32_t>(detail::region_pending(region));
-    const detail::table_block* active = region->active.load(std::memory_order_acquire);
-    out.completed = active != nullptr ? active->completed : region->completed;
+    out.completed = region->completed;
     return out;
 }
 
@@ -510,8 +509,7 @@ inline tag_stats manager::stats_runtime(std::string_view tag_name) noexcept
     }
     out.threads = region->threads;
     out.pending = static_cast<std::uint32_t>(detail::region_pending(region));
-    const detail::table_block* active = region->active.load(std::memory_order_acquire);
-    out.completed = active != nullptr ? active->completed : region->completed;
+    out.completed = region->completed;
     return out;
 }
 
@@ -628,6 +626,7 @@ inline operating_message manager::shrink() noexcept
     {
         if (c->regions[i] != nullptr)
         {
+            detail::compact_posts(c->regions[i]);
             c->regions[i]->posts.shrink_to_fit();
         }
     }
@@ -646,12 +645,13 @@ inline operating_message manager::shrink_tag() noexcept
     {
         return make_om(om_err_shutting_down.code);
     }
-    detail::runtime_region* region = detail::find_region(*c, detail::tag_id_of<Tag>());
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    detail::runtime_region* region = detail::find_region_fast(*c, detail::tag_id_of<Tag>());
     if (region == nullptr)
     {
         return make_om(om_err_not_found.code);
     }
-    std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    detail::compact_posts(region);
     region->posts.shrink_to_fit();
     return operating_message{};
 }
@@ -667,13 +667,14 @@ inline operating_message manager::shrink_runtime(std::string_view tag_name) noex
     {
         return make_om(om_err_shutting_down.code);
     }
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
     const int tag_id = detail::runtime_tag_id_global(tag_name, false);
-    detail::runtime_region* region = tag_id == 0 ? nullptr : detail::find_region(*c, tag_id);
+    detail::runtime_region* region = tag_id == 0 ? nullptr : detail::find_region_fast(*c, tag_id);
     if (region == nullptr)
     {
         return make_om(om_err_not_found.code);
     }
-    std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    detail::compact_posts(region);
     region->posts.shrink_to_fit();
     return operating_message{};
 }
