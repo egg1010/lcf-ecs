@@ -46,10 +46,34 @@ inline ::memory::layered_allocator& thread_heap_allocator() noexcept
     return allocator;
 }
 
+// 分配器非线程安全：acquire/release 一律在进程级锁内，构造/析构留在锁外避免重入死锁。
+inline std::mutex& thread_heap_mutex() noexcept
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
 template <typename T, typename... Args>
 inline T* heap_allocate_object(Args&&... args) noexcept
 {
-    return thread_heap_allocator().create<T>(std::forward<Args>(args)...);
+    void* memory = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(thread_heap_mutex());
+        ::memory::layered_allocator& allocator = thread_heap_allocator();
+        if constexpr (alignof(T) > ::memory::base_alignment)
+        {
+            memory = allocator.acquire_aligned(sizeof(T), alignof(T));
+        }
+        else
+        {
+            memory = allocator.acquire_sized<sizeof(T)>();
+        }
+    }
+    if (memory == nullptr)
+    {
+        return nullptr;
+    }
+    return new (memory) T(std::forward<Args>(args)...);
 }
 
 template <typename T>
@@ -58,6 +82,7 @@ inline void heap_release_object(T* pointer) noexcept
     if (pointer != nullptr)
     {
         pointer->~T();
+        std::lock_guard<std::mutex> lock(thread_heap_mutex());
         thread_heap_allocator().hard_delete(pointer);
     }
 }
@@ -65,7 +90,33 @@ inline void heap_release_object(T* pointer) noexcept
 template <typename T>
 inline T* heap_allocate_array(std::size_t count) noexcept
 {
-    return thread_heap_allocator().create_array<T>(count);
+    if (count == 0 || count > SIZE_MAX / sizeof(T))
+    {
+        return nullptr;
+    }
+    void* memory = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(thread_heap_mutex());
+        ::memory::layered_allocator& allocator = thread_heap_allocator();
+        if constexpr (alignof(T) > ::memory::base_alignment)
+        {
+            memory = allocator.acquire_aligned(count * sizeof(T), alignof(T));
+        }
+        else
+        {
+            memory = allocator.acquire(count * sizeof(T));
+        }
+    }
+    if (memory == nullptr)
+    {
+        return nullptr;
+    }
+    T* array = static_cast<T*>(memory);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        new (array + i) T();
+    }
+    return array;
 }
 
 template <typename T>
@@ -79,6 +130,7 @@ inline void heap_release_array(T* pointer, std::size_t count) noexcept
     {
         pointer[i].~T();
     }
+    std::lock_guard<std::mutex> lock(thread_heap_mutex());
     thread_heap_allocator().hard_delete(pointer);
 }
 
@@ -820,6 +872,30 @@ public:
     }
 
     [[nodiscard]] detail::thread_state* state_ptr() const noexcept { return state_; }
+
+    // 订阅接口（ops/manager_lifecycle.hpp）
+    template <typename... Tags>
+    operating_message subscribe_tags() noexcept;
+
+    operating_message subscribe_tags_runtime(const std::string_view* tag_names, std::size_t count) noexcept;
+
+    template <typename Tag>
+    operating_message unsubscribe_tag() noexcept;
+
+    operating_message unsubscribe_tag_runtime(std::string_view tag_name) noexcept;
+
+    // 线程工厂（ops/manager_lifecycle.hpp）
+    template <typename Tag>
+    static basic_thread create(std::string_view thread_name, bool enable_coroutine = false) noexcept;
+
+    template <typename Tag>
+    static basic_thread create(std::string_view thread_name, thread_hooks hooks) noexcept;
+
+    static basic_thread create_runtime(std::string_view tag_name, std::string_view thread_name,
+                                       bool enable_coroutine = false) noexcept;
+
+    static basic_thread create_runtime(std::string_view tag_name, std::string_view thread_name,
+                                       thread_hooks hooks) noexcept;
 
 private:
     friend basic_thread make_basic_thread(thread_state* state) noexcept;
@@ -1564,6 +1640,277 @@ public:
     manager& operator=(manager&&) = delete;
 
     [[nodiscard]] detail::core* core_ptr() const noexcept { return core_; }
+
+    // 引擎接口（ops/manager_engine.hpp）
+    operating_message add_bundle_runtime(std::string_view tag_name, const function_id* functions, std::size_t count,
+                                         const task_config& config) noexcept;
+
+    template <typename Tag, typename F>
+    operating_message add_range(std::string_view name, range_config range, const task_config& config, F&& fn) noexcept;
+
+    template <typename F>
+    operating_message add_range_runtime(std::string_view tag_name, std::string_view name, range_config range,
+                                        const task_config& config, F&& fn) noexcept;
+
+    template <typename Tag>
+    std::uint64_t range_remaining(function_id id) noexcept;
+
+    std::uint64_t range_remaining_runtime(function_id id) noexcept;
+
+    template <typename Tag, typename F, typename... Args>
+    bool post(F&& fn, Args&&... args) noexcept;
+
+    template <typename F, typename... Args>
+    bool post_runtime(std::string_view tag_name, F&& fn, Args&&... args) noexcept;
+
+    template <typename Tag>
+    std::size_t pending_posts() noexcept;
+
+    std::size_t pending_posts_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag>
+    operating_message add_after(function_id target, std::span<const function_id> predecessors) noexcept;
+
+    operating_message add_after_runtime(function_id target, std::span<const function_id> predecessors) noexcept;
+
+    template <typename Tag>
+    std::uint32_t pending_predecessors(function_id id) noexcept;
+
+    std::uint32_t pending_predecessors_runtime(function_id id) noexcept;
+
+    template <typename Tag>
+    void wait_idle() noexcept;
+
+    template <typename Tag>
+    bool wait_idle_for(double timeout_ns) noexcept;
+
+    void wait_idle_runtime(std::string_view tag_name) noexcept;
+
+    bool wait_idle_for_runtime(std::string_view tag_name, double timeout_ns) noexcept;
+
+    template <typename Tag>
+    std::uint64_t pending_count() noexcept;
+
+    std::uint64_t pending_count_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag>
+    void set_observer(typename Tag::observer* observer) noexcept;
+
+    template <task_observer Observer>
+    void set_observer_runtime(std::string_view tag_name, Observer* observer) noexcept;
+
+    template <typename Tag>
+    operating_message run(double deadline_ns) noexcept;
+
+    template <typename Tag>
+    operating_message run_for(double budget_ns) noexcept;
+
+    operating_message run_for_runtime(std::string_view tag_name, double budget_ns) noexcept;
+
+    template <typename Tag>
+    void set_frame_budget(double budget_ns) noexcept;
+
+    template <typename Tag>
+    double frame_budget() noexcept;
+
+    void set_frame_budget_runtime(std::string_view tag_name, double budget_ns) noexcept;
+
+    double frame_budget_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag>
+    void run_until_idle() noexcept;
+
+    template <typename Tag, typename F>
+    bool parallel_for(std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&& fn,
+                      double timeout_ns = 0) noexcept;
+
+    // 异步接口（ops/manager_async.hpp）
+    template <typename Tag, typename F, typename... Args>
+    operating_message async_run(async_slot<async_result_of<F, Args...>>& slot, F&& fn, Args&&... args) noexcept;
+
+    template <typename Tag, typename F, typename... Args>
+    operating_message async_run(async_slot<async_result_of<F, Args...>>& slot, const task_config& config, F&& fn,
+                                Args&&... args) noexcept;
+
+    template <typename F, typename... Args>
+    operating_message async_run_runtime(std::string_view tag_name, async_slot<async_result_of<F, Args...>>& slot,
+                                        F&& fn, Args&&... args) noexcept;
+
+    template <typename F, typename... Args>
+    operating_message async_run_runtime(std::string_view tag_name, async_slot<async_result_of<F, Args...>>& slot,
+                                        const task_config& config, F&& fn, Args&&... args) noexcept;
+
+    template <typename ToTag, typename F, typename... Args>
+    operating_message then(const async_slot_base& slot, std::string_view name, F&& fn, Args&&... args) noexcept;
+
+    template <typename ToTag, typename F, typename... Args>
+    operating_message then_ok(const async_slot_base& slot, std::string_view name, F&& fn, Args&&... args) noexcept;
+
+    template <typename F, typename... Args>
+    operating_message then_runtime(std::string_view tag_name, const async_slot_base& slot, std::string_view name,
+                                   F&& fn, Args&&... args) noexcept;
+
+    template <typename F, typename... Args>
+    operating_message then_ok_runtime(std::string_view tag_name, const async_slot_base& slot, std::string_view name,
+                                      F&& fn, Args&&... args) noexcept;
+
+    // 运行接口（ops/manager_run.hpp）
+    operating_message set_tag_mode_runtime(std::string_view tag_name, execution_mode mode) noexcept;
+
+    template <typename Tag>
+    operating_message run() noexcept;
+
+    template <typename Tag>
+    bool run_one() noexcept;
+
+    operating_message run_runtime(std::string_view tag_name) noexcept;
+
+    bool run_one_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag, typename Prev>
+    operating_message run_after() noexcept;
+
+    operating_message run_after_runtime(std::string_view tag_name, std::string_view prev_tag_name) noexcept;
+
+    void frame_end() noexcept;
+
+    void frame_begin() noexcept;
+
+    void frame_end_runtime() noexcept;
+
+    void frame_begin_runtime() noexcept;
+
+    template <typename Tag>
+    operating_message set_random_plan(random_plan plan) noexcept;
+
+    operating_message set_random_plan_runtime(std::string_view tag_name, random_plan plan) noexcept;
+
+    operating_message set_strategy_runtime(std::string_view tag_name, strategy_id strategy) noexcept;
+
+    operating_message set_tag_capability_runtime(std::string_view tag_name, tag_capability capability,
+                                                 bool enabled) noexcept;
+
+    template <typename Tag>
+    operating_message set_max_pending(std::uint32_t max_pending) noexcept;
+
+    operating_message set_max_pending_runtime(std::string_view tag_name, std::uint32_t max_pending) noexcept;
+
+    template <typename Tag, auto Func>
+    operating_message cancel_task(std::uint32_t instance = 0) noexcept;
+
+    operating_message cancel_task_runtime(std::string_view tag_name, function_id function) noexcept;
+
+    template <typename Tag>
+    tag_stats stats() noexcept;
+
+    tag_stats stats_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag>
+    std::uint32_t thread_count() noexcept;
+
+    std::uint32_t thread_count_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag>
+    operating_message remove_thread(std::string_view thread_name) noexcept;
+
+    operating_message remove_thread_runtime(std::string_view tag_name, std::string_view thread_name) noexcept;
+
+    operating_message shrink() noexcept;
+
+    template <typename Tag>
+    operating_message shrink_tag() noexcept;
+
+    operating_message shrink_runtime(std::string_view tag_name) noexcept;
+
+    void set_memory_policy(memory_policy policy) noexcept;
+
+    memory_stats memory_usage() noexcept;
+
+    // 任务接口（ops/manager_tasks.hpp）
+    template <typename Tag, auto Func, typename... BoundArgs>
+    operating_message add_task(const task_config& config, BoundArgs&&... bound_args) noexcept;
+
+    template <auto Func, typename... BoundArgs>
+    operating_message add_task_runtime(std::string_view tag_name, const task_config& config,
+                                       BoundArgs&&... bound_args) noexcept;
+
+    template <typename Tag, auto Func>
+    operating_message adjust_order(std::uint32_t order, std::uint32_t instance = 0) noexcept;
+
+    operating_message adjust_order_runtime(std::string_view tag_name, function_id function,
+                                           std::uint32_t order) noexcept;
+
+    template <typename Tag, typename Callback>
+    operating_message for_each_task(Callback&& callback) noexcept;
+
+    template <typename Callback>
+    operating_message for_each_task_runtime(std::string_view tag_name, Callback&& callback) noexcept;
+
+    template <typename Tag>
+    std::size_t task_count() noexcept;
+
+    std::size_t task_count_runtime(std::string_view tag_name) noexcept;
+
+    template <typename Tag, auto... Funcs>
+    operating_message reorder() noexcept;
+
+    template <typename Tag>
+    operating_message reorder(const task_key* tasks, std::size_t count) noexcept;
+
+    operating_message reorder_runtime(std::string_view tag_name, const function_id* functions,
+                                      std::size_t count) noexcept;
+
+    template <typename Tag, auto Func>
+    operating_message remove_task(std::uint32_t instance = 0) noexcept;
+
+    template <typename Tag, auto Func>
+    std::uint32_t remove_task_all() noexcept;
+
+    operating_message remove_task_runtime(std::string_view tag_name, function_id function) noexcept;
+
+    std::uint32_t remove_task_all_runtime(std::string_view tag_name, function_id function) noexcept;
+
+    template <typename Tag, auto... Funcs, typename... BoundArgs>
+    operating_message add_bundle(const task_config& config, BoundArgs&&... bound_args) noexcept;
+
+    template <typename FromTag, typename ToTag, auto Func>
+    operating_message retag_task(std::uint32_t order = 0, std::uint32_t instance = 0) noexcept;
+
+    operating_message retag_task_runtime(std::string_view from_tag_name, function_id function,
+                                         std::string_view to_tag_name, std::uint32_t order = 0) noexcept;
+
+    template <typename Tag, typename F, typename... Args>
+    operating_message add_sliced(const task_config& config, F&& fn, Args&&... args) noexcept;
+
+    template <typename Tag, auto Func, typename... BoundArgs>
+    operating_message spawn(BoundArgs&&... bound_args) noexcept;
+
+    template <typename Tag, auto Func, typename... BoundArgs>
+    operating_message spawn(const task_config& config, BoundArgs&&... bound_args) noexcept;
+
+    template <typename Tag, typename... BoundArgs>
+    operating_message spawn_runtime(std::string_view tag_name, function_id function,
+                                    BoundArgs&&... bound_args) noexcept;
+
+    operating_message wait_children() noexcept;
+
+    operating_message wait_children_runtime() noexcept;
+
+    // 生命周期接口（ops/manager_lifecycle.hpp）
+    void shutdown() noexcept;
+
+    void shutdown_runtime() noexcept;
+
+    template <typename Tag>
+    operating_message add_thread(std::string_view thread_name, basic_thread&& thread) noexcept;
+
+    operating_message add_thread_runtime(std::string_view tag_name, std::string_view thread_name,
+                                         basic_thread&& thread) noexcept;
+
+    template <typename Tag>
+    basic_thread* find_thread(std::string_view thread_name) noexcept;
+
+    basic_thread* find_thread_runtime(std::string_view tag_name, std::string_view thread_name) noexcept;
 
 private:
     friend detail::core* detail_core_of(manager&) noexcept;

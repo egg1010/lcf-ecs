@@ -107,17 +107,17 @@ inline void destroy_core(core& c) noexcept
 }
 } // namespace detail
 
-inline void shutdown(manager& self) noexcept
+inline void manager::shutdown() noexcept
 {
-    if (self.core_ptr() != nullptr)
+    if (this->core_ptr() != nullptr)
     {
-        detail::shutdown_core(*self.core_ptr());
+        detail::shutdown_core(*this->core_ptr());
     }
 }
 
-inline void shutdown_runtime(manager& self) noexcept
+inline void manager::shutdown_runtime() noexcept
 {
-    shutdown(self);
+    this->shutdown();
 }
 
 namespace detail
@@ -296,24 +296,23 @@ inline operating_message add_thread_impl(core& c, int tag_id, std::string_view t
     }
     return operating_message{};
 }
-} // namespace detail
 
 template <typename Tag>
-inline basic_thread create_thread(std::string_view thread_name, bool enable_coroutine = false) noexcept
+inline basic_thread basic_thread::create(std::string_view thread_name, bool enable_coroutine) noexcept
 {
     detail::note_tag_meta<Tag>();
     return detail::create_thread_state(detail::tag_id_of<Tag>(), thread_name, enable_coroutine, thread_hooks{});
 }
 
 template <typename Tag>
-inline basic_thread create_thread(std::string_view thread_name, thread_hooks hooks) noexcept
+inline basic_thread basic_thread::create(std::string_view thread_name, thread_hooks hooks) noexcept
 {
     detail::note_tag_meta<Tag>();
     return detail::create_thread_state(detail::tag_id_of<Tag>(), thread_name, false, hooks);
 }
 
-inline basic_thread create_thread_runtime(std::string_view tag_name, std::string_view thread_name,
-                                          bool enable_coroutine = false) noexcept
+inline basic_thread basic_thread::create_runtime(std::string_view tag_name, std::string_view thread_name,
+                                                 bool enable_coroutine) noexcept
 {
     if (tag_name.empty() || thread_name.empty())
     {
@@ -327,8 +326,8 @@ inline basic_thread create_thread_runtime(std::string_view tag_name, std::string
     return detail::create_thread_state(tag_id, thread_name, enable_coroutine, thread_hooks{});
 }
 
-inline basic_thread create_thread_runtime(std::string_view tag_name, std::string_view thread_name,
-                                          thread_hooks hooks) noexcept
+inline basic_thread basic_thread::create_runtime(std::string_view tag_name, std::string_view thread_name,
+                                                 thread_hooks hooks) noexcept
 {
     if (tag_name.empty() || thread_name.empty())
     {
@@ -341,11 +340,12 @@ inline basic_thread create_thread_runtime(std::string_view tag_name, std::string
     }
     return detail::create_thread_state(tag_id, thread_name, false, hooks);
 }
+} // namespace detail
 
 template <typename Tag>
-inline operating_message add_thread(manager& self, std::string_view thread_name, basic_thread&& thread) noexcept
+inline operating_message manager::add_thread(std::string_view thread_name, basic_thread&& thread) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -359,10 +359,10 @@ inline operating_message add_thread(manager& self, std::string_view thread_name,
     return detail::add_thread_impl(*c, detail::tag_id_of<Tag>(), thread_name, std::move(thread));
 }
 
-inline operating_message add_thread_runtime(manager& self, std::string_view tag_name,
-                                            std::string_view thread_name, basic_thread&& thread) noexcept
+inline operating_message manager::add_thread_runtime(std::string_view tag_name, std::string_view thread_name,
+                                                     basic_thread&& thread) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -380,10 +380,12 @@ inline operating_message add_thread_runtime(manager& self, std::string_view tag_
     return detail::add_thread_impl(*c, tag_id, thread_name, std::move(thread));
 }
 
-template <typename... Tags>
-inline operating_message subscribe_tags(basic_thread& thread) noexcept
+namespace detail
 {
-    detail::thread_state* state = thread.state_ptr();
+template <typename... Tags>
+inline operating_message basic_thread::subscribe_tags() noexcept
+{
+    detail::thread_state* state = this->state_ptr();
     if (state == nullptr || state->core_ptr != nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -410,14 +412,14 @@ inline operating_message subscribe_tags(basic_thread& thread) noexcept
     return result;
 }
 
-inline operating_message subscribe_tags_runtime(basic_thread& thread, const std::string_view* tag_names,
-                                                std::size_t count) noexcept
+inline operating_message basic_thread::subscribe_tags_runtime(const std::string_view* tag_names,
+                                                              std::size_t count) noexcept
 {
-    if (thread.state_ptr() == nullptr || count == 0 || tag_names == nullptr)
+    if (this->state_ptr() == nullptr || count == 0 || tag_names == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
     }
-    detail::thread_state* state = thread.state_ptr();
+    detail::thread_state* state = this->state_ptr();
     if (state->core_ptr != nullptr)
     {
         return make_om(om_err_unsupported_operation.code);
@@ -446,12 +448,17 @@ inline operating_message subscribe_tags_runtime(basic_thread& thread, const std:
 }
 
 template <typename Tag>
-inline operating_message unsubscribe_tag(basic_thread& thread) noexcept
+inline operating_message basic_thread::unsubscribe_tag() noexcept
 {
-    detail::thread_state* state = thread.state_ptr();
+    detail::thread_state* state = this->state_ptr();
     if (state == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
+    }
+    // 已挂入 manager 的线程订阅冻结: 与 subscribe_tags 一致, 避免运行期并发改写
+    if (state->core_ptr != nullptr)
+    {
+        return make_om(om_err_unsupported_operation.code);
     }
     const int id = detail::tag_id_of<Tag>();
     if (state->tag_id == id)
@@ -469,12 +476,17 @@ inline operating_message unsubscribe_tag(basic_thread& thread) noexcept
     return make_om(om_err_not_found.code);
 }
 
-inline operating_message unsubscribe_tag_runtime(basic_thread& thread, std::string_view tag_name) noexcept
+inline operating_message basic_thread::unsubscribe_tag_runtime(std::string_view tag_name) noexcept
 {
-    detail::thread_state* state = thread.state_ptr();
+    detail::thread_state* state = this->state_ptr();
     if (state == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
+    }
+    // 已挂入 manager 的线程订阅冻结: 与 subscribe_tags_runtime 一致, 避免运行期并发改写
+    if (state->core_ptr != nullptr)
+    {
+        return make_om(om_err_unsupported_operation.code);
     }
     const int id = detail::runtime_tag_id_global(tag_name, false);
     if (id == 0)
@@ -496,8 +508,6 @@ inline operating_message unsubscribe_tag_runtime(basic_thread& thread, std::stri
     return make_om(om_err_not_found.code);
 }
 
-namespace detail
-{
 inline basic_thread* find_thread_impl(core& c, int tag_id, std::string_view thread_name) noexcept
 {
     if (thread_name.empty())
@@ -518,9 +528,9 @@ inline basic_thread* find_thread_impl(core& c, int tag_id, std::string_view thre
 } // namespace detail
 
 template <typename Tag>
-inline basic_thread* find_thread(manager& self, std::string_view thread_name) noexcept
+inline basic_thread* manager::find_thread(std::string_view thread_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return nullptr;
@@ -529,10 +539,10 @@ inline basic_thread* find_thread(manager& self, std::string_view thread_name) no
     return detail::find_thread_impl(*c, detail::tag_id_of<Tag>(), thread_name);
 }
 
-inline basic_thread* find_thread_runtime(manager& self, std::string_view tag_name,
-                                         std::string_view thread_name) noexcept
+inline basic_thread* manager::find_thread_runtime(std::string_view tag_name,
+                                                  std::string_view thread_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return nullptr;

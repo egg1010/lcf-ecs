@@ -221,6 +221,8 @@ struct claim
     task_record* chain[64]{};
     std::size_t chain_count = 0;
     bool is_chunk = false;
+    // 整段区间一次认领（ordered / 策略路径），收尾时一次计完所有块。
+    bool whole_range = false;
     bool resume_coro = false;
     bool ordered = false;
     // 锁内快照: 链成员能否并行执行。
@@ -274,12 +276,49 @@ inline bool task_mergeable(const task_record* task) noexcept
     return task->members.size() == 1;
 }
 
+// 区域内是否仍有在飞执行（含被移出表但仍在跑的任务）。
+inline bool region_ordered_owner_active(core& c, runtime_region* region) noexcept
+{
+    for (task_record* task = region_read_head(region); task != nullptr; task = task->next)
+    {
+        if (task->running || task->running_count > 0)
+        {
+            return true;
+        }
+#if LCF_THREAD_COROUTINE
+        if (task->coro_active.load(std::memory_order_acquire))
+        {
+            return true;
+        }
+#endif
+    }
+    if (c.reclaim_queue.size() == 0 && c.reclaim_pending == 0)
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < c.tasks.size(); ++i)
+    {
+        const task_record* task = c.tasks[i];
+        if (task != nullptr && task->removed && (task->running || task->running_count > 0))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) noexcept
 {
     claim out;
     if (region->ordered_running > 0)
     {
-        return out;
+        // 认领标志残留兜底: 区域内没有任何在飞执行时它只能是残留, 否则后续 claim 永久等待。
+        if (region_ordered_owner_active(c, region))
+        {
+            return out;
+        }
+        region->ordered_running = 0;
+        notify_all(c);
     }
     const std::uint64_t now = now_ns();
     task_record* task = region_read_head(region);
@@ -333,10 +372,12 @@ inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) no
                             region->cursor_task = task;
                             out.task = task;
                             out.is_chunk = true;
+                            out.whole_range = true;
                             out.ordered = true;
                             out.chunk_begin = task->range.begin;
                             out.chunk_end = task->range.end;
                             task->next_chunk = task->chunk_count;
+                            task->running_count += 1;
                             region->ordered_running = 1;
                             return out;
                         }
@@ -511,6 +552,7 @@ inline claim claim_range_chunk(core& c, runtime_region* region) noexcept
         const std::uint64_t chunk = task->next_chunk;
         task->next_chunk += 1;
         task->last_round = region->round;
+        task->running_count += 1;
         out.task = task;
         out.is_chunk = true;
         out.chunk_begin = task->range.begin + chunk * task->chunk_size;
@@ -670,6 +712,8 @@ inline void write_epoch_slot(runtime_region* region, thread_state* state) noexce
         {
             region->epochs[state->thread_index].active_version.store(version, std::memory_order_release);
         }
+        // 超出 epoch 容量时 all_epochs_reached 只看 state->epoch, 必须同步推进。
+        state->epoch = version;
     }
     else
     {
@@ -769,11 +813,10 @@ inline claim claim_via_strategy(core& c, runtime_region* region, thread_state* s
         planned_rebuild(c, region);
     }
     const std::uint32_t thread_index = state == nullptr ? 0 : state->thread_index;
-    if (!slot->has_plan)
-    {
-        (void)entry.make_plan(region_view(&c, region), thread_index, slot->plan);
-        slot->has_plan = true;
-    }
+    // 计划必须在本临界区内现算: 复用缓存计划时中间任务可能已被别的线程认领,
+    // 链成员不再连续, 会把别人的在飞任务重复执行。
+    (void)entry.make_plan(region_view(&c, region), thread_index, slot->plan);
+    slot->has_plan = true;
     extraction_unit unit{};
     bool got = entry.next(region_view(&c, region), slot->plan, unit);
     if (!got)
@@ -793,24 +836,26 @@ inline claim claim_via_strategy(core& c, runtime_region* region, thread_state* s
     {
         state->epoch = version;
     }
-    out.task = unit.first;
-    out.chain[0] = unit.first;
-    out.chain_count = 1;
+        out.task = unit.first;
+        out.chain[0] = unit.first;
+        out.chain_count = 1;
+    if (out.task->is_range)
+    {
+        out.is_chunk = true;
+        out.whole_range = true;
+        out.chunk_begin = out.task->range.begin;
+        out.chunk_end = out.task->range.end;
+        out.task->next_chunk = out.task->chunk_count;
+        // next() 内部已经 try_claim 过, running_count 不能再加一次, 否则收尾只减一次永远归不了零。
+        region->ordered_running = 1;
+        out.ordered = true;
+        return out;
+    }
     task_record* next = unit.first->next;
     while (out.chain_count < 64 && out.chain_count < unit.count && next != nullptr)
     {
         out.chain[out.chain_count++] = next;
         next = next->next;
-    }
-    if (out.task->is_range)
-    {
-        out.is_chunk = true;
-        out.chunk_begin = out.task->range.begin;
-        out.chunk_end = out.task->range.end;
-        out.task->next_chunk = out.task->chunk_count;
-        region->ordered_running = 1;
-        out.ordered = true;
-        return out;
     }
     if (region->mode == execution_mode::ordered)
     {
@@ -996,17 +1041,29 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
     }
     if (unit.is_chunk)
     {
-        task->chunk_done += 1;
+        if (task->running_count > 0)
+        {
+            --task->running_count;
+        }
+        // 整段认领一次跑完所有块，否则多块区间永远等不到 chunk_done 追上 chunk_count。
+        task->chunk_done = unit.whole_range ? task->chunk_count : task->chunk_done + 1;
         if (unit.ordered && task->region != nullptr && task->region->ordered_running > 0)
         {
             --task->region->ordered_running;
         }
         if (task->chunk_done >= task->chunk_count)
         {
+            // 策略路径的 try_claim 置了 running, 区间跑完必须清掉, 否则该任务再也无法被认领。
+            task->running = false;
             complete_range(c, task);
         }
         else
         {
+            // 区间块在飞时改标签会被推迟, 这里在块边界落账, 免得剩余块被 has_pending_retag 卡住。
+            if (task->has_pending_retag)
+            {
+                apply_retag(c, task);
+            }
             notify_all(c);
         }
         return;
@@ -1130,6 +1187,8 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
 
 inline bool finalize_chain_claim(core& c, claim& unit, execute_result* outcomes) noexcept
 {
+    // 链成员收尾时可能被改标签迁走, 认领时的区域必须先记下来。
+    runtime_region* const claimed_region = unit.task != nullptr ? unit.task->region : nullptr;
     for (std::size_t i = 0; i < unit.chain_count; ++i)
     {
         task_record* task = unit.chain[i];
@@ -1158,11 +1217,12 @@ inline bool finalize_chain_claim(core& c, claim& unit, execute_result* outcomes)
         }
         complete_execution(c, task, false);
     }
-    if (unit.ordered && unit.task != nullptr && unit.task->region != nullptr &&
-        unit.task->region->ordered_running > 0)
+    if (unit.ordered && claimed_region != nullptr && claimed_region->ordered_running > 0)
     {
-        --unit.task->region->ordered_running;
+        --claimed_region->ordered_running;
     }
+    // 上面几步让工作重新可领取, 必须唤醒; 否则停在 cv 上的 worker 永久睡死。
+    notify_all(c);
     return true;
 }
 

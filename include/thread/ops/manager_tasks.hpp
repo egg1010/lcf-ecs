@@ -137,9 +137,9 @@ inline operating_message reorder_region(runtime_region* region, const task_key* 
 } // namespace detail
 
 template <typename Tag, auto Func, typename... BoundArgs>
-inline operating_message add_task(manager& self, const task_config& config, BoundArgs&&... bound_args) noexcept
+inline operating_message manager::add_task(const task_config& config, BoundArgs&&... bound_args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -159,10 +159,10 @@ inline operating_message add_task(manager& self, const task_config& config, Boun
 }
 
 template <auto Func, typename... BoundArgs>
-inline operating_message add_task_runtime(manager& self, std::string_view tag_name, const task_config& config,
-                                          BoundArgs&&... bound_args) noexcept
+inline operating_message manager::add_task_runtime(std::string_view tag_name, const task_config& config,
+                                                   BoundArgs&&... bound_args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -181,9 +181,9 @@ inline operating_message add_task_runtime(manager& self, std::string_view tag_na
 }
 
 template <typename Tag, auto Func>
-inline operating_message adjust_order(manager& self, std::uint32_t order, std::uint32_t instance = 0) noexcept
+inline operating_message manager::adjust_order(std::uint32_t order, std::uint32_t instance) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -216,10 +216,10 @@ inline operating_message adjust_order(manager& self, std::uint32_t order, std::u
     return operating_message{};
 }
 
-inline operating_message adjust_order_runtime(manager& self, std::string_view tag_name, function_id function,
-                                              std::uint32_t order) noexcept
+inline operating_message manager::adjust_order_runtime(std::string_view tag_name, function_id function,
+                                                       std::uint32_t order) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -266,9 +266,9 @@ inline void for_each_task_invoke(Callback&& callback, const task_key& key, std::
 }
 
 template <typename Tag, typename Callback>
-inline operating_message for_each_task(manager& self, Callback&& callback) noexcept
+inline operating_message manager::for_each_task(Callback&& callback) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -301,9 +301,9 @@ inline operating_message for_each_task(manager& self, Callback&& callback) noexc
 }
 
 template <typename Callback>
-inline operating_message for_each_task_runtime(manager& self, std::string_view tag_name, Callback&& callback) noexcept
+inline operating_message manager::for_each_task_runtime(std::string_view tag_name, Callback&& callback) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -336,9 +336,9 @@ inline operating_message for_each_task_runtime(manager& self, std::string_view t
 }
 
 template <typename Tag>
-inline std::size_t task_count(manager& self) noexcept
+inline std::size_t manager::task_count() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -348,9 +348,9 @@ inline std::size_t task_count(manager& self) noexcept
     return region == nullptr ? 0 : static_cast<std::size_t>(region->task_entries);
 }
 
-inline std::size_t task_count_runtime(manager& self, std::string_view tag_name) noexcept
+inline std::size_t manager::task_count_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -366,18 +366,18 @@ inline std::size_t task_count_runtime(manager& self, std::string_view tag_name) 
 }
 
 template <typename Tag, auto... Funcs>
-inline operating_message reorder(manager& self) noexcept
+inline operating_message manager::reorder() noexcept
 {
     task_key keys[sizeof...(Funcs) == 0 ? 1 : sizeof...(Funcs)]{};
     std::size_t index = 0;
     ((keys[index++] = task_key{detail::function_id_of<Funcs>(), 0}), ...);
-    return reorder<Tag>(self, keys, sizeof...(Funcs));
+    return this->reorder<Tag>(keys, sizeof...(Funcs));
 }
 
 template <typename Tag>
-inline operating_message reorder(manager& self, const task_key* tasks, std::size_t count) noexcept
+inline operating_message manager::reorder(const task_key* tasks, std::size_t count) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -387,13 +387,16 @@ inline operating_message reorder(manager& self, const task_key* tasks, std::size
     {
         return make_om(om_err_shutting_down.code);
     }
-    return detail::reorder_region(detail::region_for_tag<Tag>(*c, false), tasks, count);
+    const operating_message om = detail::reorder_region(detail::region_for_tag<Tag>(*c, false), tasks, count);
+    // 改序 + 游标复位让任务重新可领取, 必须唤醒。
+    detail::notify_all(*c);
+    return om;
 }
 
-inline operating_message reorder_runtime(manager& self, std::string_view tag_name, const function_id* functions,
-                                         std::size_t count) noexcept
+inline operating_message manager::reorder_runtime(std::string_view tag_name, const function_id* functions,
+                                                  std::size_t count) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -420,13 +423,16 @@ inline operating_message reorder_runtime(manager& self, std::string_view tag_nam
             return make_om(om_err_out_of_memory.code);
         }
     }
-    return detail::reorder_region(region, keys.data(), count);
+    const operating_message om = detail::reorder_region(region, keys.data(), count);
+    // 改序 + 游标复位让任务重新可领取, 必须唤醒。
+    detail::notify_all(*c);
+    return om;
 }
 
 template <typename Tag, auto Func>
-inline operating_message remove_task(manager& self, std::uint32_t instance = 0) noexcept
+inline operating_message manager::remove_task(std::uint32_t instance) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -451,9 +457,9 @@ inline operating_message remove_task(manager& self, std::uint32_t instance = 0) 
 }
 
 template <typename Tag, auto Func>
-inline std::uint32_t remove_task_all(manager& self) noexcept
+inline std::uint32_t manager::remove_task_all() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -478,9 +484,9 @@ inline std::uint32_t remove_task_all(manager& self) noexcept
     return count;
 }
 
-inline operating_message remove_task_runtime(manager& self, std::string_view tag_name, function_id function) noexcept
+inline operating_message manager::remove_task_runtime(std::string_view tag_name, function_id function) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -500,9 +506,9 @@ inline operating_message remove_task_runtime(manager& self, std::string_view tag
     return operating_message{};
 }
 
-inline std::uint32_t remove_task_all_runtime(manager& self, std::string_view tag_name, function_id function) noexcept
+inline std::uint32_t manager::remove_task_all_runtime(std::string_view tag_name, function_id function) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -536,7 +542,7 @@ inline std::uint32_t remove_task_all_runtime(manager& self, std::string_view tag
 namespace thread
 {
 template <typename Tag, auto... Funcs, typename... BoundArgs>
-inline operating_message add_bundle(manager& self, const task_config& config, BoundArgs&&... bound_args) noexcept
+inline operating_message manager::add_bundle(const task_config& config, BoundArgs&&... bound_args) noexcept
 {
     if constexpr (sizeof...(Funcs) == 0)
     {
@@ -544,7 +550,7 @@ inline operating_message add_bundle(manager& self, const task_config& config, Bo
     }
     else
     {
-        detail::core* c = self.core_ptr();
+        detail::core* c = this->core_ptr();
         if (c == nullptr)
         {
             return make_om(om_err_invalid_argument.code);
@@ -634,9 +640,9 @@ inline operating_message retag_self(std::uint32_t order = 0) noexcept
 }
 
 template <typename FromTag, typename ToTag, auto Func>
-inline operating_message retag_task(manager& self, std::uint32_t order = 0, std::uint32_t instance = 0) noexcept
+inline operating_message manager::retag_task(std::uint32_t order, std::uint32_t instance) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -698,10 +704,10 @@ inline operating_message retag_self_runtime(std::string_view tag_name, std::uint
     return operating_message{};
 }
 
-inline operating_message retag_task_runtime(manager& self, std::string_view from_tag_name, function_id function,
-                                             std::string_view to_tag_name, std::uint32_t order = 0) noexcept
+inline operating_message manager::retag_task_runtime(std::string_view from_tag_name, function_id function,
+                                                     std::string_view to_tag_name, std::uint32_t order) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || from_tag_name.empty() || to_tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -761,7 +767,7 @@ struct sliced_invoker
 } // namespace detail
 
 template <typename Tag, typename F, typename... Args>
-inline operating_message add_sliced(manager& self, const task_config& config, F&& fn, Args&&... args) noexcept
+inline operating_message manager::add_sliced(const task_config& config, F&& fn, Args&&... args) noexcept
 {
     using func_type = std::decay_t<F>;
     if constexpr (!std::is_invocable_r_v<bool, func_type&, slice, Args...>)
@@ -770,7 +776,7 @@ inline operating_message add_sliced(manager& self, const task_config& config, F&
     }
     else
     {
-        detail::core* c = self.core_ptr();
+        detail::core* c = this->core_ptr();
         if (c == nullptr)
         {
             return make_om(om_err_invalid_argument.code);
@@ -866,23 +872,23 @@ inline operating_message spawn_impl(manager& self, const task_config& config, Bo
 } // namespace detail
 
 template <typename Tag, auto Func, typename... BoundArgs>
-inline operating_message spawn(manager& self, BoundArgs&&... bound_args) noexcept
+inline operating_message manager::spawn(BoundArgs&&... bound_args) noexcept
 {
     task_config config{};
-    return detail::spawn_impl<Tag, Func>(self, config, std::forward<BoundArgs>(bound_args)...);
+    return detail::spawn_impl<Tag, Func>(*this, config, std::forward<BoundArgs>(bound_args)...);
 }
 
 template <typename Tag, auto Func, typename... BoundArgs>
-inline operating_message spawn(manager& self, const task_config& config, BoundArgs&&... bound_args) noexcept
+inline operating_message manager::spawn(const task_config& config, BoundArgs&&... bound_args) noexcept
 {
-    return detail::spawn_impl<Tag, Func>(self, config, std::forward<BoundArgs>(bound_args)...);
+    return detail::spawn_impl<Tag, Func>(*this, config, std::forward<BoundArgs>(bound_args)...);
 }
 
 template <typename Tag, typename... BoundArgs>
-inline operating_message spawn_runtime(manager& self, std::string_view tag_name, function_id function,
-                                       BoundArgs&&... bound_args) noexcept
+inline operating_message manager::spawn_runtime(std::string_view tag_name, function_id function,
+                                                BoundArgs&&... bound_args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -933,15 +939,16 @@ inline operating_message spawn_runtime(manager& self, std::string_view tag_name,
     return om;
 }
 
-inline operating_message wait_children(manager& self) noexcept
+inline operating_message manager::wait_children() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || detail::current_task == nullptr || detail::current_core != c)
     {
         return make_om(om_err_unsupported_operation.code);
     }
     while (true)
     {
+        std::size_t subscription_count = 0;
         {
             std::lock_guard<std::recursive_mutex> lock(c->mutex);
             if (detail::current_task->children_remaining == 0)
@@ -952,25 +959,41 @@ inline operating_message wait_children(manager& self) noexcept
             {
                 return make_om(om_err_shutting_down.code);
             }
+            if (detail::current_thread != nullptr)
+            {
+                subscription_count = detail::current_thread->subscriptions.size();
+            }
+            else if (detail::current_task->region != nullptr)
+            {
+                subscription_count = 1;
+            }
         }
         bool did = false;
-        if (detail::current_thread != nullptr || detail::current_task->region != nullptr)
+        if (subscription_count > 0)
         {
-            const std::size_t subscription_count =
-                detail::current_thread != nullptr ? detail::current_thread->subscriptions.size() : 1;
             for (std::size_t i = 0; i < subscription_count; ++i)
             {
-                detail::runtime_region* region = detail::current_thread != nullptr
-                    ? detail::find_region(*c, detail::current_thread->subscriptions[i])
-                    : detail::current_task->region;
-                if (region == nullptr)
-                {
-                    continue;
-                }
+                detail::runtime_region* region = nullptr;
                 std::uint32_t saved_ordered_running = 0;
                 bool saved_external_owner = false;
                 {
                     std::lock_guard<std::recursive_mutex> lock(c->mutex);
+                    if (detail::current_thread != nullptr)
+                    {
+                        if (i >= detail::current_thread->subscriptions.size())
+                        {
+                            break;
+                        }
+                        region = detail::find_region(*c, detail::current_thread->subscriptions[i]);
+                    }
+                    else
+                    {
+                        region = detail::current_task->region;
+                    }
+                    if (region == nullptr)
+                    {
+                        continue;
+                    }
                     saved_ordered_running = region->ordered_running;
                     if (saved_ordered_running > 0)
                     {
@@ -1011,8 +1034,8 @@ inline operating_message wait_children(manager& self) noexcept
     }
 }
 
-inline operating_message wait_children_runtime(manager& self) noexcept
+inline operating_message manager::wait_children_runtime() noexcept
 {
-    return wait_children(self);
+    return this->wait_children();
 }
 } // namespace thread

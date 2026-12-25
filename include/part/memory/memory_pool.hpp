@@ -877,6 +877,10 @@ private:
             return nullptr;
         }
         uint8_t* block_ptr = const_cast<uint8_t*>(p) - HEADER_SIZE;
+        if ((reinterpret_cast<uintptr_t>(block_ptr) & (alignof(block_header) - 1)) != 0) [[unlikely]]
+        {
+            return nullptr;
+        }
         block_header* block = reinterpret_cast<block_header*>(block_ptr);
         if (!is_in_use(block)) [[unlikely]]
         {
@@ -903,6 +907,7 @@ private:
         {
             uint8_t* prev_ptr = reinterpret_cast<uint8_t*>(prev);
             if (prev_ptr < const_cast<uint8_t*>(chunk_begin) ||
+                (reinterpret_cast<uintptr_t>(prev_ptr) & (alignof(block_header) - 1)) != 0 ||
                 prev_ptr + HEADER_SIZE > const_cast<uint8_t*>(chunk_end) - HEADER_SIZE) [[unlikely]]
             {
                 return nullptr;

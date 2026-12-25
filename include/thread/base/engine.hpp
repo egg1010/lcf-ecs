@@ -82,7 +82,7 @@ public:
 
     [[nodiscard]] async_state state() const noexcept
     {
-        return static_cast<async_state>(state_.load(std::memory_order_relaxed));
+        return static_cast<async_state>(state_.load(std::memory_order_acquire));
     }
 
     [[nodiscard]] bool ready() const noexcept
@@ -165,10 +165,10 @@ public:
     [[nodiscard]] T take() noexcept
     {
         T value = value_;
-        base_.state_.store(static_cast<std::uint8_t>(async_state::empty), std::memory_order_relaxed);
         base_.om_ = operating_message{};
         base_.cancel_.store(0, std::memory_order_relaxed);
         base_.producer_ = 0; // 回到 empty 的槽不再有生产者，then 必须报 invalid_argument
+        base_.state_.store(static_cast<std::uint8_t>(async_state::empty), std::memory_order_release);
         return value;
     }
 
@@ -213,6 +213,7 @@ public:
         {
             return false;
         }
+        detail::coro_arm(handle, &detail::toggle_ready, nullptr, 0);
         auto* slot = detail::slot_of(handle);
         const async_waker waker{&async_slot::wake_coro, slot};
         if (!detail::async_ops::register_waiter(*this, waker))
@@ -220,7 +221,6 @@ public:
             base_.await_error_ = make_om(om_err_unsupported_operation.code);
             return false;
         }
-        detail::coro_arm(handle, &detail::toggle_ready, nullptr, 0);
         if (ready())
         {
             return false;
@@ -303,6 +303,7 @@ public:
         {
             return false;
         }
+        detail::coro_arm(handle, &detail::toggle_ready, nullptr, 0);
         auto* slot = detail::slot_of(handle);
         const async_waker waker{&async_slot::wake_coro, slot};
         if (!detail::async_ops::register_waiter(*this, waker))
@@ -310,7 +311,6 @@ public:
             base_.await_error_ = make_om(om_err_unsupported_operation.code);
             return false;
         }
-        detail::coro_arm(handle, &detail::toggle_ready, nullptr, 0);
         if (ready())
         {
             return false;

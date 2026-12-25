@@ -487,7 +487,7 @@
     },
     {
       "id": "thread",
-      "description": "thread 多线程模块系列",
+      "description": "thread 多线程模块系列（公开接口统一为 manager 与 basic_thread 成员函数，含编译期标签模板与 _runtime 运行时标签重载）",
       "files": [
         {
           "path": "include/thread/base/coroutine.hpp",

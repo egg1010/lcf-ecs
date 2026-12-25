@@ -44,11 +44,11 @@ int main()
             {
                 task_config config{};
                 config.instance = static_cast<std::uint32_t>(i);
-                (void)add_task<perf_tag, &empty_task>(*m, config);
+                (void)m->add_task<perf_tag, &empty_task>(config);
             }
         }, 3);
         t_perf("add_task 同函数多实例 2e4", N, ms);
-        t_check("add_task 入表数量", task_count<perf_tag>(*m) == N);
+        t_check("add_task 入表数量", m->task_count<perf_tag>() == N);
     }
 
     t_section(2, "run_until_idle 调度");
@@ -60,11 +60,11 @@ int main()
             {
                 task_config config{};
                 config.instance = static_cast<std::uint32_t>(i);
-                (void)add_task<perf_tag, &empty_task>(*m, config);
+                (void)m->add_task<perf_tag, &empty_task>(config);
             }
-        }, [&]() { run_until_idle<perf_tag>(*m); }, 1);
+        }, [&]() { m->run_until_idle<perf_tag>(); }, 1);
         t_perf("run_until_idle 2e4 任务", N, ms);
-        t_check("run_until_idle 后 pending 0", pending_count<perf_tag>(*m) == 0);
+        t_check("run_until_idle 后 pending 0", m->pending_count<perf_tag>() == 0);
     }
 
     t_section(3, "parallel_for");
@@ -73,7 +73,7 @@ int main()
         constexpr std::uint64_t M = 1000000;
         bool ok = false;
         double ms = t_bench_best_ms([&]() { m = std::make_unique<manager>(); },
-                                    [&]() { ok = parallel_for<perf_tag>(*m, 0, M, 1000, &range_sum); }, 3);
+                                    [&]() { ok = m->parallel_for<perf_tag>(0, M, 1000, &range_sum); }, 3);
         t_perf("parallel_for 1e6 元素", M, ms);
         t_check("parallel_for 成功", ok);
     }

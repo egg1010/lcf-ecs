@@ -272,13 +272,18 @@ inline execute_result run_claim_body(core& c, claim& unit, execute_result* chain
 
 inline void idle_wait(core& c, std::unique_lock<std::recursive_mutex>& lock) noexcept
 {
+    // 停帧等待必须有谓词 + 有界兜底: 任何漏掉的 notify 都不能让 worker 永久睡死。
+    const std::uint64_t seq = c.idle_epoch.load(std::memory_order_acquire);
+    const auto changed = [&c, seq]() noexcept {
+        return !c.frame_parked || c.shutting_down.load(std::memory_order_acquire) ||
+               c.idle_epoch.load(std::memory_order_acquire) != seq;
+    };
     if (c.frame_parked)
     {
-        c.cv.wait(lock);
+        c.cv.wait_for(lock, std::chrono::milliseconds(2), changed);
         return;
     }
     const std::uint64_t start = now_ns();
-    const std::uint64_t seq = c.idle_epoch.load(std::memory_order_acquire);
     lock.unlock();
     bool woke = false;
     while (now_ns() - start < 5000)
@@ -306,7 +311,7 @@ inline void idle_wait(core& c, std::unique_lock<std::recursive_mutex>& lock) noe
     {
         if (c.frame_parked)
         {
-            c.cv.wait(lock);
+            c.cv.wait_for(lock, std::chrono::milliseconds(2), changed);
         }
         else
         {

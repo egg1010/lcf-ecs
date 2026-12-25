@@ -3,10 +3,10 @@
 
 namespace thread
 {
-inline operating_message set_tag_mode_runtime(manager& self, std::string_view tag_name,
-                                               execution_mode mode) noexcept
+inline operating_message manager::set_tag_mode_runtime(std::string_view tag_name,
+                                                        execution_mode mode) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -18,6 +18,11 @@ inline operating_message set_tag_mode_runtime(manager& self, std::string_view ta
         return make_om(om_err_out_of_memory.code);
     }
     region->mode = mode;
+    if (mode != execution_mode::ordered)
+    {
+        // 切到非 ordered 时清残留认领标志, 否则切回 ordered 后 claim_ordered 永久空转。
+        region->ordered_running = 0;
+    }
     if (region->strategy == 0 ||
         (mode == execution_mode::ordered && region->strategy == detail::strategy_id_of_impl<random_strategy>()) ||
         (mode == execution_mode::random && region->strategy == detail::strategy_id_of_impl<ordered_strategy>()))
@@ -26,13 +31,15 @@ inline operating_message set_tag_mode_runtime(manager& self, std::string_view ta
                                                             : detail::strategy_id_of_impl<random_strategy>();
     }
     detail::planned_invalidate(region);
+    // 模式/策略/计划变更让工作重新可领取, 必须唤醒。
+    detail::notify_all(*c);
     return operating_message{};
 }
 
 template <typename Tag>
-inline operating_message run(manager& self) noexcept
+inline operating_message manager::run() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -59,9 +66,9 @@ inline operating_message run(manager& self) noexcept
 }
 
 template <typename Tag>
-inline bool run_one(manager& self) noexcept
+inline bool manager::run_one() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return false;
@@ -80,9 +87,9 @@ inline bool run_one(manager& self) noexcept
     return detail::run_loop_impl(*c, region, 0.0, true, false);
 }
 
-inline operating_message run_runtime(manager& self, std::string_view tag_name) noexcept
+inline operating_message manager::run_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -109,9 +116,9 @@ inline operating_message run_runtime(manager& self, std::string_view tag_name) n
     return operating_message{};
 }
 
-inline bool run_one_runtime(manager& self, std::string_view tag_name) noexcept
+inline bool manager::run_one_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return false;
@@ -132,9 +139,9 @@ inline bool run_one_runtime(manager& self, std::string_view tag_name) noexcept
 }
 
 template <typename Tag, typename Prev>
-inline operating_message run_after(manager& self) noexcept
+inline operating_message manager::run_after() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -156,13 +163,13 @@ inline operating_message run_after(manager& self) noexcept
         std::unique_lock<std::recursive_mutex> lock(c->mutex);
         c->cv.wait_for(lock, std::chrono::microseconds(200));
     }
-    return run<Tag>(self);
+    return this->run<Tag>();
 }
 
-inline operating_message run_after_runtime(manager& self, std::string_view tag_name,
-                                           std::string_view prev_tag_name) noexcept
+inline operating_message manager::run_after_runtime(std::string_view tag_name,
+                                                    std::string_view prev_tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty() || prev_tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -185,12 +192,12 @@ inline operating_message run_after_runtime(manager& self, std::string_view tag_n
         std::unique_lock<std::recursive_mutex> lock(c->mutex);
         c->cv.wait_for(lock, std::chrono::microseconds(200));
     }
-    return run_runtime(self, tag_name);
+    return this->run_runtime(tag_name);
 }
 
-inline void frame_end(manager& self) noexcept
+inline void manager::frame_end() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -227,9 +234,9 @@ inline void frame_end(manager& self) noexcept
     detail::notify_all(*c);
 }
 
-inline void frame_begin(manager& self) noexcept
+inline void manager::frame_begin() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -239,20 +246,20 @@ inline void frame_begin(manager& self) noexcept
     detail::notify_all(*c);
 }
 
-inline void frame_end_runtime(manager& self) noexcept
+inline void manager::frame_end_runtime() noexcept
 {
-    frame_end(self);
+    this->frame_end();
 }
 
-inline void frame_begin_runtime(manager& self) noexcept
+inline void manager::frame_begin_runtime() noexcept
 {
-    frame_begin(self);
+    this->frame_begin();
 }
 
 template <typename Tag>
-inline operating_message set_random_plan(manager& self, random_plan plan) noexcept
+inline operating_message manager::set_random_plan(random_plan plan) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -270,13 +277,15 @@ inline operating_message set_random_plan(manager& self, random_plan plan) noexce
     region->plan = plan;
     region->strategy = plan == random_plan::planned ? detail::strategy_id_of_impl<random_planned_strategy>() : 0;
     detail::planned_invalidate(region);
+    // 模式/策略/计划变更让工作重新可领取, 必须唤醒。
+    detail::notify_all(*c);
     return operating_message{};
 }
 
-inline operating_message set_random_plan_runtime(manager& self, std::string_view tag_name,
-                                                  random_plan plan) noexcept
+inline operating_message manager::set_random_plan_runtime(std::string_view tag_name,
+                                                           random_plan plan) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -295,13 +304,15 @@ inline operating_message set_random_plan_runtime(manager& self, std::string_view
     region->plan = plan;
     region->strategy = plan == random_plan::planned ? detail::strategy_id_of_impl<random_planned_strategy>() : 0;
     detail::planned_invalidate(region);
+    // 模式/策略/计划变更让工作重新可领取, 必须唤醒。
+    detail::notify_all(*c);
     return operating_message{};
 }
 
-inline operating_message set_strategy_runtime(manager& self, std::string_view tag_name,
-                                               strategy_id strategy) noexcept
+inline operating_message manager::set_strategy_runtime(std::string_view tag_name,
+                                                        strategy_id strategy) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -318,13 +329,15 @@ inline operating_message set_strategy_runtime(manager& self, std::string_view ta
     }
     region->strategy = strategy;
     detail::planned_invalidate(region);
+    // 模式/策略/计划变更让工作重新可领取, 必须唤醒。
+    detail::notify_all(*c);
     return operating_message{};
 }
 
-inline operating_message set_tag_capability_runtime(manager& self, std::string_view tag_name,
-                                                     tag_capability capability, bool enabled) noexcept
+inline operating_message manager::set_tag_capability_runtime(std::string_view tag_name,
+                                                              tag_capability capability, bool enabled) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -348,9 +361,9 @@ inline operating_message set_tag_capability_runtime(manager& self, std::string_v
 }
 
 template <typename Tag>
-inline operating_message set_max_pending(manager& self, std::uint32_t max_pending) noexcept
+inline operating_message manager::set_max_pending(std::uint32_t max_pending) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -370,10 +383,10 @@ inline operating_message set_max_pending(manager& self, std::uint32_t max_pendin
     return operating_message{};
 }
 
-inline operating_message set_max_pending_runtime(manager& self, std::string_view tag_name,
-                                                  std::uint32_t max_pending) noexcept
+inline operating_message manager::set_max_pending_runtime(std::string_view tag_name,
+                                                           std::uint32_t max_pending) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -394,9 +407,9 @@ inline operating_message set_max_pending_runtime(manager& self, std::string_view
 }
 
 template <typename Tag, auto Func>
-inline operating_message cancel_task(manager& self, std::uint32_t instance = 0) noexcept
+inline operating_message manager::cancel_task(std::uint32_t instance) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -421,9 +434,9 @@ inline operating_message cancel_task(manager& self, std::uint32_t instance = 0) 
     return operating_message{};
 }
 
-inline operating_message cancel_task_runtime(manager& self, std::string_view tag_name, function_id function) noexcept
+inline operating_message manager::cancel_task_runtime(std::string_view tag_name, function_id function) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -455,10 +468,10 @@ inline bool is_cancelled() noexcept
 }
 
 template <typename Tag>
-inline tag_stats stats(manager& self) noexcept
+inline tag_stats manager::stats() noexcept
 {
     tag_stats out{};
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return out;
@@ -476,10 +489,10 @@ inline tag_stats stats(manager& self) noexcept
     return out;
 }
 
-inline tag_stats stats_runtime(manager& self, std::string_view tag_name) noexcept
+inline tag_stats manager::stats_runtime(std::string_view tag_name) noexcept
 {
     tag_stats out{};
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return out;
@@ -503,9 +516,9 @@ inline tag_stats stats_runtime(manager& self, std::string_view tag_name) noexcep
 }
 
 template <typename Tag>
-inline std::uint32_t thread_count(manager& self) noexcept
+inline std::uint32_t manager::thread_count() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -515,9 +528,9 @@ inline std::uint32_t thread_count(manager& self) noexcept
     return region == nullptr ? 0 : region->threads;
 }
 
-inline std::uint32_t thread_count_runtime(manager& self, std::string_view tag_name) noexcept
+inline std::uint32_t manager::thread_count_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -533,9 +546,9 @@ inline std::uint32_t thread_count_runtime(manager& self, std::string_view tag_na
 }
 
 template <typename Tag>
-inline operating_message remove_thread(manager& self, std::string_view thread_name) noexcept
+inline operating_message manager::remove_thread(std::string_view thread_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || thread_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -561,10 +574,10 @@ inline operating_message remove_thread(manager& self, std::string_view thread_na
     return make_om(om_err_not_found.code);
 }
 
-inline operating_message remove_thread_runtime(manager& self, std::string_view tag_name,
-                                                std::string_view thread_name) noexcept
+inline operating_message manager::remove_thread_runtime(std::string_view tag_name,
+                                                         std::string_view thread_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty() || thread_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -595,9 +608,9 @@ inline operating_message remove_thread_runtime(manager& self, std::string_view t
     return make_om(om_err_not_found.code);
 }
 
-inline operating_message shrink(manager& self) noexcept
+inline operating_message manager::shrink() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -622,9 +635,9 @@ inline operating_message shrink(manager& self) noexcept
 }
 
 template <typename Tag>
-inline operating_message shrink_tag(manager& self) noexcept
+inline operating_message manager::shrink_tag() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -643,9 +656,9 @@ inline operating_message shrink_tag(manager& self) noexcept
     return operating_message{};
 }
 
-inline operating_message shrink_runtime(manager& self, std::string_view tag_name) noexcept
+inline operating_message manager::shrink_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -665,9 +678,9 @@ inline operating_message shrink_runtime(manager& self, std::string_view tag_name
     return operating_message{};
 }
 
-inline void set_memory_policy(manager& self, memory_policy policy) noexcept
+inline void manager::set_memory_policy(memory_policy policy) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c != nullptr)
     {
         std::lock_guard<std::recursive_mutex> lock(c->mutex);
@@ -675,10 +688,10 @@ inline void set_memory_policy(manager& self, memory_policy policy) noexcept
     }
 }
 
-inline memory_stats memory_usage(manager& self) noexcept
+inline memory_stats manager::memory_usage() noexcept
 {
     memory_stats out{};
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return out;

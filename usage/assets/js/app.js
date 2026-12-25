@@ -239,11 +239,11 @@ static int g_count = 0;
 static void work() noexcept { ++g_count; }
 
 thread::manager m;
-auto w = thread::create_thread<worker_tag>("worker-0");
-thread::add_thread<worker_tag>(m, "worker-0", std::move(w));
-thread::add_task<worker_tag, &work>(m, thread::task_config{});
-thread::run<worker_tag>(m);
-thread::shutdown(m);`
+auto w = thread::basic_thread::create<worker_tag>("worker-0");
+m.add_thread<worker_tag>("worker-0", std::move(w));
+m.add_task<worker_tag, &work>(thread::task_config{});
+m.run<worker_tag>();
+m.shutdown();`
     },
     reflection: {
       labelZh: "反射", labelEn: "Reflection",

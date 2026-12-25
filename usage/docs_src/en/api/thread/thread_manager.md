@@ -32,15 +32,15 @@ static void work() noexcept { ++g_count; }
 int main()
 {
     thread::manager m;
-    thread::basic_thread worker = thread::create_thread<worker_tag>("worker-0");
-    thread::add_thread<worker_tag>(m, "worker-0", std::move(worker));
-    thread::add_task<worker_tag, &work>(m, thread::task_config{});
-    thread::run<main_tag>(m);
-    thread::shutdown(m);
+    thread::basic_thread worker = thread::basic_thread::create<worker_tag>("worker-0");
+    m.add_thread<worker_tag>("worker-0", std::move(worker));
+    m.add_task<worker_tag, &work>(thread::task_config{});
+    m.run<main_tag>();
+    m.shutdown();
 }
 ```
 
-Steps: define a tag -> `create_thread` -> `add_thread` -> `add_task` -> `run` / `run_until_idle` -> `shutdown`.
+Steps: define a tag -> `basic_thread::create` -> `add_thread` -> `add_task` -> `run` / `run_until_idle` -> `shutdown`.
 
 ## Tag configuration
 
@@ -90,86 +90,86 @@ Other types: `task_key{function, instance}`, `thread_identity{tag_id, name}`, `t
 
 | Interface | Description |
 |-----------|-------------|
-| `create_thread<Tag>(std::string_view name, bool enable_coroutine = false) -> basic_thread` | create a thread handle |
-| `create_thread<Tag>(std::string_view name, thread_hooks hooks) -> basic_thread` | create with thread hooks |
-| `add_thread<Tag>(manager&, std::string_view name, basic_thread&&) -> operating_message` | start and register the thread |
-| `subscribe_tags<Tags...>(basic_thread&) -> operating_message` | add subscriptions (before add_thread only) |
-| `unsubscribe_tag<Tag>(basic_thread&) -> operating_message` | remove a subscription |
-| `find_thread<Tag>(manager&, std::string_view name) -> basic_thread*` | find a thread |
-| `thread_count<Tag>(manager&) -> std::uint32_t` | number of threads subscribed to the tag |
-| `remove_thread<Tag>(manager&, std::string_view name) -> operating_message` | request the thread to exit |
-| `shutdown(manager&) -> void` | idempotent shutdown |
+| `basic_thread::create<Tag>(std::string_view name, bool enable_coroutine = false) -> basic_thread` | create a thread handle |
+| `basic_thread::create<Tag>(std::string_view name, thread_hooks hooks) -> basic_thread` | create with thread hooks |
+| `add_thread<Tag>(std::string_view name, basic_thread&&) -> operating_message` | start and register the thread |
+| `basic_thread::subscribe_tags<Tags...>() -> operating_message` | add subscriptions (before add_thread only) |
+| `basic_thread::unsubscribe_tag<Tag>() -> operating_message` | remove a subscription (before add_thread only) |
+| `find_thread<Tag>(std::string_view name) -> basic_thread*` | find a thread |
+| `thread_count<Tag>() -> std::uint32_t` | number of threads subscribed to the tag |
+| `remove_thread<Tag>(std::string_view name) -> operating_message` | request the thread to exit |
+| `shutdown() -> void` | idempotent shutdown |
 
 `basic_thread`: `valid()`, `identity()`, `coroutine_enabled()`, `subscriptions()`, `index_in(tag_id)`, `request_stop()`, `join()`.
-Runtime forms: `create_thread_runtime(tag_name, thread_name, enable_coroutine)`, `create_thread_runtime(tag_name, thread_name, hooks)`, `add_thread_runtime(manager&, tag_name, thread_name, thread)`, `subscribe_tags_runtime(thread, const std::string_view* names, size_t count)`, `unsubscribe_tag_runtime(thread, tag_name)`, `find_thread_runtime(manager&, tag_name, thread_name)`, `thread_count_runtime(manager&, tag_name)`, `remove_thread_runtime(manager&, tag_name, thread_name)`, `shutdown_runtime(manager&)`.
+Runtime forms: `basic_thread::create_runtime(tag_name, thread_name, enable_coroutine)`, `basic_thread::create_runtime(tag_name, thread_name, hooks)`, `add_thread_runtime(tag_name, thread_name, thread)`, `basic_thread::subscribe_tags_runtime(const std::string_view* names, size_t count)`, `basic_thread::unsubscribe_tag_runtime(tag_name)`, `find_thread_runtime(tag_name, thread_name)`, `thread_count_runtime(tag_name)`, `remove_thread_runtime(tag_name, thread_name)`, `shutdown_runtime()`.
 
 ## Task operations
 
 - `function_id_of<Func>() -> function_id`
-- `add_task<Tag, Func>(manager&, const task_config&, Args&&...) -> operating_message`
-- `add_task_runtime<Func>(manager&, std::string_view tag_name, const task_config&, Args&&...) -> operating_message`
-- `add_bundle<Tag, Funcs...>(manager&, const task_config&, Args&&...) -> operating_message`
-- `add_bundle_runtime(manager&, std::string_view tag_name, const function_id* functions, std::size_t count, const task_config&) -> operating_message`
-- `add_sliced<Tag, F, Args...>(manager&, const task_config&, F&&, Args&&...) -> operating_message`
-- `spawn<Tag, Func>(manager&, Args&&...) -> operating_message`; `spawn<Tag, Func>(manager&, const task_config&, Args&&...)`
-- `spawn_runtime(manager&, std::string_view tag_name, function_id function, Args&&...) -> operating_message`
-- `wait_children(manager&) -> operating_message`; `wait_children_runtime(manager&)`
-- `adjust_order<Tag, Func>(manager&, std::uint32_t order, std::uint32_t instance = 0) -> operating_message`
-- `adjust_order_runtime(manager&, std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
-- `reorder<Tag, Funcs...>(manager&) -> operating_message`; `reorder<Tag>(manager&, const task_key* keys, std::size_t count)`
-- `reorder_runtime(manager&, std::string_view tag_name, const function_id* functions, std::size_t count)`
+- `add_task<Tag, Func>(const task_config&, Args&&...) -> operating_message`
+- `add_task_runtime<Func>(std::string_view tag_name, const task_config&, Args&&...) -> operating_message`
+- `add_bundle<Tag, Funcs...>(const task_config&, Args&&...) -> operating_message`
+- `add_bundle_runtime(std::string_view tag_name, const function_id* functions, std::size_t count, const task_config&) -> operating_message`
+- `add_sliced<Tag, F, Args...>(const task_config&, F&&, Args&&...) -> operating_message`
+- `spawn<Tag, Func>(Args&&...) -> operating_message`; `spawn<Tag, Func>(const task_config&, Args&&...)`
+- `spawn_runtime(std::string_view tag_name, function_id function, Args&&...) -> operating_message`
+- `wait_children() -> operating_message`; `wait_children_runtime()`
+- `adjust_order<Tag, Func>(std::uint32_t order, std::uint32_t instance = 0) -> operating_message`
+- `adjust_order_runtime(std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
+- `reorder<Tag, Funcs...>() -> operating_message`; `reorder<Tag>(const task_key* keys, std::size_t count)`
+- `reorder_runtime(std::string_view tag_name, const function_id* functions, std::size_t count)`
   - Error codes: key not in the tag -> `not_found`; duplicate key -> `invalid_argument`; count above the task count -> `out_of_range` (keys are validated before the count); non-ordered tag -> `unsupported_operation`.
-- `for_each_task<Tag>(manager&, Callback&&) -> operating_message` (callback `(task_key, std::size_t position)`, position is 1-based)
-- `for_each_task_runtime(manager&, std::string_view tag_name, Callback&&)`
-- `task_count<Tag>(manager&) -> std::size_t`; `task_count_runtime(manager&, std::string_view tag_name)`
-- `remove_task<Tag, Func>(manager&, std::uint32_t instance = 0) -> operating_message`
-- `remove_task_all<Tag, Func>(manager&) -> std::uint32_t`
-- `remove_task_runtime(manager&, std::string_view tag_name, function_id function)`; `remove_task_all_runtime(manager&, std::string_view tag_name, function_id function) -> std::uint32_t`
+- `for_each_task<Tag>(Callback&&) -> operating_message` (callback `(task_key, std::size_t position)`, position is 1-based)
+- `for_each_task_runtime(std::string_view tag_name, Callback&&)`
+- `task_count<Tag>() -> std::size_t`; `task_count_runtime(std::string_view tag_name)`
+- `remove_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message`
+- `remove_task_all<Tag, Func>() -> std::uint32_t`
+- `remove_task_runtime(std::string_view tag_name, function_id function)`; `remove_task_all_runtime(std::string_view tag_name, function_id function) -> std::uint32_t`
 - `retag_self<ToTag>(std::uint32_t order = 0) -> operating_message`
-- `retag_task<FromTag, ToTag, Func>(manager&, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-- `retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0)`; `retag_task_runtime(manager&, std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0)`
-- `add_after<Tag>(manager&, function_id target, std::span<const function_id> predecessors) -> operating_message`
-- `add_after_runtime(manager&, std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
-- `pending_predecessors<Tag>(manager&, function_id id) -> std::uint32_t`; `pending_predecessors_runtime(...)`
-- `set_observer<Tag>(manager&, typename Tag::observer*)`; `set_observer_runtime(manager&, std::string_view tag_name, Observer*)`
+- `retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+- `retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0)`; `retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0)`
+- `add_after<Tag>(function_id target, std::span<const function_id> predecessors) -> operating_message`
+- `add_after_runtime(std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
+- `pending_predecessors<Tag>(function_id id) -> std::uint32_t`; `pending_predecessors_runtime(...)`
+- `set_observer<Tag>(typename Tag::observer*)`; `set_observer_runtime(std::string_view tag_name, Observer*)`
 
 ## Running and scheduling
 
 | Interface | Description |
 |-----------|-------------|
-| `run<Tag>(manager&) -> operating_message` | run the tag on the calling thread until no pending work remains |
-| `run<Tag>(manager&, double deadline_ns) -> operating_message` | run with a deadline (NaN = unlimited) |
-| `run_one<Tag>(manager&) -> bool` | execute a single unit |
-| `run_after<Tag, Prev>(manager&) -> operating_message` | wait for Prev to drain, then run this tag |
-| `run_until_idle<Tag>(manager&) -> void` | run until idle |
-| `run_for<Tag>(manager&, double budget_ns) -> operating_message` | run within a budget |
-| `frame_begin<Tag>(manager&)` / `frame_end<Tag>(manager&)` | frame boundaries |
-| `set_frame_budget<Tag>(manager&, double)` / `frame_budget<Tag>(manager&) -> double` | frame budget |
-| `wait_idle<Tag>(manager&) -> void` / `wait_idle_for<Tag>(manager&, double) -> bool` | wait for idle (optionally timed) |
-| `pending_count<Tag>(manager&) -> std::uint64_t` | pending work count |
-| `parallel_for<Tag, F>(manager&, std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&&, double timeout_ns = 0) -> bool` | range-parallel execution |
-| `set_random_plan<Tag>(manager&, random_plan)` | random tag plan mode |
-| `set_strategy_runtime(manager&, std::string_view tag_name, strategy_id)` | set tag strategy |
-| `set_tag_capability_runtime(manager&, std::string_view tag_name, tag_capability, bool enabled)` | enable a capability |
-| `set_max_pending<Tag>(manager&, std::uint32_t)` / `set_max_pending_runtime(...)` | backpressure limit |
-| `cancel_task<Tag, Func>(manager&, std::uint32_t instance = 0) -> operating_message` | request cancellation |
+| `run<Tag>() -> operating_message` | run the tag on the calling thread until no pending work remains |
+| `run<Tag>(double deadline_ns) -> operating_message` | run with a deadline (NaN = unlimited) |
+| `run_one<Tag>() -> bool` | execute a single unit |
+| `run_after<Tag, Prev>() -> operating_message` | wait for Prev to drain, then run this tag |
+| `run_until_idle<Tag>() -> void` | run until idle |
+| `run_for<Tag>(double budget_ns) -> operating_message` | run within a budget |
+| `frame_begin<Tag>()` / `frame_end<Tag>()` | frame boundaries |
+| `set_frame_budget<Tag>(double)` / `frame_budget<Tag>() -> double` | frame budget |
+| `wait_idle<Tag>() -> void` / `wait_idle_for<Tag>(double) -> bool` | wait for idle (optionally timed) |
+| `pending_count<Tag>() -> std::uint64_t` | pending work count |
+| `parallel_for<Tag, F>(std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&&, double timeout_ns = 0) -> bool` | range-parallel execution |
+| `set_random_plan<Tag>(random_plan)` | random tag plan mode |
+| `set_strategy_runtime(std::string_view tag_name, strategy_id)` | set tag strategy |
+| `set_tag_capability_runtime(std::string_view tag_name, tag_capability, bool enabled)` | enable a capability |
+| `set_max_pending<Tag>(std::uint32_t)` / `set_max_pending_runtime(...)` | backpressure limit |
+| `cancel_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message` | request cancellation |
 | `is_cancelled() -> bool` | whether the current task is cancelled |
-| `stats<Tag>(manager&) -> tag_stats` | tag statistics |
-| `set_memory_policy(manager&, memory_policy)`, `memory_usage(manager&) -> memory_stats`, `shrink(manager&)`, `shrink_tag<Tag>(manager&)`, `shrink_runtime(manager&, tag_name)` | memory policy, usage, shrink |
+| `stats<Tag>() -> tag_stats` | tag statistics |
+| `set_memory_policy(memory_policy)`, `memory_usage() -> memory_stats`, `shrink()`, `shrink_tag<Tag>()`, `shrink_runtime(tag_name)` | memory policy, usage, shrink |
 
-Runtime forms: `run_runtime`, `run_one_runtime`, `run_after_runtime`, `run_for_runtime`, `frame_begin_runtime`, `frame_end_runtime`, `set_frame_budget_runtime`, `frame_budget_runtime`, `wait_idle_runtime`, `wait_idle_for_runtime`, `pending_count_runtime`, `set_random_plan_runtime`, `set_max_pending_runtime`, `cancel_task_runtime`, `stats_runtime`, `thread_count_runtime`, `set_tag_mode_runtime(manager&, std::string_view tag_name, execution_mode)`.
+Runtime forms: `run_runtime`, `run_one_runtime`, `run_after_runtime`, `run_for_runtime`, `frame_begin_runtime`, `frame_end_runtime`, `set_frame_budget_runtime`, `frame_budget_runtime`, `wait_idle_runtime`, `wait_idle_for_runtime`, `pending_count_runtime`, `set_random_plan_runtime`, `set_max_pending_runtime`, `cancel_task_runtime`, `stats_runtime`, `thread_count_runtime`, `set_tag_mode_runtime(std::string_view tag_name, execution_mode)`.
 
 ## Engine extensions
 
-- Range tasks: `add_range<Tag, F>(manager&, std::string_view name, range_config, const task_config&, F&&) -> operating_message`; `add_range_runtime(manager&, std::string_view tag_name, std::string_view name, range_config, const task_config&, F&&)`; `range_remaining<Tag>(manager&, function_id) -> std::uint64_t`; `range_remaining_runtime(...)`. The function takes `void(std::uint64_t begin, std::uint64_t end)`.
-- Post box: `post<Tag>(manager&, F&&, Args&&...) -> bool`; `post_runtime(manager&, std::string_view tag_name, F&&, Args&&...) -> bool`; `pending_posts<Tag>(manager&) -> std::size_t`; `pending_posts_runtime(...)`.
-- Observer: `set_observer<Tag>(manager&, typename Tag::observer*)`; `set_observer_runtime(manager&, std::string_view tag_name, Observer*)`.
-- Thread hooks: `thread_hooks{on_start, on_stop, context}`, used with `create_thread<Tag>(name, hooks)`.
+- Range tasks: `add_range<Tag, F>(std::string_view name, range_config, const task_config&, F&&) -> operating_message`; `add_range_runtime(std::string_view tag_name, std::string_view name, range_config, const task_config&, F&&)`; `range_remaining<Tag>(function_id) -> std::uint64_t`; `range_remaining_runtime(...)`. The function takes `void(std::uint64_t begin, std::uint64_t end)`.
+- Post box: `post<Tag>(F&&, Args&&...) -> bool`; `post_runtime(std::string_view tag_name, F&&, Args&&...) -> bool`; `pending_posts<Tag>() -> std::size_t`; `pending_posts_runtime(...)`.
+- Observer: `set_observer<Tag>(typename Tag::observer*)`; `set_observer_runtime(std::string_view tag_name, Observer*)`.
+- Thread hooks: `thread_hooks{on_start, on_stop, context}`, used with `basic_thread::create<Tag>(name, hooks)`.
 
 ```cpp
-thread::add_range<worker_tag>(m, "update", {0, 10000, 1024}, cfg,
+m.add_range<worker_tag>("update", {0, 10000, 1024}, cfg,
     [](std::uint64_t begin, std::uint64_t end) { /* [begin, end) */ });
-thread::post<main_tag>(m, &hide_loading);
+m.post<main_tag>(&hide_loading);
 ```
 
 ## Async result slots
@@ -180,16 +180,16 @@ Common `async_slot<T>` members: `state()` (`async_state::empty / running / ready
 
 ```cpp
 thread::async_slot<int> slot;
-thread::async_run<worker_tag>(m, slot, [] { return 42; });
-thread::run_until_idle<worker_tag>(m);
+m.async_run<worker_tag>(slot, [] { return 42; });
+m.run_until_idle<worker_tag>();
 if (slot.ready())
 {
     const int value = slot.take();
 }
 ```
 
-- `async_run<Tag, F, Args...>(manager&, async_slot<async_result_of<F, Args...>>&, F&&, Args&&...) -> operating_message`, plus the `(..., const task_config&, F&&, Args&&...)` overload; `async_run_runtime` likewise.
-- `then<ToTag, F, Args...>(manager&, const async_slot_base&, std::string_view name, F&&, Args&&...) -> operating_message`; `then_ok` has the same form (runs only when the predecessor succeeded); `then_runtime` / `then_ok_runtime`.
+- `async_run<Tag, F, Args...>(async_slot<async_result_of<F, Args...>>&, F&&, Args&&...) -> operating_message`, plus the `(..., const task_config&, F&&, Args&&...)` overload; `async_run_runtime` likewise.
+- `then<ToTag, F, Args...>(const async_slot_base&, std::string_view name, F&&, Args&&...) -> operating_message`; `then_ok` has the same form (runs only when the predecessor succeeded); `then_runtime` / `then_ok_runtime`.
 - `wait(async_slot_base&) -> operating_message`; `wait_for(async_slot_base&, std::chrono::nanoseconds) -> operating_message`; `wait_runtime(async_slot_base&)`.
 - `when_all(slots...)`, `when_any(slots...)`; `async_slot<T>::timeout(ns)`, `timeout_cancel(ns)`.
 

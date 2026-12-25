@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <limits>
 #include "part/operating_message.hpp"
 #include "ecs/entity/entity.hpp"
@@ -53,6 +54,13 @@ struct add_result
 {
     static memory::memory_pool hot_memory_pool;
     return hot_memory_pool;
+}
+
+// memory_pool 非线程安全: 全局池的分配/释放统一串行
+[[nodiscard]] inline std::mutex& global_hot_memory_pool_mutex() noexcept
+{
+    static std::mutex pool_mutex;
+    return pool_mutex;
 }
 
 class single_class_set
@@ -153,8 +161,12 @@ private:
     void hot_set_allocate_(size_t entries) noexcept
     {
         // 并发首次写入时只允许一个线程落地: CAS 失败方释放自己那份
-        hot_entry_* fresh = static_cast<hot_entry_*>(
-            global_hot_memory_pool().acquire_zeroed(entries * sizeof(hot_entry_)));
+        hot_entry_* fresh = nullptr;
+        {
+            std::lock_guard<std::mutex> pool_lock(global_hot_memory_pool_mutex());
+            fresh = static_cast<hot_entry_*>(
+                global_hot_memory_pool().acquire_zeroed(entries * sizeof(hot_entry_)));
+        }
         if (fresh == nullptr) [[unlikely]]
         {
             return;
@@ -164,6 +176,7 @@ private:
                                                   std::memory_order_acq_rel,
                                                   std::memory_order_acquire))
         {
+            std::lock_guard<std::mutex> pool_lock(global_hot_memory_pool_mutex());
             global_hot_memory_pool().soft_delete(fresh);
             return;
         }
@@ -175,6 +188,7 @@ private:
         hot_entry_* old = hot_.entries.exchange(nullptr, std::memory_order_acq_rel);
         if (old != nullptr)
         {
+            std::lock_guard<std::mutex> pool_lock(global_hot_memory_pool_mutex());
             global_hot_memory_pool().soft_delete(old);
             hot_.mask = 0;
         }

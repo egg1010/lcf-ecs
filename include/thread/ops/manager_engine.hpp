@@ -165,10 +165,10 @@ inline void observer_dispatch(void* ctx, const task_event_record& record) noexce
 }
 } // namespace detail
 
-inline operating_message add_bundle_runtime(manager& self, std::string_view tag_name, const function_id* functions,
+inline operating_message manager::add_bundle_runtime(std::string_view tag_name, const function_id* functions,
                                             std::size_t count, const task_config& config) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty() || functions == nullptr || count == 0)
     {
         return make_om(om_err_invalid_argument.code);
@@ -223,11 +223,11 @@ inline operating_message add_bundle_runtime(manager& self, std::string_view tag_
 }
 
 template <typename Tag, typename F>
-inline operating_message add_range(manager& self, std::string_view name, range_config range,
+inline operating_message manager::add_range(std::string_view name, range_config range,
                                    const task_config& config, F&& fn) noexcept
 {
     (void)name;
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -243,11 +243,11 @@ inline operating_message add_range(manager& self, std::string_view name, range_c
 }
 
 template <typename F>
-inline operating_message add_range_runtime(manager& self, std::string_view tag_name, std::string_view name,
+inline operating_message manager::add_range_runtime(std::string_view tag_name, std::string_view name,
                                            range_config range, const task_config& config, F&& fn) noexcept
 {
     (void)name;
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -262,9 +262,9 @@ inline operating_message add_range_runtime(manager& self, std::string_view tag_n
 }
 
 template <typename Tag>
-inline std::uint64_t range_remaining(manager& self, function_id id) noexcept
+inline std::uint64_t manager::range_remaining(function_id id) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -285,9 +285,9 @@ inline std::uint64_t range_remaining(manager& self, function_id id) noexcept
     return 0;
 }
 
-inline std::uint64_t range_remaining_runtime(manager& self, function_id id) noexcept
+inline std::uint64_t manager::range_remaining_runtime(function_id id) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -307,9 +307,9 @@ inline std::uint64_t range_remaining_runtime(manager& self, function_id id) noex
 }
 
 template <typename Tag, typename F, typename... Args>
-inline bool post(manager& self, F&& fn, Args&&... args) noexcept
+inline bool manager::post(F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return false;
@@ -321,9 +321,9 @@ inline bool post(manager& self, F&& fn, Args&&... args) noexcept
 }
 
 template <typename F, typename... Args>
-inline bool post_runtime(manager& self, std::string_view tag_name, F&& fn, Args&&... args) noexcept
+inline bool manager::post_runtime(std::string_view tag_name, F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return false;
@@ -338,9 +338,9 @@ inline bool post_runtime(manager& self, std::string_view tag_name, F&& fn, Args&
 }
 
 template <typename Tag>
-inline std::size_t pending_posts(manager& self) noexcept
+inline std::size_t manager::pending_posts() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -350,9 +350,9 @@ inline std::size_t pending_posts(manager& self) noexcept
     return region == nullptr ? 0 : region->posts.size();
 }
 
-inline std::size_t pending_posts_runtime(manager& self, std::string_view tag_name) noexcept
+inline std::size_t manager::pending_posts_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return 0;
@@ -364,10 +364,10 @@ inline std::size_t pending_posts_runtime(manager& self, std::string_view tag_nam
 }
 
 template <typename Tag>
-inline operating_message add_after(manager& self, function_id target,
+inline operating_message manager::add_after(function_id target,
                                    std::span<const function_id> predecessors) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -419,16 +419,24 @@ inline operating_message add_after(manager& self, function_id target,
                 return make_om(om_err_out_of_memory.code);
             }
             ++c->successor_links;
-            ++task->waiting_predecessors;
+            if (predecessor->edges_released)
+            {
+                // 前驱边已释放过, 不会再有 notify_successors, 新边立即抵消, 否则目标任务永久 blocked。
+                detail::notify_all(*c);
+            }
+            else
+            {
+                ++task->waiting_predecessors;
+            }
         }
     }
     return operating_message{};
 }
 
-inline operating_message add_after_runtime(manager& self, function_id target,
+inline operating_message manager::add_after_runtime(function_id target,
                                            std::span<const function_id> predecessors) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -475,16 +483,24 @@ inline operating_message add_after_runtime(manager& self, function_id target,
                 return make_om(om_err_out_of_memory.code);
             }
             ++c->successor_links;
-            ++task->waiting_predecessors;
+            if (predecessor->edges_released)
+            {
+                // 前驱边已释放过, 不会再有 notify_successors, 新边立即抵消, 否则目标任务永久 blocked。
+                detail::notify_all(*c);
+            }
+            else
+            {
+                ++task->waiting_predecessors;
+            }
         }
     }
     return operating_message{};
 }
 
 template <typename Tag>
-inline std::uint32_t pending_predecessors(manager& self, function_id id) noexcept
+inline std::uint32_t manager::pending_predecessors(function_id id) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -499,9 +515,9 @@ inline std::uint32_t pending_predecessors(manager& self, function_id id) noexcep
     return task == nullptr ? 0 : task->waiting_predecessors;
 }
 
-inline std::uint32_t pending_predecessors_runtime(manager& self, function_id id) noexcept
+inline std::uint32_t manager::pending_predecessors_runtime(function_id id) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -558,9 +574,9 @@ inline bool wait_idle_impl(core& c, runtime_region* region, bool has_deadline, d
 } // namespace detail
 
 template <typename Tag>
-inline void wait_idle(manager& self) noexcept
+inline void manager::wait_idle() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -574,9 +590,9 @@ inline void wait_idle(manager& self) noexcept
 }
 
 template <typename Tag>
-inline bool wait_idle_for(manager& self, double timeout_ns) noexcept
+inline bool manager::wait_idle_for(double timeout_ns) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return true;
@@ -590,9 +606,9 @@ inline bool wait_idle_for(manager& self, double timeout_ns) noexcept
     return detail::wait_idle_impl(*c, region, true, deadline_ns);
 }
 
-inline void wait_idle_runtime(manager& self, std::string_view tag_name) noexcept
+inline void manager::wait_idle_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return;
@@ -606,9 +622,9 @@ inline void wait_idle_runtime(manager& self, std::string_view tag_name) noexcept
     detail::wait_idle_impl(*c, region, false, 0.0);
 }
 
-inline bool wait_idle_for_runtime(manager& self, std::string_view tag_name, double timeout_ns) noexcept
+inline bool manager::wait_idle_for_runtime(std::string_view tag_name, double timeout_ns) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return true;
@@ -624,9 +640,9 @@ inline bool wait_idle_for_runtime(manager& self, std::string_view tag_name, doub
 }
 
 template <typename Tag>
-inline std::uint64_t pending_count(manager& self) noexcept
+inline std::uint64_t manager::pending_count() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -636,9 +652,9 @@ inline std::uint64_t pending_count(manager& self) noexcept
     return region == nullptr ? 0 : detail::region_pending(region);
 }
 
-inline std::uint64_t pending_count_runtime(manager& self, std::string_view tag_name) noexcept
+inline std::uint64_t manager::pending_count_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return 0;
@@ -650,9 +666,9 @@ inline std::uint64_t pending_count_runtime(manager& self, std::string_view tag_n
 }
 
 template <typename Tag>
-inline void set_observer(manager& self, typename Tag::observer* observer) noexcept
+inline void manager::set_observer(typename Tag::observer* observer) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -668,9 +684,9 @@ inline void set_observer(manager& self, typename Tag::observer* observer) noexce
 }
 
 template <task_observer Observer>
-inline void set_observer_runtime(manager& self, std::string_view tag_name, Observer* observer) noexcept
+inline void manager::set_observer_runtime(std::string_view tag_name, Observer* observer) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return;
@@ -686,13 +702,13 @@ inline void set_observer_runtime(manager& self, std::string_view tag_name, Obser
 }
 
 template <typename Tag>
-inline operating_message run(manager& self, double deadline_ns) noexcept
+inline operating_message manager::run(double deadline_ns) noexcept
 {
     if (std::isnan(deadline_ns))
     {
-        return run<Tag>(self);
+        return this->run<Tag>();
     }
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -719,23 +735,23 @@ inline operating_message run(manager& self, double deadline_ns) noexcept
 }
 
 template <typename Tag>
-inline operating_message run_for(manager& self, double budget_ns) noexcept
+inline operating_message manager::run_for(double budget_ns) noexcept
 {
     if (budget_ns <= 0)
     {
         return operating_message{};
     }
-    return run<Tag>(self, static_cast<double>(detail::now_ns()) + budget_ns);
+    return this->run<Tag>(static_cast<double>(detail::now_ns()) + budget_ns);
 }
 
-inline operating_message run_for_runtime(manager& self, std::string_view tag_name, double budget_ns) noexcept
+inline operating_message manager::run_for_runtime(std::string_view tag_name, double budget_ns) noexcept
 {
     if (budget_ns <= 0)
     {
         return operating_message{};
     }
     const double deadline_ns = static_cast<double>(detail::now_ns()) + budget_ns;
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -763,9 +779,9 @@ inline operating_message run_for_runtime(manager& self, std::string_view tag_nam
 }
 
 template <typename Tag>
-inline void set_frame_budget(manager& self, double budget_ns) noexcept
+inline void manager::set_frame_budget(double budget_ns) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -779,9 +795,9 @@ inline void set_frame_budget(manager& self, double budget_ns) noexcept
 }
 
 template <typename Tag>
-inline double frame_budget(manager& self) noexcept
+inline double manager::frame_budget() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return 0;
@@ -791,9 +807,9 @@ inline double frame_budget(manager& self) noexcept
     return region == nullptr ? 0.0 : region->frame_budget_ns;
 }
 
-inline void set_frame_budget_runtime(manager& self, std::string_view tag_name, double budget_ns) noexcept
+inline void manager::set_frame_budget_runtime(std::string_view tag_name, double budget_ns) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return;
@@ -806,9 +822,9 @@ inline void set_frame_budget_runtime(manager& self, std::string_view tag_name, d
     }
 }
 
-inline double frame_budget_runtime(manager& self, std::string_view tag_name) noexcept
+inline double manager::frame_budget_runtime(std::string_view tag_name) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return 0;
@@ -820,9 +836,9 @@ inline double frame_budget_runtime(manager& self, std::string_view tag_name) noe
 }
 
 template <typename Tag>
-inline void run_until_idle(manager& self) noexcept
+inline void manager::run_until_idle() noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = this->core_ptr();
     if (c == nullptr)
     {
         return;
@@ -839,23 +855,23 @@ inline void run_until_idle(manager& self) noexcept
 }
 
 template <typename Tag, typename F>
-inline bool parallel_for(manager& self, std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&& fn,
-                         double timeout_ns = 0) noexcept
+inline bool manager::parallel_for(std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&& fn,
+                         double timeout_ns) noexcept
 {
     range_config range;
     range.begin = begin;
     range.end = end;
     range.grain = static_cast<std::uint32_t>(grain);
-    const operating_message om = add_range<Tag>(self, std::string_view{}, range, task_config{}, std::forward<F>(fn));
+    const operating_message om = this->add_range<Tag>(std::string_view{}, range, task_config{}, std::forward<F>(fn));
     if (!om.ok())
     {
         return false;
     }
     if (timeout_ns > 0)
     {
-        return wait_idle_for<Tag>(self, timeout_ns);
+        return this->wait_idle_for<Tag>(timeout_ns);
     }
-    wait_idle<Tag>(self);
+    this->wait_idle<Tag>();
     return true;
 }
 

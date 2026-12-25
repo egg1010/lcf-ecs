@@ -124,11 +124,11 @@ static void work() noexcept { ++g_count; }
 int main()
 {
     thread::manager m;
-    thread::basic_thread worker = thread::create_thread<worker_tag>("worker-0");
-    thread::add_thread<worker_tag>(m, "worker-0", std::move(worker));
-    thread::add_task<worker_tag, &work>(m, thread::task_config{});
-    thread::run<worker_tag>(m);
-    thread::shutdown(m);
+    thread::basic_thread worker = thread::basic_thread::create<worker_tag>("worker-0");
+    m.add_thread<worker_tag>("worker-0", std::move(worker));
+    m.add_task<worker_tag, &work>(thread::task_config{});
+    m.run<worker_tag>();
+    m.shutdown();
 }
 ```
 

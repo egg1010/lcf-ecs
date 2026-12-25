@@ -167,7 +167,7 @@ inline task_record* find_task_by_id(core& c, task_id id) noexcept
 {
     for (std::size_t i = 0; i < c.tasks.size(); ++i)
     {
-        if (c.tasks[i]->id == id)
+        if (c.tasks[i] != nullptr && c.tasks[i]->id == id)
         {
             return c.tasks[i];
         }
@@ -181,7 +181,7 @@ inline task_record* find_any_function(core& c, function_id function) noexcept
     for (std::size_t i = 0; i < c.tasks.size(); ++i)
     {
         task_record* task = c.tasks[i];
-        if (!task->in_table || task->removed || !task->has_function(function))
+        if (task == nullptr || !task->in_table || task->removed || !task->has_function(function))
         {
             continue;
         }
@@ -307,7 +307,7 @@ inline bool region_has_key(core& c, runtime_region* region, function_id function
     for (std::size_t i = 0; i < c.tasks.size(); ++i)
     {
         task_record* task = c.tasks[i];
-        if (task == exclude || !task->in_table || task->removed)
+        if (task == nullptr || task == exclude || !task->in_table || task->removed)
         {
             continue;
         }
@@ -455,6 +455,8 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
             }
             task->last_round = 0;
         }
+        // 改序 + 轮次复位让任务重新可领取, 必须唤醒, 否则空闲 worker 永久睡死。
+        notify_all(c);
         return true;
     }
     if (retag_conflict(c, target, task))

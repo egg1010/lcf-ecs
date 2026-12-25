@@ -110,17 +110,17 @@ inline operating_message async_run_submit(core& c, runtime_region* region, const
 } // namespace detail
 
 template <typename Tag, typename F, typename... Args>
-inline operating_message async_run(manager& self, async_slot<async_result_of<F, Args...>>& slot, F&& fn,
-                                   Args&&... args) noexcept
+inline operating_message manager::async_run(async_slot<async_result_of<F, Args...>>& slot, F&& fn,
+                                            Args&&... args) noexcept
 {
-    return async_run<Tag>(self, slot, task_config{}, std::forward<F>(fn), std::forward<Args>(args)...);
+    return this->async_run<Tag>(slot, task_config{}, std::forward<F>(fn), std::forward<Args>(args)...);
 }
 
 template <typename Tag, typename F, typename... Args>
-inline operating_message async_run(manager& self, async_slot<async_result_of<F, Args...>>& slot,
-                                   const task_config& config, F&& fn, Args&&... args) noexcept
+inline operating_message manager::async_run(async_slot<async_result_of<F, Args...>>& slot,
+                                            const task_config& config, F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (!detail::async_ops::begin(slot))
     {
         return make_om(om_err_already_exists.code);
@@ -141,20 +141,20 @@ inline operating_message async_run(manager& self, async_slot<async_result_of<F, 
 }
 
 template <typename F, typename... Args>
-inline operating_message async_run_runtime(manager& self, std::string_view tag_name,
-                                           async_slot<async_result_of<F, Args...>>& slot, F&& fn,
-                                           Args&&... args) noexcept
+inline operating_message manager::async_run_runtime(std::string_view tag_name,
+                                                    async_slot<async_result_of<F, Args...>>& slot, F&& fn,
+                                                    Args&&... args) noexcept
 {
-    return async_run_runtime(self, tag_name, slot, task_config{}, std::forward<F>(fn),
-                             std::forward<Args>(args)...);
+    return this->async_run_runtime(tag_name, slot, task_config{}, std::forward<F>(fn),
+                                   std::forward<Args>(args)...);
 }
 
 template <typename F, typename... Args>
-inline operating_message async_run_runtime(manager& self, std::string_view tag_name,
-                                           async_slot<async_result_of<F, Args...>>& slot,
-                                           const task_config& config, F&& fn, Args&&... args) noexcept
+inline operating_message manager::async_run_runtime(std::string_view tag_name,
+                                                    async_slot<async_result_of<F, Args...>>& slot,
+                                                    const task_config& config, F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (!detail::async_ops::begin(slot))
     {
         return make_om(om_err_already_exists.code);
@@ -248,10 +248,10 @@ inline operating_message then_submit(core& c, runtime_region* region, const asyn
 } // namespace detail
 
 template <typename ToTag, typename F, typename... Args>
-inline operating_message then(manager& self, const async_slot_base& slot, std::string_view name, F&& fn,
-                              Args&&... args) noexcept
+inline operating_message manager::then(const async_slot_base& slot, std::string_view name, F&& fn,
+                                       Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -267,10 +267,10 @@ inline operating_message then(manager& self, const async_slot_base& slot, std::s
 }
 
 template <typename ToTag, typename F, typename... Args>
-inline operating_message then_ok(manager& self, const async_slot_base& slot, std::string_view name, F&& fn,
-                                 Args&&... args) noexcept
+inline operating_message manager::then_ok(const async_slot_base& slot, std::string_view name, F&& fn,
+                                          Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (c == nullptr)
     {
         return make_om(om_err_invalid_argument.code);
@@ -286,10 +286,10 @@ inline operating_message then_ok(manager& self, const async_slot_base& slot, std
 }
 
 template <typename F, typename... Args>
-inline operating_message then_runtime(manager& self, std::string_view tag_name, const async_slot_base& slot,
-                                      std::string_view name, F&& fn, Args&&... args) noexcept
+inline operating_message manager::then_runtime(std::string_view tag_name, const async_slot_base& slot,
+                                               std::string_view name, F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
@@ -304,10 +304,10 @@ inline operating_message then_runtime(manager& self, std::string_view tag_name, 
 }
 
 template <typename F, typename... Args>
-inline operating_message then_ok_runtime(manager& self, std::string_view tag_name, const async_slot_base& slot,
-                                         std::string_view name, F&& fn, Args&&... args) noexcept
+inline operating_message manager::then_ok_runtime(std::string_view tag_name, const async_slot_base& slot,
+                                                  std::string_view name, F&& fn, Args&&... args) noexcept
 {
-    detail::core* c = self.core_ptr();
+    detail::core* c = (*this).core_ptr();
     if (c == nullptr || tag_name.empty())
     {
         return make_om(om_err_invalid_argument.code);
