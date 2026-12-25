@@ -875,14 +875,16 @@ inline operating_message resume_after(resume_token& token, std::chrono::nanoseco
     void* const waiter = token.waiter_.load(std::memory_order_acquire);
     detail::coroutine_slot* const slot =
         waiter != nullptr ? static_cast<detail::coroutine_slot*>(waiter) : nullptr;
-    detail::core* const slot_core = slot != nullptr ? slot->core_ptr : nullptr;
+    detail::core* const slot_core = slot != nullptr ? slot->core_ptr.load(std::memory_order_acquire) : nullptr;
     std::unique_lock<std::recursive_mutex> core_lock;
     if (slot_core != nullptr)
     {
         core_lock = std::unique_lock<std::recursive_mutex>(slot_core->mutex);
     }
-    if (slot != nullptr && slot->region != nullptr &&
-        !has_capability(static_cast<tag_capability>(slot->region->caps), tag_capability::timed_wait))
+    detail::runtime_region* const slot_region =
+        slot != nullptr ? slot->region.load(std::memory_order_acquire) : nullptr;
+    if (slot_region != nullptr &&
+        !has_capability(static_cast<tag_capability>(slot_region->caps), tag_capability::timed_wait))
     {
         return make_om(om_err_unsupported_operation.code);
     }

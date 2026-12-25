@@ -43,12 +43,14 @@ inline bool token_check(const void* state, coroutine_slot* slot) noexcept
 
 inline bool cancelled_check(const void*, coroutine_slot* slot) noexcept
 {
-    return slot->task != nullptr && slot_cancelled(slot->task);
+    void* const task_ptr = slot->task.load(std::memory_order_acquire);
+    return task_ptr != nullptr && slot_cancelled(task_ptr);
 }
 
 inline bool admit_check(const void*, coroutine_slot* slot) noexcept
 {
-    return slot->region == nullptr ? true : admit_room_for(slot->region);
+    runtime_region* const region_ptr = slot->region.load(std::memory_order_acquire);
+    return region_ptr == nullptr ? true : admit_room_for(region_ptr);
 }
 } // namespace detail
 
@@ -157,7 +159,7 @@ public:
         {
             return false;
         }
-        slot->token = token_;
+        slot->token.store(token_, std::memory_order_release);
         const std::uint64_t deadline = token_->deadline_ns_.load(std::memory_order_acquire);
         detail::coro_arm(handle, &detail::token_check, token_, deadline);
         return true;
@@ -166,11 +168,11 @@ public:
     void await_resume() noexcept
     {
         detail::coroutine_slot* const slot = detail::current_slot();
-        if (slot != nullptr && slot->token == token_)
+        if (slot != nullptr && slot->token.load(std::memory_order_acquire) == token_)
         {
             void* expected = slot;
             token_->waiter_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
-            slot->token = nullptr;
+            slot->token.store(nullptr, std::memory_order_release);
         }
     }
 

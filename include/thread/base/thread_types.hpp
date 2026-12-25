@@ -277,16 +277,19 @@ struct coroutine_slot
     std::coroutine_handle<> handle{};
 #endif
     void* owner_thread = nullptr;
-    core* core_ptr = nullptr;
-    runtime_region* region = nullptr;
-    void* task = nullptr;
+    // 执行体在锁外写这些字段, 其他线程会在锁内或唤醒路径读, 必须原子访问。
+    std::atomic<core*> core_ptr{nullptr};
+    std::atomic<runtime_region*> region{nullptr};
+    std::atomic<void*> task{nullptr};
     std::atomic<bool> notified{false};
     std::atomic<bool (*)(const void* state, coroutine_slot* slot) noexcept> check{nullptr};
     std::atomic<const void*> check_state{nullptr};
     std::atomic<std::uint64_t> deadline_ns{0};
     ::timer_node timer_link{};
-    void* token = nullptr;
-    std::uint32_t worker_owner = 0xFFFFFFFFu;
+    // 挂着该定时节点的线程时间轮; 只有那条线程可以增删这个节点。
+    std::atomic<void*> timer_owner{nullptr};
+    std::atomic<void*> token{nullptr};
+    std::atomic<std::uint32_t> worker_owner{0xFFFFFFFFu};
 };
 
 using coro_check_fn = bool (*)(const void* state, coroutine_slot* slot) noexcept;

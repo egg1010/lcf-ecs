@@ -880,7 +880,6 @@ int main()
         t_check("then 接失败槽仍执行", then<tag_ordered>(m, s3, "afterfail", &then_after_fail_work).ok());
         run_until_idle<tag_ordered>(m);
         t_check("then 失败后续已执行", g_then_after_fail == 1);
-        async_slot<int> s4;
         t_check("wait_for 等到结果", [&]
         {
             // wait_for 只轮询不参与执行，需要一个真正在跑的工作线程。

@@ -404,8 +404,9 @@ public:
     coroutine_slot coro;
 #endif
     bool coro_task = false;
-    bool coro_active = false;
-    bool coro_started = false;
+    // 执行体在锁外写, 其他线程在锁内读。
+    std::atomic<bool> coro_active{false};
+    std::atomic<bool> coro_started{false};
     bool coro_suspension_counted = false;
 
     bool is_range = false;
@@ -1316,6 +1317,7 @@ inline void thread_timer_fired(void*, ::timer_node* node) noexcept
     }
     coroutine_slot* slot = reinterpret_cast<coroutine_slot*>(reinterpret_cast<char*>(node) - offsetof(coroutine_slot, timer_link));
     slot->notified.store(true, std::memory_order_release);
+    slot->timer_owner.store(nullptr, std::memory_order_release);
 }
 
 inline void timer_context_enter(core& c) noexcept

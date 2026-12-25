@@ -164,9 +164,10 @@ inline void reclaim_removed_tasks(core& c) noexcept
         task_record* task = c.reclaim_queue[i];
         bool reclaim = task != nullptr && !task->in_table && task_reclaimable(task);
 #if LCF_THREAD_COROUTINE
-        if (reclaim && (task->coro_active || task->coro.handle))
+        if (reclaim && (task->coro_active.load(std::memory_order_acquire) || task->coro.handle ||
+                        task->coro.timer_owner.load(std::memory_order_acquire) != nullptr))
         {
-            // 挂起帧仍可能被恢复方引用，等 finalize 销毁后再回收。
+            // 挂起帧或仍挂在某个时间轮上的定时节点, 等 finalize 销毁后再回收。
             reclaim = false;
         }
 #endif
@@ -222,6 +223,8 @@ struct claim
     bool is_chunk = false;
     bool resume_coro = false;
     bool ordered = false;
+    // 锁内快照: 链成员能否并行执行。
+    bool parallel_ok = false;
     std::uint64_t chunk_begin = 0;
     std::uint64_t chunk_end = 0;
 };
@@ -296,7 +299,7 @@ inline claim claim_ordered(core& c, runtime_region* region, bool allow_merge) no
     {
         if (task_base_ready(c, task, now) && !task->running &&
 #if LCF_THREAD_COROUTINE
-            !task->coro_active &&
+            !task->coro_active.load(std::memory_order_acquire) &&
 #endif
             true)
         {
@@ -393,11 +396,11 @@ inline bool resume_coro_ready(core& c, runtime_region* region, task_record* task
     (void)c;
     (void)region;
 #if LCF_THREAD_COROUTINE
-    if (!task->coro_active || task->removed)
+    if (!task->coro_active.load(std::memory_order_acquire) || task->removed)
     {
         return false;
     }
-    if (task->coro.worker_owner != current_owner_index())
+    if (task->coro.worker_owner.load(std::memory_order_acquire) != current_owner_index())
     {
         return false;
     }
@@ -441,7 +444,7 @@ inline claim claim_random(core& c, runtime_region* region) noexcept
                 continue;
             }
 #if LCF_THREAD_COROUTINE
-            if (task->coro_active)
+            if (task->coro_active.load(std::memory_order_acquire))
             {
                 continue;
             }
@@ -533,7 +536,7 @@ inline bool region_has_work(core& c, runtime_region* region, std::uint64_t now) 
         }
         if (task_base_ready(c, task, now) &&
 #if LCF_THREAD_COROUTINE
-            !task->coro_active &&
+            !task->coro_active.load(std::memory_order_acquire) &&
 #endif
             !task->running)
         {
@@ -550,7 +553,7 @@ inline bool region_has_suspended_work(core& c, runtime_region* region, std::uint
     for (task_record* task = active != nullptr ? active->head : region->head; task != nullptr; task = task->next)
     {
 #if LCF_THREAD_COROUTINE
-        if (task->coro_active)
+        if (task->coro_active.load(std::memory_order_acquire))
         {
             return true;
         }
@@ -576,9 +579,11 @@ inline claim claim_resume_coro(core& c, runtime_region* region, std::uint64_t no
         {
             task->coro.notified.store(false, std::memory_order_release);
 #if LCF_THREAD_COROUTINE
-            if (task->coro.timer_link.active_)
+            if (task->coro.timer_owner.load(std::memory_order_acquire) ==
+                static_cast<void*>(&timer_context()))
             {
                 (void)timer_context().wheel.cancel(task->coro.timer_link);
+                task->coro.timer_owner.store(nullptr, std::memory_order_release);
             }
 #endif
             task->coro.deadline_ns.store(0, std::memory_order_release);
@@ -912,10 +917,10 @@ inline execute_result execute_body(core& c, task_record* task, bool coro_resume)
     if (coro_resume)
     {
 #if LCF_THREAD_COROUTINE
-        task->coro.core_ptr = &c;
-        task->coro.region = task->region;
-        task->coro.task = task;
-        task->coro.worker_owner = current_owner_index();
+        task->coro.core_ptr.store(&c, std::memory_order_release);
+        task->coro.region.store(task->region, std::memory_order_release);
+        task->coro.task.store(task, std::memory_order_release);
+        task->coro.worker_owner.store(current_owner_index(), std::memory_order_release);
         if (task->coro.handle && !task->coro.handle.done())
         {
             task->coro.handle.resume();
@@ -948,22 +953,23 @@ inline execute_result execute_body(core& c, task_record* task, bool coro_resume)
         return result;
     }
 #if LCF_THREAD_COROUTINE
-    if (task->coro_task && !task->coro_active)
+    if (task->coro_task && !task->coro_active.load(std::memory_order_acquire))
     {
-        task->coro.core_ptr = &c;
-        task->coro.region = task->region;
-        task->coro.task = task;
-        task->coro.worker_owner = current_owner_index();
+        task->coro.core_ptr.store(&c, std::memory_order_release);
+        task->coro.region.store(task->region, std::memory_order_release);
+        task->coro.task.store(task, std::memory_order_release);
+        task->coro.worker_owner.store(current_owner_index(), std::memory_order_release);
         current_coro_target = task;
         task->members[0].body();
         current_coro_target = nullptr;
-        task->coro_active = task->coro.handle != nullptr;
-        task->coro_started = task->coro_active;
+        const bool coro_active_now = task->coro.handle != nullptr;
+        task->coro_active.store(coro_active_now, std::memory_order_release);
+        task->coro_started.store(coro_active_now, std::memory_order_release);
         if (task->coro.handle && !task->coro.handle.done())
         {
             task->coro.handle.resume();
         }
-        result.completed = task->coro_active && task->coro.handle && task->coro.handle.done();
+        result.completed = coro_active_now && task->coro.handle && task->coro.handle.done();
         result.elapsed_ns = static_cast<double>(now_ns() - start);
         return result;
     }
@@ -1027,7 +1033,7 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
             notify_all(c);
             return;
         }
-        if (!task->coro_active || outcome.completed || cancelled)
+        if (!task->coro_active.load(std::memory_order_acquire) || outcome.completed || cancelled)
         {
             if (task->coro_suspension_counted)
             {
@@ -1059,13 +1065,24 @@ inline void finalize_claim(core& c, claim& unit, execute_result& outcome) noexce
         }
 #if LCF_THREAD_COROUTINE
         const std::uint64_t coro_deadline = task->coro.deadline_ns.load(std::memory_order_acquire);
-        if (coro_deadline != 0 && !task->coro.timer_link.active_)
+        if (coro_deadline != 0)
         {
             thread_timer_context& tc = timer_context();
-            const std::uint64_t now = now_ns();
-            (void)tc.wheel.advance(now);
-            const std::uint64_t delay = coro_deadline > now ? coro_deadline - now : 0;
-            (void)tc.wheel.add(task->coro.timer_link, delay);
+            void* const timer_owner_now = task->coro.timer_owner.load(std::memory_order_acquire);
+            // 节点只允许由挂它的那条线程操作; 别的线程的轮上还挂着时不能碰。
+            if (timer_owner_now == nullptr || timer_owner_now == static_cast<void*>(&tc))
+            {
+                if (!task->coro.timer_link.active_)
+                {
+                    const std::uint64_t now = now_ns();
+                    (void)tc.wheel.advance(now);
+                    const std::uint64_t delay = coro_deadline > now ? coro_deadline - now : 0;
+                    if (tc.wheel.add(task->coro.timer_link, delay))
+                    {
+                        task->coro.timer_owner.store(static_cast<void*>(&tc), std::memory_order_release);
+                    }
+                }
+            }
         }
 #endif
         notify_all(c);

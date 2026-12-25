@@ -36,9 +36,10 @@ inline void coro_wake_raw(void* slot_ptr) noexcept
         return;
     }
     slot->notified.store(true, std::memory_order_release);
-    if (slot->core_ptr != nullptr)
+    core* const slot_core = slot->core_ptr.load(std::memory_order_acquire);
+    if (slot_core != nullptr)
     {
-        notify_core_raw(slot->core_ptr);
+        notify_core_raw(slot_core);
     }
 }
 
@@ -133,7 +134,7 @@ inline std::uint64_t region_pending(runtime_region* region) noexcept
             continue;
         }
 #if LCF_THREAD_COROUTINE
-        if (task->coro_active)
+        if (task->coro_active.load(std::memory_order_acquire))
         {
             continue;
         }
@@ -209,12 +210,17 @@ inline claim pick_claim(core& c, thread_state* state, runtime_region** chosen_re
     return claim{};
 }
 
+// 锁内快照并行条件: run_claim_body 在锁外执行, 不能直接读 region 字段。
+inline void note_parallel_snapshot(const runtime_region* region, claim& unit) noexcept
+{
+    unit.parallel_ok = unit.chain_count > 1 && region != nullptr && region->parallel_units && region->threads > 1;
+}
+
 inline execute_result run_claim_body(core& c, claim& unit, execute_result* chain_outcomes) noexcept
 {
     if (unit.chain_count > 1)
     {
-        runtime_region* unit_region = unit.chain[0] != nullptr ? unit.chain[0]->region : nullptr;
-        if (unit_region != nullptr && unit_region->parallel_units && unit_region->threads > 1)
+        if (unit.parallel_ok)
         {
             std::thread workers[64];
             std::size_t started = 0;
@@ -396,6 +402,7 @@ inline void worker_loop(core& c, thread_state* state) noexcept
         claim unit = pick_claim(c, state, &region);
         if (unit.task != nullptr)
         {
+            note_parallel_snapshot(region, unit);
             lock.unlock();
             if (unit.chain_count > 1)
             {
@@ -552,6 +559,7 @@ inline bool run_loop_impl(core& c, runtime_region* region, double deadline_ns, b
             idle_wait(c, lock);
             continue;
         }
+        note_parallel_snapshot(region, unit);
         lock.unlock();
         if (unit.chain_count > 1)
         {

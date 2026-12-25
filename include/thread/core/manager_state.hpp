@@ -253,19 +253,22 @@ inline void release_parent(task_record* task) noexcept
 inline void destroy_coro_frame(task_record* task) noexcept
 {
 #if LCF_THREAD_COROUTINE
-    if (task->coro_active)
+    if (task->coro_active.load(std::memory_order_acquire))
     {
-        if (task->coro.timer_link.active_)
+        // 定时节点只允许由挂它的那条线程摘除, 否则会破坏别的线程的轮。
+        if (task->coro.timer_owner.load(std::memory_order_acquire) ==
+            static_cast<void*>(&timer_context()))
         {
             (void)timer_context().wheel.cancel(task->coro.timer_link);
+            task->coro.timer_owner.store(nullptr, std::memory_order_release);
         }
         if (task->coro.handle)
         {
             task->coro.handle.destroy();
             task->coro.handle = std::coroutine_handle<>{};
         }
-        task->coro_active = false;
-        task->coro_started = false;
+        task->coro_active.store(false, std::memory_order_release);
+        task->coro_started.store(false, std::memory_order_release);
     }
 #else
     (void)task;
@@ -396,7 +399,7 @@ inline void apply_retag(core& c, task_record* task) noexcept
         }
     }
 #if LCF_THREAD_COROUTINE
-    task->coro.region = target;
+    task->coro.region.store(target, std::memory_order_release);
 #endif
     emit_event(c, task, task_event::retagged, static_cast<std::uint32_t>(target->tag_id));
     task->has_pending_retag = false;
