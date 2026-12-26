@@ -1,5 +1,5 @@
 #pragma once
-// thread 模块公共类型：执行模式、标签策略、任务配置、协程等待体与服务器原语。
+// thread 模块公共类型：执行模式、能力位、句柄与配置结构。
 
 #include <atomic>
 #include <cassert>
@@ -21,17 +21,18 @@
 #include <coroutine>
 #endif
 #endif
+#ifndef LCF_THREAD_COROUTINE
 #if defined(__cpp_impl_coroutine) && defined(__cpp_lib_coroutine)
 #define LCF_THREAD_COROUTINE 1
 #else
 #define LCF_THREAD_COROUTINE 0
+#endif
 #endif
 
 namespace thread
 {
 using function_id = std::uint32_t;
 using task_id = std::uint32_t;
-using strategy_id = std::uint32_t;
 inline constexpr std::size_t safety_limits = 100000;
 
 enum class execution_mode : std::uint8_t
@@ -55,8 +56,11 @@ enum class tag_capability : std::uint32_t
     timed_wait = 1u << 3,
     latch = 1u << 4,
     user_awaiter = 1u << 5,
-    elastic_threads = 1u << 6
+    elastic_threads = 1u << 6,
+    all = 0xFFFFFFFFu
 };
+
+using capability = tag_capability;
 
 [[nodiscard]] constexpr tag_capability operator|(tag_capability a, tag_capability b) noexcept
 {
@@ -73,26 +77,114 @@ enum class tag_capability : std::uint32_t
     return (static_cast<std::uint32_t>(mask) & static_cast<std::uint32_t>(bit)) != 0u;
 }
 
-struct task_config
+struct function_handle
 {
-    std::uint32_t order = 0;
-    std::uint32_t instance = 0;
-    std::uint64_t execution_count = 1;
-    std::uint64_t period_ns = 0;
-    bool long_running = false;
-    const function_id* after = nullptr;
-    std::uint32_t after_count = 0;
+    std::uint32_t index = 0;
+    std::uint32_t generation = 0;
+    [[nodiscard]] bool valid() const noexcept { return index != 0 && generation != 0; }
+    bool operator==(const function_handle&) const noexcept = default;
 };
 
-struct task_key
+struct task_handle
 {
-    function_id function = 0;
-    std::uint32_t instance = 0;
+    std::uint32_t index = 0;
+    std::uint32_t generation = 0;
+    [[nodiscard]] bool valid() const noexcept { return index != 0 && generation != 0; }
+    bool operator==(const task_handle&) const noexcept = default;
+};
+
+struct table_handle
+{
+    std::uint32_t index = 0;
+    std::uint32_t generation = 0;
+    [[nodiscard]] bool valid() const noexcept { return index != 0 && generation != 0; }
+    bool operator==(const table_handle&) const noexcept = default;
+};
+
+struct entry_handle
+{
+    std::uint32_t index = 0;
+    std::uint32_t generation = 0;
+    [[nodiscard]] bool valid() const noexcept { return index != 0 && generation != 0; }
+    bool operator==(const entry_handle&) const noexcept = default;
+};
+
+struct stream_handle
+{
+    std::uint32_t index = 0;
+    std::uint32_t generation = 0;
+    [[nodiscard]] bool valid() const noexcept { return index != 0 && generation != 0; }
+    bool operator==(const stream_handle&) const noexcept = default;
+};
+
+struct execution_profile
+{
+    execution_mode mode = execution_mode::ordered;
+    random_plan strategy = random_plan::dynamic;
+    std::uint64_t frame_budget_ns = 0;  // 0 表示不设帧预算上限
+    std::uint32_t max_pending = 0;      // 0 表示不限待处理数量（背压上限）
+    std::uint32_t parallel_limit = 0;   // 0 表示不限并行在途数（>0 限制同表同时在执行的任务节点数）
+    std::uint32_t parallel_units = 1;   // 顺序表单轮合并执行的连续映射项数（>=1）
+    bool auto_merge = false;            // 顺序表是否允许自动合并相邻无依赖映射项连续执行
+};
+
+struct task_config
+{
+    std::uint64_t rounds = 1;             // 映射进顺序表时的执行轮次（0 = 常驻循环）
+    std::uint64_t period_ns = 0;          // 周期执行间隔纳秒（>0 时启用周期调度）
+    bool long_running = false;            // 常驻型任务标记（允许与 period_ns 配合）
+    std::uint64_t execution_count = 0;    // 任务全局执行总上限（0 表示不额外限制）
+    const task_handle* after = nullptr;   // 前驱任务句柄数组（需先完成前驱才可执行）
+    std::uint32_t after_count = 0;        // 前驱任务数组长度
+};
+
+struct sequence_table_config
+{
+    std::string_view name = {};
+    execution_mode mode = execution_mode::ordered;
+    random_plan strategy = random_plan::dynamic;
+    std::uint64_t frame_budget_ns = 0;
+    std::uint32_t max_pending = 0;
+    std::uint32_t parallel_limit = 0;
+    std::uint32_t parallel_units = 1;
+    tag_capability capabilities = tag_capability::none;
+};
+
+struct table_ref
+{
+    table_handle table;
+    std::uint32_t position = 0; // 在该表活跃链中的 1-based 位置
+};
+
+struct range_config
+{
+    std::uint64_t begin = 0;
+    std::uint64_t end = 0;
+    std::uint32_t grain = 0;
+};
+
+struct memory_stats
+{
+    std::size_t task_slots_used = 0;
+    std::size_t task_slots_capacity = 0;
+    std::size_t region_bytes = 0;
+    std::size_t side_bytes = 0;
+    std::size_t block_count = 0;
+    std::size_t function_slots_used = 0;
+    std::size_t table_count = 0;
+    std::size_t entry_slots_used = 0;
+};
+
+struct sequence_stats
+{
+    std::uint32_t workers = 0;
+    std::uint32_t pending = 0;
+    std::uint64_t completed = 0;
 };
 
 struct thread_identity
 {
-    int tag_id = 0;
+    std::uint32_t stream = 0;
     std::string_view name;
 };
 
@@ -117,7 +209,10 @@ enum class task_event : std::uint8_t
     started = 3,
     finished = 4,
     cancelled = 5,
-    failed = 6
+    failed = 6,
+    bound = 7,
+    unbound = 8,
+    moved = 9
 };
 
 struct task_event_record
@@ -127,6 +222,7 @@ struct task_event_record
     std::uint32_t thread_index = 0;
     double timestamp_ns = 0;
     std::uint32_t detail = 0;
+    std::uint32_t task_index = 0;
 };
 
 template <typename Observer>
@@ -135,141 +231,19 @@ concept task_observer = requires(Observer observer, const task_event_record& rec
     observer.on_task_event(record);
 };
 
-struct range_config
-{
-    std::uint64_t begin = 0;
-    std::uint64_t end = 0;
-    std::uint32_t grain = 0;
-};
-
-struct memory_policy
-{
-    bool auto_shrink = false;
-    double low_water = 0.25;
-    std::uint32_t min_interval_frames = 256;
-};
-
-struct memory_stats
-{
-    std::size_t task_slots_used = 0;
-    std::size_t task_slots_capacity = 0;
-    std::size_t region_bytes = 0;
-    std::size_t side_bytes = 0;
-    std::size_t block_count = 0;
-};
-
-struct tag_stats
-{
-    std::uint32_t threads = 0;
-    std::uint32_t pending = 0;
-    std::uint64_t completed = 0;
-};
-
-template <typename Strategy = void>
-struct tag_policy
-{
-    using strategy_type = Strategy;
-    static constexpr tag_capability capabilities = tag_capability::none;
-    static constexpr bool auto_merge = true;
-    static constexpr std::uint32_t max_pending = 0;
-};
-
-template <typename Tag>
-struct tag_traits
-{
-    using policy_type = tag_policy<>;
-};
-
-struct default_tag
-{
-};
-
-template <typename Tag>
-[[nodiscard]] constexpr execution_mode tag_mode() noexcept
-{
-    if constexpr (requires { Tag::mode; })
-    {
-        return Tag::mode;
-    }
-    else
-    {
-        return execution_mode::ordered;
-    }
-}
-
-template <typename Tag>
-[[nodiscard]] constexpr bool tag_parallel_units() noexcept
-{
-    if constexpr (requires { Tag::parallel_units; })
-    {
-        return Tag::parallel_units;
-    }
-    else
-    {
-        return false;
-    }
-}
-
-template <typename Tag>
-[[nodiscard]] constexpr std::uint64_t tag_slice_ns() noexcept
-{
-    if constexpr (requires { Tag::slice_ns; })
-    {
-        return static_cast<std::uint64_t>(Tag::slice_ns);
-    }
-    else
-    {
-        return 1000000ull;
-    }
-}
-
-template <typename Tag>
-[[nodiscard]] constexpr tag_capability tag_capabilities() noexcept
-{
-    return tag_traits<Tag>::policy_type::capabilities;
-}
-
-template <typename Tag>
-[[nodiscard]] constexpr bool tag_auto_merge() noexcept
-{
-    return tag_traits<Tag>::policy_type::auto_merge;
-}
-
-template <typename Tag>
-[[nodiscard]] constexpr std::uint32_t tag_max_pending() noexcept
-{
-    return tag_traits<Tag>::policy_type::max_pending;
-}
-
 class manager;
-class task_group;
-
-class region_view;
-struct extraction_plan;
-struct extraction_unit;
-
-template <typename Strategy>
-concept extraction_strategy = requires(Strategy s, const region_view& region, std::uint32_t thread_index,
-                                        extraction_plan& plan, extraction_unit& unit)
-{
-    { s.make_plan(region, thread_index, plan) } -> std::same_as<std::uint32_t>;
-    { s.next(region, plan, unit) } -> std::same_as<bool>;
-};
-
-#if LCF_THREAD_COROUTINE
-template <typename Awaiter>
-concept task_awaiter = requires(Awaiter a, std::coroutine_handle<> handle)
-{
-    { a.await_ready() } -> std::convertible_to<bool>;
-    a.await_suspend(handle);
-    a.await_resume();
-};
-#endif
+class resume_token;
 
 namespace detail
 {
 struct core;
 struct runtime_region;
+
+struct runtime_region
+{
+    std::atomic<std::uint64_t> in_flight{0};
+    std::uint32_t limit = 0;
+};
 
 struct coroutine_slot
 {
@@ -277,7 +251,6 @@ struct coroutine_slot
     std::coroutine_handle<> handle{};
 #endif
     void* owner_thread = nullptr;
-    // 执行体在锁外写这些字段, 其他线程会在锁内或唤醒路径读, 必须原子访问。
     std::atomic<core*> core_ptr{nullptr};
     std::atomic<runtime_region*> region{nullptr};
     std::atomic<void*> task{nullptr};
@@ -286,7 +259,6 @@ struct coroutine_slot
     std::atomic<const void*> check_state{nullptr};
     std::atomic<std::uint64_t> deadline_ns{0};
     ::timer_node timer_link{};
-    // 挂着该定时节点的线程时间轮; 只有那条线程可以增删这个节点。
     std::atomic<void*> timer_owner{nullptr};
     std::atomic<void*> token{nullptr};
     std::atomic<std::uint32_t> worker_owner{0xFFFFFFFFu};
@@ -299,13 +271,13 @@ inline std::uint64_t now_ns() noexcept
     return static_cast<std::uint64_t>(timer::now_nanoseconds());
 }
 
-void coro_wake_raw(void* slot) noexcept;
-bool admit_room_current() noexcept;
-bool current_cancelled() noexcept;
-tag_capability current_capabilities() noexcept;
-coroutine_slot* current_slot() noexcept;
-bool slot_cancelled(const void* task) noexcept;
-bool admit_room_for(void* region) noexcept;
+inline void coro_wake_raw(void* slot) noexcept;
+inline bool admit_room_current() noexcept;
+inline bool current_cancelled() noexcept;
+inline tag_capability current_capabilities() noexcept;
+inline coroutine_slot* current_slot() noexcept;
+inline bool slot_cancelled(const void* task) noexcept;
+inline bool admit_room_for(void* region) noexcept;
 
 template <typename P>
 inline coroutine_slot* slot_of(std::coroutine_handle<P> h) noexcept
@@ -329,6 +301,9 @@ inline void coro_arm(std::coroutine_handle<P> h, coro_check_fn check, const void
 }
 } // namespace detail
 
+bool resume(resume_token& token) noexcept;
+operating_message resume_after(resume_token& token, std::chrono::nanoseconds delay) noexcept;
+
 class resume_token
 {
 public:
@@ -344,14 +319,19 @@ private:
     std::atomic<std::uint64_t> deadline_ns_{0};
 };
 
+#if LCF_THREAD_COROUTINE
+template <typename Awaiter>
+concept task_awaiter = requires(Awaiter a, std::coroutine_handle<> handle)
+{
+    { a.await_ready() } -> std::convertible_to<bool>;
+    a.await_suspend(handle);
+    a.await_resume();
+};
+#endif
 } // namespace thread
 
 #if LCF_THREAD_COROUTINE
 #include "coroutine.hpp"
+#endif
 
-#endif // LCF_THREAD_COROUTINE
-
-// ---------------------------------------------------------------------------
-// 异步结果槽（第 15 节）：地址即身份，不可拷贝。
-// ---------------------------------------------------------------------------
 #include "engine.hpp"

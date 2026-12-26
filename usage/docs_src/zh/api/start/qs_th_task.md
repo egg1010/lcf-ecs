@@ -1,6 +1,6 @@
 ---
 id: qs_th_task
-title: "多线程示例 1：任务调度与实例"
+title: "多线程示例 1：任务调度与顺序映射"
 band: api
 group: start
 group_title: "快速上手"
@@ -11,64 +11,53 @@ order: 10
 icon: X
 header: thread/manager.hpp
 ---
-
-本例演示编译期标签的 `ordered` 串行与 `random` 并行两种执行模式、用 `adjust_order` 调整任务位置、`config.instance` 多实例注册以及工作线程绑定与查询。
+本例演示 `ordered` 顺序表的顺序调整与手动驱动、`random` 顺序表的工作线程订阅，以及同一函数创建多个独立任务句柄并行执行。
 
 ## 接口速览
 
 | 接口 | 作用 |
 |---|---|
-| `thread::basic_thread::create<Tag>(name)` | 创建绑定标签 `Tag` 的线程句柄 `basic_thread`。 |
-| `m.add_thread<Tag>(name, std::move(w))` | 启动工作线程并将其加入标签 `Tag`，返回 `operating_message`。 |
-| `m.add_task<Tag, &fn>(cfg, args...)` | 向标签登记任务 `fn` 并绑定运行参数，返回 `operating_message`。 |
-| `thread::task_config::instance` | 同一函数以不同 `instance` 注册为多个独立任务实例。 |
-| `m.adjust_order<Tag, &fn>(pos, instance)` | 调整有序标签中指定任务实例的位置（从 1 开始计数）。 |
-| `m.run_until_idle<Tag>()` / `m.shutdown()` | 驱动标签执行直至没有待处理任务；`shutdown` 停止所有工作线程。 |
+| `m.create_sequence_table(cfg)` | 创建顺序表；`cfg.mode` 为 `ordered`（顺序串行）或 `random`（多线程并发消费）。 |
+| `m.create_task<&fn>(args...)` | 创建任务并绑定运行参数，返回 `task_handle`（多次调用生成独立句柄）。 |
+| `m.bind_to_sequence(table, task, order, rounds)` | 把任务映射进顺序表；`order` 从 1 起（`0` 排末尾），`rounds` 为该映射执行轮次。 |
+| `m.set_entry_order(table, task, pos)` | 调整任务在 `ordered` 顺序表中的位置（1 到当前任务数）。 |
+| `m.sequence_position(table, task)` / `m.task_count(table)` | 查询任务在表中的 1-based 位置 / 当前活跃映射数量。 |
+| `m.create_worker(name)` + `m.subscribe_worker(w, table)` | 创建工作线程并订阅到顺序表。 |
+| `m.run_sequence_until_idle(table)` / `m.wait_sequence_idle(table, timeout)` | 主线程手动驱动直到空闲 / 等待工作线程执行到空闲。 |
 
 ## 完整示例
 
-头文件：`thread/manager.hpp`。以下程序为完整示例，已在本机编译并运行通过：
+以下程序只使用 `thread/manager.hpp` 公开接口，已在本机编译并运行通过：
 
 ```cpp
 #include "thread/manager.hpp"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include <string>
 
-struct ordered_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::ordered;
-};
-
-struct parallel_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::random;
-};
-
+int g_trace[8]{};
+std::atomic<int> g_trace_len{0};
 std::atomic<int> g_parallel_sum{0};
-std::atomic<int> g_next_slot{0};
-int g_trace[3] = {0, 0, 0};
 
-void step_begin()
+void step_begin() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 1;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 1;
 }
 
-void step_middle()
+void step_middle() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 2;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 2;
 }
 
-void step_finish()
+void step_finish() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 3;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 3;
 }
 
-void accumulate(std::atomic<int>* total, int value)
+void accumulate(std::atomic<int>* total, int value) noexcept
 {
     total->fetch_add(value, std::memory_order_relaxed);
 }
@@ -77,7 +66,7 @@ void check(bool ok, const char* label)
 {
     if (!ok)
     {
-        std::printf("失败: %s\n", label);
+        std::printf("fail: %s\n", label);
         std::exit(1);
     }
 }
@@ -86,57 +75,55 @@ int main()
 {
     thread::manager m;
 
-    // ordered 标签：任务按队列顺序串行执行，adjust_order 可调整位置
-    check(m.add_task<ordered_tag, &step_begin>(thread::task_config{}).ok(), "添加任务 begin");
-    check(m.add_task<ordered_tag, &step_middle>(thread::task_config{}).ok(), "添加任务 middle");
-    check(m.add_task<ordered_tag, &step_finish>(thread::task_config{}).ok(), "添加任务 finish");
-    check(m.task_count<ordered_tag>() == 3, "登记了 3 个任务");
+    // 1. 有序顺序表：不启动工作线程，由主线程手动驱动
+    thread::table_handle seq = m.create_sequence_table();
+    thread::task_handle t_begin = m.create_task<&step_begin>();
+    thread::task_handle t_middle = m.create_task<&step_middle>();
+    thread::task_handle t_finish = m.create_task<&step_finish>();
+    (void)m.bind_to_sequence(seq, t_begin, 0, 1);
+    (void)m.bind_to_sequence(seq, t_middle, 0, 1);
+    (void)m.bind_to_sequence(seq, t_finish, 0, 1);
+    check(m.task_count(seq) == 3, "sequence has 3 tasks");
 
     // 把 finish 调到位置 1（位置从 1 开始计数）
-    check(m.adjust_order<ordered_tag, &step_finish>(1, 0).ok(), "调整 finish 顺序到首位");
+    check(m.set_entry_order(seq, t_finish, 1).ok(), "set_entry_order");
+    check(m.sequence_position(seq, t_finish) == 1, "position of finish is 1");
 
-    m.run_until_idle<ordered_tag>();
-    check(g_trace[0] == 3 && g_trace[1] == 1 && g_trace[2] == 2, "顺序为 finish, begin, middle");
-    check(m.pending_count<ordered_tag>() == 0, "运行后无待执行任务");
+    check(m.run_sequence_until_idle(seq).ok(), "run_sequence_until_idle");
+    check(g_trace[0] == 3 && g_trace[1] == 1 && g_trace[2] == 2, "order finish, begin, middle");
 
-    // random 标签：把工作线程加入标签，多线程并行消费同一批任务
+    // 2. 并行顺序表：订阅 2 个工作线程，同一函数创建多个独立任务句柄并发执行
+    thread::sequence_table_config pcfg{};
+    pcfg.mode = thread::execution_mode::random;
+    thread::table_handle pseq = m.create_sequence_table(pcfg);
     for (int i = 0; i < 2; ++i)
     {
-        const std::string name = "worker-" + std::to_string(i);
-        auto worker = thread::basic_thread::create<parallel_tag>(name);
-        check(m.add_thread<parallel_tag>(name, std::move(worker)).ok(), "添加工作线程");
+        thread::basic_thread w = m.create_worker(i == 0 ? "pw0" : "pw1");
+        check(m.subscribe_worker(w, pseq).ok(), "subscribe_worker");
     }
-    check(m.thread_count<parallel_tag>() == 2, "parallel_tag 绑定 2 个工作线程");
-
-    // 同一函数通过不同 config.instance 注册多个独立任务实例
-    for (int value = 1; value <= 10; ++value)
+    for (int v = 1; v <= 10; ++v)
     {
-        thread::task_config cfg;
-        cfg.instance = static_cast<std::uint32_t>(value);
-        check(m.add_task<parallel_tag, &accumulate>(cfg, &g_parallel_sum, value).ok(),
-              "添加实例任务");
+        thread::task_handle th = m.create_task<&accumulate>(&g_parallel_sum, v);
+        (void)m.bind_to_sequence(pseq, th, 0, 1);
     }
-    check(m.task_count<parallel_tag>() == 10, "同一函数登记了 10 个实例");
+    check(m.task_count(pseq) == 10, "10 task handles created");
 
-    m.run_until_idle<parallel_tag>();
-    check(g_parallel_sum.load() == 55, "1 到 10 并行累加结果为 55");
-
-    thread::tag_stats info = m.stats<parallel_tag>();
-    check(info.pending == 0, "parallel_tag 待处理数为 0");
-    check(m.find_thread<parallel_tag>("worker-0") != nullptr, "按名称找到工作线程");
+    check(m.wait_sequence_idle(pseq, std::chrono::seconds(2)).ok(), "wait_sequence_idle");
+    check(g_parallel_sum.load() == 55, "parallel sum is 55");
+    check(m.pending_count(pseq) == 0, "no pending units");
 
     m.shutdown();
-    std::printf("多线程任务调度示例通过\n");
+    std::printf("task scheduling example passed\n");
     return 0;
 }
 ```
 
 ## 使用要点
 
-- 同一函数名加同一 `instance`（默认 0）视为同一任务，多次 `add_task` 不会累加任务数量。
-- 同一标签内工作线程名称需唯一，`find_thread<Tag>(name)` 可查询已绑定线程，`thread_count<Tag>()` 返回数量。
-- 绑定参数写在 `add_task` 的 `cfg` 之后，函数签名与参数个数需匹配（也可在参数中传入指针接收外部状态）。
+- 同一任务 `task_handle` 可以映射进多张顺序表，在各表中独立计时与执行；需要各自独立任务状态时分别调用 `create_task`。
+- 映射的 `rounds`（`bind_to_sequence` 第四参）与 `task_config.execution_count`（全局总执行上限）可分别控制单表轮次与全局寿命。
+- `wait_sequence_idle` 只等待不主动执行，调用前确保该表已订阅工作线程。
 
 ## 相关页面
 
-[快速上手](quickstart)、[多线程示例 2：区间并行与任务投递](qs_th_range)、[多线程示例 3：异步结果槽与续体](qs_th_async)、[Thread 多线程模块](thread_manager)。
+[快速上手](quickstart)、[多线程示例 2：区间并行与投递](qs_th_range)、[多线程示例 3：异步结果槽与协程](qs_th_async)、[Thread 多线程模块](thread_manager)。

@@ -199,10 +199,10 @@
     thread: {
       accent: "linear-gradient(135deg,#0284c7,#06b6d4)", fg: "#0284c7", bg: "#f0f9ff", darkBg: "rgba(6,182,212,.15)",
       icon: "branch", entry: "thread_manager",
-      descZh: "标签驱动的多线程任务调度：编译期与运行时任务管理、并行区间、任务改标签、异步结果槽与协程挂起恢复。",
+      descZh: "任务与顺序表解耦的多线程调度：多张顺序表映射任务、软删除与覆盖、区间并行、异步结果槽与协程挂起。",
       descEn: "Tag-driven task scheduling: compile-time and runtime task APIs, parallel ranges, retagging, async slots, and coroutines.",
       tagsZh: ["任务调度", "并行区间", "异步结果槽", "协程原语"],
-      tagsEn: ["Tasks & Ranges", "Async Slots", "Coroutines", "Tag Policies"],
+      tagsEn: ["Tasks & Ranges", "Async Slots", "Coroutines", "Sequence Mapping"],
       links: ["thread_manager"]
     }
   };
@@ -254,15 +254,9 @@ int main()
 #include <atomic>
 #include <cstdio>
 
-struct worker_tag
-{
-    static constexpr thread::execution_mode mode =
-        thread::execution_mode::ordered;
-};
-
 std::atomic<int> g_count{0};
 
-void work()
+void work() noexcept
 {
     g_count.fetch_add(1, std::memory_order_relaxed);
 }
@@ -270,12 +264,13 @@ void work()
 int main()
 {
     thread::manager m;
-    auto w = thread::basic_thread::create<worker_tag>("worker-0");
-    (void)m.add_thread<worker_tag>("worker-0", std::move(w));
+    thread::sequence_table_config cfg{};
+    cfg.mode = thread::execution_mode::ordered;
+    thread::sequence_stream s = m.create_ordered_stream("worker-0", cfg);
 
-    (void)m.post<worker_tag>(&work);
-    (void)m.post<worker_tag>(&work);
-    m.run_until_idle<worker_tag>();
+    (void)m.post<&work>(s.table);
+    (void)m.post<&work>(s.table);
+    (void)m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
 
     std::printf("count = %d\\n", g_count.load());
     m.shutdown();

@@ -1,6 +1,6 @@
 ---
 id: qs_th_task
-title: "Thread Example 1: Task Scheduling & Instances"
+title: "Thread Example 1: Task Scheduling and Sequence Mapping"
 band: api
 group: start
 group_title: "快速上手"
@@ -11,64 +11,53 @@ order: 10
 icon: X
 header: thread/manager.hpp
 ---
+Demonstrates ordering adjustments and manual driving on an `ordered` sequence table, worker subscriptions on a `random` table, and running independent task handles concurrently.
 
-This example demonstrates compile-time tags in `ordered` and `random` modes, reordering with `adjust_order`, multi-instance registration via `config.instance`, and binding and querying worker threads.
+## Interface overview
 
-## API Overview
-
-| Interface | Purpose |
+| Interface | Description |
 |---|---|
-| `thread::basic_thread::create<Tag>(name)` | Create a `basic_thread` handle bound to tag `Tag`. |
-| `m.add_thread<Tag>(name, std::move(w))` | Start the worker thread and attach it to tag `Tag`; returns `operating_message`. |
-| `m.add_task<Tag, &fn>(cfg, args...)` | Register task `fn` on the tag with bound arguments; returns `operating_message`. |
-| `thread::task_config::instance` | Register the same function as multiple independent instances with distinct `instance` values. |
-| `m.adjust_order<Tag, &fn>(pos, instance)` | Move an instance of a task in an ordered tag to position `pos` (1-based). |
-| `m.run_until_idle<Tag>()` / `m.shutdown()` | Drive a tag until its work is drained; `shutdown` stops all worker threads. |
+| `m.create_sequence_table(cfg)` | Creates a sequence table; `cfg.mode` selects `ordered` (serial) or `random` (concurrent). |
+| `m.create_task<&fn>(args...)` | Creates a task with bound arguments and returns a `task_handle`. |
+| `m.bind_to_sequence(table, task, order, rounds)` | Maps a task into a table (`order` is 1-based, `0` appends to tail; `rounds` is execution rounds). |
+| `m.set_entry_order(table, task, pos)` | Moves a task to position `pos` inside an `ordered` table. |
+| `m.sequence_position(table, task)` / `m.task_count(table)` | Returns 1-based position / active mapping count. |
+| `m.create_worker(name)` + `m.subscribe_worker(w, table)` | Creates a worker thread and subscribes it to a table. |
+| `m.run_sequence_until_idle(table)` / `m.wait_sequence_idle(table, timeout)` | Drives the table on the caller thread / waits for workers to finish. |
 
-## Complete Example
+## Complete example
 
-Header: `thread/manager.hpp`. The following complete program was compiled and run locally:
+This program uses only public interfaces of `thread/manager.hpp` and has been compiled and run locally:
 
 ```cpp
 #include "thread/manager.hpp"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include <string>
 
-struct ordered_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::ordered;
-};
-
-struct parallel_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::random;
-};
-
+int g_trace[8]{};
+std::atomic<int> g_trace_len{0};
 std::atomic<int> g_parallel_sum{0};
-std::atomic<int> g_next_slot{0};
-int g_trace[3] = {0, 0, 0};
 
-void step_begin()
+void step_begin() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 1;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 1;
 }
 
-void step_middle()
+void step_middle() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 2;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 2;
 }
 
-void step_finish()
+void step_finish() noexcept
 {
-    const int slot = g_next_slot.fetch_add(1, std::memory_order_relaxed);
-    g_trace[slot] = 3;
+    int idx = g_trace_len.fetch_add(1, std::memory_order_relaxed);
+    g_trace[idx] = 3;
 }
 
-void accumulate(std::atomic<int>* total, int value)
+void accumulate(std::atomic<int>* total, int value) noexcept
 {
     total->fetch_add(value, std::memory_order_relaxed);
 }
@@ -77,7 +66,7 @@ void check(bool ok, const char* label)
 {
     if (!ok)
     {
-        std::printf("failed: %s\n", label);
+        std::printf("fail: %s\n", label);
         std::exit(1);
     }
 }
@@ -86,57 +75,55 @@ int main()
 {
     thread::manager m;
 
-    // ordered tag: tasks run sequentially in queue order; adjust_order moves a task
-    check(m.add_task<ordered_tag, &step_begin>(thread::task_config{}).ok(), "add begin task");
-    check(m.add_task<ordered_tag, &step_middle>(thread::task_config{}).ok(), "add middle task");
-    check(m.add_task<ordered_tag, &step_finish>(thread::task_config{}).ok(), "add finish task");
-    check(m.task_count<ordered_tag>() == 3, "3 tasks registered");
+    // 1. 有序顺序表：不启动工作线程，由主线程手动驱动
+    thread::table_handle seq = m.create_sequence_table();
+    thread::task_handle t_begin = m.create_task<&step_begin>();
+    thread::task_handle t_middle = m.create_task<&step_middle>();
+    thread::task_handle t_finish = m.create_task<&step_finish>();
+    (void)m.bind_to_sequence(seq, t_begin, 0, 1);
+    (void)m.bind_to_sequence(seq, t_middle, 0, 1);
+    (void)m.bind_to_sequence(seq, t_finish, 0, 1);
+    check(m.task_count(seq) == 3, "sequence has 3 tasks");
 
-    // Move finish to position 1 (1-based position index)
-    check(m.adjust_order<ordered_tag, &step_finish>(1, 0).ok(), "move finish to front");
+    // 把 finish 调到位置 1（位置从 1 开始计数）
+    check(m.set_entry_order(seq, t_finish, 1).ok(), "set_entry_order");
+    check(m.sequence_position(seq, t_finish) == 1, "position of finish is 1");
 
-    m.run_until_idle<ordered_tag>();
-    check(g_trace[0] == 3 && g_trace[1] == 1 && g_trace[2] == 2, "order is finish, begin, middle");
-    check(m.pending_count<ordered_tag>() == 0, "no pending tasks after run");
+    check(m.run_sequence_until_idle(seq).ok(), "run_sequence_until_idle");
+    check(g_trace[0] == 3 && g_trace[1] == 1 && g_trace[2] == 2, "order finish, begin, middle");
 
-    // random tag: attach worker threads to let multiple threads consume the tag in parallel
+    // 2. 并行顺序表：订阅 2 个工作线程，同一函数创建多个独立任务句柄并发执行
+    thread::sequence_table_config pcfg{};
+    pcfg.mode = thread::execution_mode::random;
+    thread::table_handle pseq = m.create_sequence_table(pcfg);
     for (int i = 0; i < 2; ++i)
     {
-        const std::string name = "worker-" + std::to_string(i);
-        auto worker = thread::basic_thread::create<parallel_tag>(name);
-        check(m.add_thread<parallel_tag>(name, std::move(worker)).ok(), "add worker thread");
+        thread::basic_thread w = m.create_worker(i == 0 ? "pw0" : "pw1");
+        check(m.subscribe_worker(w, pseq).ok(), "subscribe_worker");
     }
-    check(m.thread_count<parallel_tag>() == 2, "parallel_tag has 2 worker threads");
-
-    // Same function registered as 10 independent task instances via config.instance
-    for (int value = 1; value <= 10; ++value)
+    for (int v = 1; v <= 10; ++v)
     {
-        thread::task_config cfg;
-        cfg.instance = static_cast<std::uint32_t>(value);
-        check(m.add_task<parallel_tag, &accumulate>(cfg, &g_parallel_sum, value).ok(),
-              "add instance task");
+        thread::task_handle th = m.create_task<&accumulate>(&g_parallel_sum, v);
+        (void)m.bind_to_sequence(pseq, th, 0, 1);
     }
-    check(m.task_count<parallel_tag>() == 10, "10 instances of the same function");
+    check(m.task_count(pseq) == 10, "10 task handles created");
 
-    m.run_until_idle<parallel_tag>();
-    check(g_parallel_sum.load() == 55, "sum of 1..10 is 55");
-
-    thread::tag_stats info = m.stats<parallel_tag>();
-    check(info.pending == 0, "parallel_tag has 0 pending tasks");
-    check(m.find_thread<parallel_tag>("worker-0") != nullptr, "find worker-0 by name");
+    check(m.wait_sequence_idle(pseq, std::chrono::seconds(2)).ok(), "wait_sequence_idle");
+    check(g_parallel_sum.load() == 55, "parallel sum is 55");
+    check(m.pending_count(pseq) == 0, "no pending units");
 
     m.shutdown();
-    std::printf("Thread task scheduling example passed\n");
+    std::printf("task scheduling example passed\n");
     return 0;
 }
 ```
 
-## Usage Notes
+## Key points
 
-- The pair of function + `instance` (default 0) identifies a task; calling `add_task` again with the same pair does not add a new task.
-- Worker names must be unique within a tag; use `find_thread<Tag>(name)` and `thread_count<Tag>()` to query them.
-- Bound arguments follow `cfg` in `add_task` and must match the function signature (pointers can be passed to share external state).
+- One `task_handle` can be mapped into multiple sequence tables and tracked independently in each.
+- `rounds` (4th argument of `bind_to_sequence`) controls per-mapping rounds, while `task_config.execution_count` limits global runs.
+- `wait_sequence_idle` only waits without driving; make sure workers are subscribed first.
 
-## See Also
+## Related pages
 
-[Quick Start](quickstart), [Thread Example 2: Parallel Ranges & Posting](qs_th_range), [Thread Example 3: Async Slots & Continuations](qs_th_async), [thread_manager](thread_manager).
+[Quick Start](quickstart), [Thread example 2: range and post](qs_th_range), [Thread example 3: async slots and coroutines](qs_th_async), [Thread module](thread_manager).

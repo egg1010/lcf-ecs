@@ -250,7 +250,7 @@ public:
     void await_suspend(std::coroutine_handle<P> handle) noexcept
     {
         assert(has_capability(detail::current_capabilities(), tag_capability::latch));
-        detail::coro_arm(handle, &latch_wait::check, latch_, 0);
+        detail::coro_arm(handle, &latch_wait::check, this, 0);
     }
 
     void await_resume() noexcept {}

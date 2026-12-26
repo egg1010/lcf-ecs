@@ -1,6 +1,6 @@
 ---
 id: qs_th_async
-title: "Thread Example 3: Async Slots & Continuations"
+title: "Thread Example 3: Async Result Slots and Coroutine Waits"
 band: api
 group: start
 group_title: "快速上手"
@@ -11,22 +11,21 @@ order: 12
 icon: X
 header: thread/manager.hpp
 ---
+Demonstrates `thread::async_slot<T>` writing, taking, failure reporting, and cross-stream `co_await` / `timeout` inside coroutines.
 
-This example demonstrates running async functions into `thread::async_slot<T>`, blocking on results with `thread::wait_for`, consuming and reusing slots with `take()`, and chaining completion callbacks with `then`.
+## Interface overview
 
-## API Overview
-
-| Interface | Purpose |
+| Interface | Description |
 |---|---|
-| `m.async_run<Tag>(slot, fn)` | Run callable `fn` asynchronously and store its result in a `thread::async_slot`. |
-| `slot.state()` / `slot.ready()` / `slot.result()` | Inspect `async_state`, readiness, and result pointer (`nullptr` when not ready). |
-| `thread::wait_for(slot, timeout)` | Block until the slot is ready or timeout expires; returns `operating_message`. |
-| `slot.take()` | Return the result value `T` and reset the slot to `async_state::empty` for reuse. |
-| `m.then<Tag>(slot, name, &cb)` | Register a callback task queued automatically when the producer finishes. |
+| `slot.set(value)` / `slot.fail(om)` / `slot.cancel()` | Stores a result / failure message / cancellation and wakes waiters. |
+| `slot.state()` / `slot.ready()` / `slot.result()` / `slot.take()` | Queries state, readiness, result pointer, or takes the value and resets to `empty`. |
+| `co_await slot` / `slot.timeout(ns)` | Suspends a coroutine until the slot is ready / with timeout. |
+| `timeout(slot, ns)` / `when_all(...)` / `when_any(...)` | Timeout, all-ready, and any-ready awaiters. |
+| `task_latch(n)` + `arrive()` / `done()` | Counting latch for completion tracking. |
 
-## Complete Example
+## Complete example
 
-Header: `thread/manager.hpp`. The following complete program was compiled and run locally:
+This program uses only public interfaces of `thread/manager.hpp` and has been compiled and run locally:
 
 ```cpp
 #include "thread/manager.hpp"
@@ -34,75 +33,92 @@ Header: `thread/manager.hpp`. The following complete program was compiled and ru
 #include <cstdio>
 #include <cstdlib>
 
-struct async_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::random;
-};
+using namespace std::chrono_literals;
 
-void on_continuation()
+thread::async_slot<int> g_slot_a;
+thread::async_slot<int> g_slot_b;
+thread::task_latch g_latch(1);
+std::atomic<int> g_result{0};
+
+#if LCF_THREAD_COROUTINE
+thread::task async_consumer() noexcept
 {
-    std::printf("then continuation triggered\n");
+    // co_await 槽位本身：直接等待结果写入
+    thread::async_result<int> ra = co_await g_slot_a;
+    thread::async_result<int> rb = co_await g_slot_b.timeout(200ms);
+    if (ra && rb && ra.value != nullptr && rb.value != nullptr)
+    {
+        g_result.store(*ra.value + *rb.value, std::memory_order_release);
+    }
+    g_latch.arrive();
+}
+#endif
+
+void fill_slots_task(thread::async_slot<int>* a, thread::async_slot<int>* b) noexcept
+{
+    a->set(20);
+    b->set(22);
 }
 
 void check(bool ok, const char* label)
 {
     if (!ok)
     {
-        std::printf("failed: %s\n", label);
+        std::printf("fail: %s\n", label);
         std::exit(1);
     }
 }
 
 int main()
 {
+    // 1. 槽位基础操作：set / ready / result / take 复位 / fail / cancel
+    thread::async_slot<int> local;
+    check(local.state() == thread::async_state::empty, "initial empty");
+    local.set(7);
+    check(local.ready() && local.result() != nullptr && *local.result() == 7, "set then ready");
+    check(local.take() == 7 && local.state() == thread::async_state::empty, "take resets slot");
+    local.fail(thread::make_om(om_err_timeout.code));
+    check(local.state() == thread::async_state::failed, "fail sets failed state");
+
+#if LCF_THREAD_COROUTINE
     thread::manager m;
+    thread::sequence_table_config wcfg{};
+    wcfg.mode = thread::execution_mode::ordered;
+    thread::sequence_table_config pcfg{};
+    pcfg.mode = thread::execution_mode::random;
+    thread::table_handle wait_seq = m.create_sequence_table(wcfg);
+    thread::table_handle prod_seq = m.create_sequence_table(pcfg);
+    thread::basic_thread w1 = m.create_worker("coro-w");
+    (void)m.subscribe_worker(w1, wait_seq);
+    thread::basic_thread w2 = m.create_worker("prod-w");
+    (void)m.subscribe_worker(w2, prod_seq);
 
-    // Add a real worker thread so the main thread can block in thread::wait_for
-    thread::basic_thread worker = thread::basic_thread::create<async_tag>("async-worker");
-    check(m.add_thread<async_tag>("async-worker", std::move(worker)).ok(), "add async worker thread");
+    // 2. 协程在 wait_seq 上挂起等待槽位；另一个顺序流上的普通任务写入结果唤醒它
+    thread::task_handle consumer_h = m.create_task<&async_consumer>();
+    (void)m.bind_to_sequence(wait_seq, consumer_h, 0, 1);
+    thread::task_handle fill_h = m.create_task<&fill_slots_task>(&g_slot_a, &g_slot_b);
+    (void)m.bind_to_sequence(prod_seq, fill_h, 0, 1);
 
-    // Launch async work and wait for the result slot to become ready
-    thread::async_slot<int> slot;
-    check(m.async_run<async_tag>(slot, []()
-    {
-        return 6 * 7;
-    }).ok(), "submit async_run");
-
-    check(slot.state() != thread::async_state::empty, "slot left the empty state");
-
-    operating_message waited = thread::wait_for(slot, std::chrono::seconds(2));
-    check(waited.ok(), "wait_for returns before timeout");
-    check(slot.ready() && slot.result() != nullptr, "result is ready");
-    std::printf("async result: %d\n", *slot.result());
-
-    // take returns the value and resets the slot to empty for reuse
-    int value = slot.take();
-    check(value == 42, "take returns 42");
-    check(slot.state() == thread::async_state::empty, "slot back to empty after take");
-
-    // then continuation: queue a callback once the producer finishes
-    thread::async_slot<int> chained;
-    check(m.async_run<async_tag>(chained, []()
-    {
-        return 7;
-    }).ok(), "submit producer for continuation");
-    check(m.then<async_tag>(chained, "notify_done", &on_continuation).ok(), "register then continuation");
-
-    m.run_until_idle<async_tag>();
+    // latch 记录消费者协程到达，主线程用 wait_sequence_idle 等待两张表执行完成后核对结果
+    check(m.wait_sequence_idle(wait_seq, 2s).ok(), "wait_seq idle");
+    check(m.wait_sequence_idle(prod_seq, 2s).ok(), "prod_seq idle");
+    check(g_latch.done(), "latch arrived");
+    check(g_result.load() == 42, "async sum is 42");
+    std::printf("async slot result = %d\n", g_result.load());
     m.shutdown();
-
-    check(chained.take() == 7, "producer result stays intact");
-    std::printf("Async slot and continuation example passed\n");
+#else
+    std::printf("async slot local test passed\n");
+#endif
     return 0;
 }
 ```
 
-## Usage Notes
+## Key points
 
-- Before blocking the main thread in `wait_for`, attach worker threads to the tag via `add_thread` so workers execute the task.
-- Check `waited.ok()` or `slot.ready()` before dereferencing a result to avoid reading an unready slot.
-- Write `then` callbacks to match continuation task signatures; the example uses a parameterless function triggered during tag execution.
+- `co_await slot` and `timeout` require C++20 coroutine support (`LCF_THREAD_COROUTINE == 1`).
+- Suspending a coroutine does not block its worker thread.
+- Check `ready()` or `async_result` truthiness before reading values.
 
-## See Also
+## Related pages
 
-[Quick Start](quickstart), [Thread Example 1: Task Scheduling & Instances](qs_th_task), [Thread Example 2: Parallel Ranges & Posting](qs_th_range), [thread_manager](thread_manager).
+[Quick Start](quickstart), [Thread example 1: scheduling and mapping](qs_th_task), [Thread example 2: range and post](qs_th_range), [Thread module](thread_manager).

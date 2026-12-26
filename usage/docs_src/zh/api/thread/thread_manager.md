@@ -9,230 +9,402 @@ band_title: "库接口"
 band_title_en: "Library API"
 order: 0
 icon: X
-header: "thread/manager.hpp thread/base/thread_types.hpp thread/base/coroutine.hpp thread/base/strategy.hpp thread/base/engine.hpp"
+header: "thread/manager.hpp"
 ---
-头文件：`thread/manager.hpp`（同时引入 `thread/base/thread_types.hpp` 的公共类型）。命名空间 `thread`。
+头文件：`thread/manager.hpp`。命名空间：`thread`。
 
-thread 模块提供标签驱动的多线程任务：线程订阅标签，标签决定任务的执行顺序与并发方式；任务、调度、异步结果与协程等待统一在同一套接口下。
+`thread::manager` 统一持有任务、函数目录、顺序表、工作线程与信号系统。对外只使用句柄访问数据：句柄包含 `index` 与 `generation` 两个成员（`valid()` 判断句柄是否非零，`operator==` 判断相等），任务或表被删除后旧句柄随之失效。所有可失败的操作返回 `operating_message`（用 `.ok()` 或 `.code()` 检查），不抛异常。
 
-## 快速上手
+核心组织方式：
+- **函数目录与任务表**：先用 `register_function<&fn>()` 或 `create_task<&fn>(...)` 绑定编译期函数 `&fn` 与运行参数，返回句柄。
+- **多张顺序表映射一个任务表**：任务不归属于某一张表，通过 `bind_to_sequence(table, task, ...)` 映射进顺序表后按表策略执行；同一个任务可映射进多张顺序表，各表维护各自的位置与进度。
+- **顺序表与顺序执行流**：`ordered` 顺序表按位置依次串行执行映射项；`random` 顺序表可让多个订阅它的工作线程并行消费；`create_ordered_stream` 一步创建一张 `ordered` 顺序表并绑定一个专属工作线程。
+- **软删除与硬删除**：软删除只做逻辑隐藏，可用 `restore_soft_*` 恢复，或用 `overwrite_*` 在原槽位写入新值（返回 `generation` 已更新的新句柄）；硬删除直接回收槽位。被硬删覆盖过的旧句柄不能再次使用。
+
+## 接口
+
+### manager：生命周期与资源
+
+| 接口 | 说明 |
+|------|------|
+| `manager()` / `~manager()` | 构造 / 析构；析构自动调用 `shutdown()` |
+| `shutdown()` | 停止并回收所有工作线程，使后续操作返回 `om_err_shutting_down`；重复调用安全 |
+| `shutting_down()` | 是否已处于关闭状态 |
+| `memory_usage()` | 返回 `memory_stats`（任务槽使用量与容量等统计） |
+
+### manager：函数目录与任务表
+
+| 接口 | 说明 |
+|------|------|
+| `register_function<&fn>()` | 在函数目录登记函数 `&fn`，返回 `function_handle`（同一函数重复登记复用同一槽位） |
+| `overwrite_function<&new_fn>(soft_fn)` | 用新函数覆盖软删除的函数槽，返回新句柄 |
+| `soft_delete_function(func)` | 软删除函数槽（不影响槽位上已有任务句柄的历史生命周期），可用 `restore_soft_function` 恢复 |
+| `restore_soft_function(func)` | 恢复软删除的函数槽 |
+| `hard_delete_function(func)` | 硬删除未被任务引用的函数槽；仍被任务引用时返回 `om_err_busy` |
+| `create_task<&fn>(args...)` / `create_task<&fn>(cfg, args...)` | 创建任务并绑定运行参数（函数参数写在 `cfg` 之后），返回 `task_handle` |
+| `create_range_task<&fn>(begin, end, grain = 0, cfg = {})` | 创建区间任务，函数签名为 `void fn(std::uint64_t begin, std::uint64_t end) noexcept`，要求 `begin < end` |
+| `overwrite_task<&fn>(soft_task, args...)` | 用新函数与参数覆盖软删除的任务槽，返回 `generation` 更新的新 `task_handle` |
+| `soft_delete_task(task)` / `restore_soft_task(task)` | 软删除任务（逻辑隐藏、暂停调度）/ 恢复软删除任务 |
+| `hard_delete_task(task)` | 硬删除任务槽并回收存储；正在执行中的任务在退出当前轮后回收 |
+| `cancel_task(task)` | 设置取消标记并唤醒等待者（协程任务可用 `thread::cancelled{}` 观察） |
+| `set_task_period(task, period_ns, long_running)` | 设置周期执行间隔纳秒；`period_ns > 0` 时要求 `long_running == true`，否则返回 `om_err_invalid_argument` |
+| `set_task_execution_limit(task, execution_count)` | 设置任务跨映射累计执行总上限（`0` 表示不限） |
+| `set_task_after(task, predecessors)` | 设置前驱任务列表 `std::span<const task_handle>`，所有前驱完成后任务才允许执行 |
+| `task_valid(task)` | 任务存在且未处于软删除状态 |
+| `task_soft_deleted(task)` | 任务存在且已处于软删除状态 |
+| `task_function(task)` | 返回任务当前绑定的 `function_handle` |
+| `task_executed_rounds(task)` | 返回任务全局已累计执行的轮次 |
+
+### manager：顺序表
+
+| 接口 | 说明 |
+|------|------|
+| `create_sequence_table(cfg = {})` | 按 `sequence_table_config` 创建顺序表，返回 `table_handle` |
+| `find_sequence_table(name)` | 按名称查找顺序表，找不到返回无效句柄 |
+| `set_sequence_profile(h, cfg)` | 更新顺序表执行参数（模式、容量上限、并行度、调度策略等） |
+| `set_sequence_capabilities(h, caps)` | 设置顺序表能力位掩码 `tag_capability` |
+| `soft_delete_sequence(h)` | 软删除顺序表（逻辑隐藏，不再接受驱动） |
+| `restore_soft_sequence(h)` | 恢复软删除的顺序表及其原有映射 |
+| `overwrite_sequence(soft_h, cfg)` | 用新配置覆盖软删除的顺序表，返回新 `table_handle` |
+| `hard_delete_sequence(h)` | 硬删除顺序表并清理其上映射（不删除任务表中的任务本体） |
+| `sequence_valid(h)` | 顺序表句柄有效且未软删除 |
+
+### manager：顺序映射维护
+
+| 接口 | 说明 |
+|------|------|
+| `bind_to_sequence(table, task, order = 0, rounds = 1)` | 把任务映射进顺序表，返回 `entry_create_result`（含 `.entry` 与 `.error_code`，`.ok()` 判断成功）；`order` 从 1 起，传 0 排到表尾 |
+| `bind_persistent_to_sequence(table, task, order = 0)` | 以常驻方式（`rounds = 0`）映射进顺序表 |
+| `soft_delete_entry(e)` / `restore_soft_entry(soft_e)` | 软删除单个映射项（保留槽位供覆盖）/ 恢复软删除映射项 |
+| `overwrite_entry(soft_e, new_task, order = 0, rounds = 1)` | 在软删除映射项槽位写入新任务与轮次，返回新 `entry_handle` |
+| `hard_delete_entry(e)` | 硬删除映射项槽位（不影响任务本体） |
+| `move_to_sequence(entry, to_table, order = 0)` | 按映射句柄把映射项移动到另一张顺序表的指定位置 |
+| `move_task_to_sequence(from_table, to_table, task, order = 0)` | 按任务把映射从一张顺序表移动到另一张顺序表 |
+| `set_entry_order(table, task, new_order)` | 调整任务在 `ordered` 顺序表中的位置（1 到当前任务数之间） |
+| `remove_from_sequence(table, task)` | 解除任务与顺序表的映射（幂等，任务本体保留） |
+
+### manager：双向映射与进度查询
+
+| 接口 | 说明 |
+|------|------|
+| `sequence_position(table, task)` | 任务在该顺序表活跃链中的 1-based 位置，未映射返回 0 |
+| `task_at_position(table, position)` | 取顺序表中指定 1-based 位置上的 `task_handle` |
+| `sequences_of_task(task, out_tables, cap)` | 查询映射了某任务的所有顺序表，把句柄写入调用方缓冲区 `out_tables`，返回顺序表总数（查询数量时可先传空指针和 0） |
+| `task_count(table)` | 顺序表中当前活跃映射项数量 |
+| `pending_count(table)` | 顺序表中剩余待执行轮次数（含常驻未完成项） |
+| `completed_count(table)` | 顺序表累计完成的轮次 |
+
+### manager：工作线程与顺序执行流
+
+| 接口 | 说明 |
+|------|------|
+| `create_worker(name = {}, hooks = {}, caps = tag_capability::all)` | 创建并启动一个工作线程，返回 `basic_thread`；未订阅任何表前空闲等待 |
+| `create_ordered_stream(name, cfg = {}, hooks = {})` | 一步创建一张 `ordered` 顺序表和订阅它的专属工作线程，返回 `sequence_stream`（含 `.table` 与 `.thread`） |
+| `create_ordered_stream_thread(table, name = {}, hooks = {})` | 为已存在的顺序表创建并绑定一个工作线程，返回 `basic_thread` |
+| `subscribe_worker(worker, table)` / `unsubscribe_worker(worker, table)` | 把工作线程订阅到一张顺序表 / 取消订阅 |
+| `request_stop_worker(worker)` | 请求工作线程退出（设置停止标记并唤醒） |
+| `join_worker(worker)` | 等待工作线程退出（不主动发出停止请求；需先 `request_stop_worker` 或 `shutdown`） |
+| `worker_of_sequence(table)` | 返回绑定到该顺序表的专属工作线程句柄 |
+| `active_worker_count()` | 当前存活的工作线程数量 |
+
+`basic_thread` 成员：`valid()`（是否指向有效线程记录）、`name()`（线程名）、`identity()`（返回含 `.stream` 标识的结构）、`request_stop()`（请求停止）、`join()`（等待退出；不能在自身线程上调用）。
+
+### manager：执行驱动、投递与并行
+
+| 接口 | 说明 |
+|------|------|
+| `run_sequence_one(table)` | 从调用线程认领并执行表中一个可运行单元，执行了返回 `true` |
+| `run_sequence_until_idle(table, timeout = {})` | 由当前线程驱动顺序表执行：普通任务全部完成后返回 `.ok()`；含周期任务且 `timeout > 0` 时在时间窗内按周期驱动；到期仍有非周期任务未执行完返回 `om_err_timeout` |
+| `wait_sequence_idle(table, timeout = {})` | 不主动执行，仅等待工作线程把顺序表跑到空闲；超时返回 `om_err_timeout` |
+| `post<&fn>(table, args...)` | 向顺序表投递一次性任务调用（执行 1 次后自动清理），返回 `operating_message` |
+| `parallel_for(table, begin, end, grain, fn)` | 在顺序表上切分区间执行 `void(*)(uint64_t, uint64_t) noexcept` 并等待全部完成，返回是否成功 |
+
+### manager：信号系统与观察者
+
+| 接口 | 说明 |
+|------|------|
+| `set_observer(ctx, cb)` / `set_sequence_observer(h, ctx, cb)` | 注册全局回调 / 指定顺序表回调，回调原型 `void(*)(void*, const task_event_record&) noexcept` |
+| `clear_observer()` / `clear_sequence_observer(h)` | 清理全局回调 / 指定顺序表的观察者 |
+| `set_signal_enabled(on)` / `signal_enabled()` | 设置信号系统总开关 / 查询是否开启 |
+| `process_signals()` | 在不持有调度锁的情况下派发已入队的信号回调 |
+
+### 公开配置类型
+
+| 类型 | 主要成员 |
+|------|---------|
+| `task_config` | `rounds`（默认 1，`0` 常驻）、`period_ns`（默认 0）、`long_running`（默认 false）、`execution_count`（跨映射总执行上限，0 不限）、`after` / `after_count`（前驱任务数组） |
+| `sequence_table_config` | `name`、`mode`（`execution_mode::ordered` / `random` / `sliced`）、`strategy`（`random_plan`）、`frame_budget_ns`、`max_pending`（映射容量上限，0 不限）、`parallel_limit`（同表最大在途执行数，0 不限）、`parallel_units`、`capabilities` |
+| `range_config` | `begin`、`end`、`grain` |
+| `thread_hooks` | `on_start(void*) noexcept`、`on_stop(void*) noexcept`、`context` |
+| `task_event_record` | `event`（`task_event` 枚举：added/removed/started/finished/bound/unbound 等）、`id`、`task_index`、`thread_index`、`timestamp_ns`、`detail` |
+| `entry_create_result` | `entry`（`entry_handle`）、`error_code`（错误码整数）、`ok()` |
+
+### 协程与异步结果槽
+
+| 接口 / 类型 | 说明 |
+|------|------|
+| `thread::task` | 协程返回类型（协程函数签名为 `thread::task fn(...) noexcept`），创建协程任务仍用 `create_task<&fn>(...)` |
+| `thread::yield{}` / `sleep_for(duration)` / `sleep_until(tp)` | 让出执行权 / 延时挂起 / 延时到指定时间点挂起（协程内 `co_await`） |
+| `thread::wait_flag(flag)` | 挂起直到原子布尔 `flag` 变为 `true` |
+| `suspend_on(token)` / `thread::resume(token)` | 挂起在 `resume_token` 上 / 从外部线程唤醒它（唤醒成功返回 `true`） |
+| `cancelled{}` / `admit{}` / `task_latch(n)` + `latch_wait(latch)` | 取消状态观察 / 名额准入 / 计数闩锁与等待器 |
+| `async_slot<T>` | 公开成员 `set(value)`、`fail(operating_message)`、`cancel()`、`state()`、`ready()`、`result()`、`take()`、`error()`、`timeout(ns)`、`timeout_cancel(ns)`；本身也可 `co_await` |
+| `timeout(slot, ns)` / `when_all(s...)` / `when_any(s...)` | 超时等待、全部就绪、任一就绪等待器 |
+
+## 使用
+
+以下示例均已在本机以 C++20 编译并运行通过。示例只演示公开接口的组合调用。
+
+### 示例 1：基础任务与顺序流
 
 ```cpp
 #include "thread/manager.hpp"
+#include <atomic>
+#include <cstdio>
 
-struct main_tag {};
-struct worker_tag
+std::atomic<int> g_sum{0};
+
+void add_value(int v) noexcept
 {
-    static constexpr thread::execution_mode mode = thread::execution_mode::random;
-};
-
-static int g_count = 0;
-static void work() noexcept { ++g_count; }
+    g_sum.fetch_add(v, std::memory_order_relaxed);
+}
 
 int main()
 {
     thread::manager m;
-    thread::basic_thread worker = thread::basic_thread::create<worker_tag>("worker-0");
-    m.add_thread<worker_tag>("worker-0", std::move(worker));
-    m.add_task<worker_tag, &work>(thread::task_config{});
-    m.run<main_tag>();
+
+    // 创建一张有序顺序表，并启动一个绑定这张表的工作线程
+    thread::sequence_table_config cfg{};
+    cfg.name = "ordered_work";
+    cfg.mode = thread::execution_mode::ordered;
+    thread::sequence_stream stream = m.create_ordered_stream("worker-0", cfg);
+    if (!stream.valid())
+    {
+        return 1;
+    }
+
+    // 向函数目录登记函数并创建两个独立任务句柄（不指定函数参数时也可直接给初始值）
+    thread::task_handle t1 = m.create_task<&add_value>(10);
+    thread::task_handle t2 = m.create_task<&add_value>(20);
+    (void)m.bind_to_sequence(stream.table, t1, 0, 1);
+    (void)m.bind_to_sequence(stream.table, t2, 0, 1);
+
+    // 驱动整张顺序表直到空闲（主线程也会参与认领执行）
+    if (!m.run_sequence_until_idle(stream.table, std::chrono::seconds(2)).ok())
+    {
+        return 2;
+    }
+
+    std::printf("sum = %d, completed = %llu, pending = %llu\n",
+                g_sum.load(),
+                static_cast<unsigned long long>(m.completed_count(stream.table)),
+                static_cast<unsigned long long>(m.pending_count(stream.table)));
+
     m.shutdown();
+    return (g_sum.load() == 30) ? 0 : 3;
 }
 ```
 
-主要步骤：定义标签 → `basic_thread::create` → `add_thread` → `add_task` → `run` / `run_until_idle` → `shutdown`。
-
-## 标签配置
-
-标签是任意空类型；用可选的成员/特化声明它的行为。
-
-| 声明 | 说明 |
-|------|------|
-| `Tag::mode` | `execution_mode::ordered`（默认）或 `execution_mode::random` |
-| `Tag::parallel_units` | 有序标签的单元内并行，默认 `false` |
-| `Tag::slice_ns` | 切片任务的片长（ns），默认 `1000000` |
-| `Tag::observer` | 事件观察者类型：具有 `void on_task_event(const thread::task_event_record&)` |
-| `thread::tag_traits<Tag>::policy_type` | 标签策略（`tag_policy<Strategy>` 派生） |
+### 示例 2：多张顺序表映射一个任务
 
 ```cpp
-struct io_policy : thread::tag_policy<thread::ordered_strategy>
+#include "thread/manager.hpp"
+#include <cstdio>
+
+int g_trace[16]{};
+int g_len = 0;
+
+void mark(int tag) noexcept
 {
-    static constexpr thread::tag_capability capabilities =
-        thread::tag_capability::cancellable | thread::tag_capability::backpressure;
-    static constexpr std::uint32_t max_pending = 4096;
-};
-struct io_tag {};
-template <>
-struct thread::tag_traits<io_tag> { using policy_type = io_policy; };
-```
+    if (g_len < 16)
+    {
+        g_trace[g_len++] = tag;
+    }
+}
 
-相关查询：`tag_mode<Tag>()`、`tag_parallel_units<Tag>()`、`tag_slice_ns<Tag>()`、`tag_capabilities<Tag>()`、`tag_auto_merge<Tag>()`、`tag_max_pending<Tag>()`。
-
-## 基础类型
-
-`task_config`：
-
-| 字段 | 默认 | 含义 |
-|------|------|------|
-| `order` | 0 | 1 起的显式顺序；0 为追加末尾（随机标签忽略） |
-| `instance` | 0 | 同函数不同绑定的实例号：键为 tag + function_id + instance |
-| `execution_count` | 1 | 执行次数；0 为不限次 |
-| `period_ns` | 0 | 周期任务的间隔（须同时设 `long_running = true`，否则 `add_task` 返回 `invalid_argument`）；0 为不周期 |
-| `long_running` | false | 允许周期任务与常驻执行：配合 `execution_count = 0` 常驻保留不自动移除（仅设 `long_running` 而 `execution_count` 为默认 1 时仍执行一次后移除） |
-| `after` / `after_count` | nullptr / 0 | 完成边的前驱函数列表 |
-
-其他类型：`task_key{function, instance}`、`thread_identity{tag_id, name}`、`thread_hooks{on_start, on_stop, context}`、
-`range_config{begin, end, grain}`、`memory_policy{auto_shrink, low_water, min_interval_frames}`、`memory_stats{task_slots_used, task_slots_capacity, region_bytes, side_bytes, block_count}`、`tag_stats{threads, pending, completed}`。
-`task_event`：`added` / `removed` / `retagged` / `started` / `finished` / `cancelled` / `failed`；`task_event_record`：`event`、`id`、`thread_index`、`timestamp_ns`、`detail`。
-`tag_capability`：`none`、`cancellable`、`backpressure`、`cross_thread_wake`、`timed_wait`、`latch`、`user_awaiter`、`elastic_threads`；`has_capability(mask, bit)` 可查询。
-
-## 线程与标签接口
-
-| 接口 | 说明 |
-|------|------|
-| `basic_thread::create<Tag>(std::string_view name, bool enable_coroutine = false) -> basic_thread` | 创建线程句柄 |
-| `basic_thread::create<Tag>(std::string_view name, thread_hooks hooks) -> basic_thread` | 带线程钩子的创建 |
-| `add_thread<Tag>(std::string_view name, basic_thread&&) -> operating_message` | 启动并登记线程 |
-| `basic_thread::subscribe_tags<Tags...>() -> operating_message` | 追加订阅（仅在 add_thread 前） |
-| `basic_thread::unsubscribe_tag<Tag>() -> operating_message` | 退订（仅在 add_thread 前） |
-| `find_thread<Tag>(std::string_view name) -> basic_thread*` | 查找 |
-| `thread_count<Tag>() -> std::uint32_t` | 订阅该标签的线程数 |
-| `remove_thread<Tag>(std::string_view name) -> operating_message` | 请求线程退出 |
-| `shutdown() -> void` | 幂等停机 |
-
-`basic_thread`：`valid()`、`identity()`、`coroutine_enabled()`、`subscriptions()`、`index_in(tag_id)`、`request_stop()`、`join()`。
-运行期版本：`basic_thread::create_runtime(tag_name, thread_name, enable_coroutine)`、`basic_thread::create_runtime(tag_name, thread_name, hooks)`、`add_thread_runtime(tag_name, thread_name, thread)`、`basic_thread::subscribe_tags_runtime(const std::string_view* names, size_t count)`、`basic_thread::unsubscribe_tag_runtime(tag_name)`、`find_thread_runtime(tag_name, thread_name)`、`thread_count_runtime(tag_name)`、`remove_thread_runtime(tag_name, thread_name)`、`shutdown_runtime()`。
-
-## 任务操作
-
-- `function_id_of<Func>() -> function_id`
-- `add_task<Tag, Func>(const task_config&, Args&&...) -> operating_message`
-- `add_task_runtime<Func>(std::string_view tag_name, const task_config&, Args&&...) -> operating_message`
-- `add_bundle<Tag, Funcs...>(const task_config&, Args&&...) -> operating_message`
-- `add_bundle_runtime(std::string_view tag_name, const function_id* functions, std::size_t count, const task_config&) -> operating_message`
-- `add_sliced<Tag, F, Args...>(const task_config&, F&&, Args&&...) -> operating_message`
-- `spawn<Tag, Func>(Args&&...) -> operating_message`；`spawn<Tag, Func>(const task_config&, Args&&...)`
-- `spawn_runtime(std::string_view tag_name, function_id function, Args&&...) -> operating_message`
-- `wait_children() -> operating_message`；`wait_children_runtime()`
-- `adjust_order<Tag, Func>(std::uint32_t order, std::uint32_t instance = 0) -> operating_message`
-- `adjust_order_runtime(std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
-- `reorder<Tag, Funcs...>() -> operating_message`；`reorder<Tag>(const task_key* keys, std::size_t count)`
-- `reorder_runtime(std::string_view tag_name, const function_id* functions, std::size_t count)`
-  - 错误码：键不在该标签 → `not_found`；键重复 → `invalid_argument`；数量超过任务数 → `out_of_range`（先校验键，再校验数量）；非有序标签 → `unsupported_operation`。
-- `for_each_task<Tag>(Callback&&) -> operating_message`（回调 `(task_key, std::size_t position)`，position 从 1 起）
-- `for_each_task_runtime(std::string_view tag_name, Callback&&)`
-- `task_count<Tag>() -> std::size_t`；`task_count_runtime(std::string_view tag_name)`
-- `remove_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message`
-- `remove_task_all<Tag, Func>() -> std::uint32_t`
-- `remove_task_runtime(std::string_view tag_name, function_id function)`；`remove_task_all_runtime(std::string_view tag_name, function_id function) -> std::uint32_t`
-- 改标签接口一览（`Func` 为函数指针模板参数，`function_id_of<&Func>()` 可得对应的 `function_id`）：
-  - 编译期标签外部迁移：`m.retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - 编译期标签任务内自迁：`thread::retag_self<ToTag>(std::uint32_t order = 0) -> operating_message`（自由函数，只能在任务体内调用）
-  - 运行时字符串标签外部迁移：`m.retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - 运行时字符串标签任务内自迁：`thread::retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0) -> operating_message`（自由函数，只能在任务体内调用）
-  - 编译期标签迁往运行时字符串标签：`m.retag_task_to_runtime<FromTag, Func>(std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - 运行时字符串标签迁往编译期标签：`m.retag_task_from_runtime<ToTag, Func>(std::string_view from_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-- 参数与生命周期规则：
-  - `instance` 定位同一函数下的具体任务实例（默认 `0`）；`retag_task_to_runtime` 的目标标签名不存在时自动创建（`ordered` 模式），已存在则保持原模式。
-  - `order` 从 `1` 起指定目标位置，`0` 表示排到末尾；跨标签迁入 `random` 标签时 `order` 不参与排序，同一 `random` 标签内指定非 `0` 的 `order` 改序返回 `unsupported_operation`。
-  - 迁移只改变任务所属标签，不迁移工作线程；迁移后由目标标签已订阅的 worker 执行，或调用 `run<Tag>` / `run_until_idle<Tag>`（运行时字符串标签用 `run_runtime("name")` / `run_one_runtime("name")`）驱动。
-  - `execution_count` 为任务可执行的总次数预算，跨标签迁移不清零已执行次数；默认 `execution_count = 1` 时任务执行一次即结束生命周期（即使调用了自迁也不会在新标签再次执行），希望在新标签继续执行时请设置足够的 `execution_count` 或设为 `0`（常驻）。
-  - 任务正在运行或区间任务正在执行当前块时，外部改标签返回 `ok` 并在当前轮/块边界落账；已完成生命周期被移除的任务不再触发迁移与 `retagged` 事件。
-- 错误码（`operating_message`）：空标签名或无效句柄 → `invalid_argument`；源标签或指定 `instance` 不存在 → `not_found`；目标标签已存在同 `function_id` 且同 `instance` 的任务 → `already_exists`（优先于位置越界检查）；目标为 `ordered` 且 `order` 超出可插入位置 → `out_of_range`；任务体外调用 `retag_self` 系列、同 `random` 标签非零 `order` 改序等不支持场景 → `unsupported_operation`；`shutdown` 后 → `shutting_down`。
-- `add_after<Tag>(function_id target, std::span<const function_id> predecessors) -> operating_message`
-- `add_after_runtime(std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
-- `pending_predecessors<Tag>(function_id id) -> std::uint32_t`；`pending_predecessors_runtime(...)`
-- `set_observer<Tag>(typename Tag::observer*)`；`set_observer_runtime(std::string_view tag_name, Observer*)`
-
-## 运行与调度
-
-| 接口 | 说明 |
-|------|------|
-| `run<Tag>() -> operating_message` | 在调用线程运行该标签到无待执行工作 |
-| `run<Tag>(double deadline_ns) -> operating_message` | 带截止时间的运行（NaN = 无预算） |
-| `run_one<Tag>() -> bool` | 只执行一个单元 |
-| `run_after<Tag, Prev>() -> operating_message` | 等 Prev 标签清空后运行本标签 |
-| `run_until_idle<Tag>() -> void` | 运行到空闲 |
-| `run_for<Tag>(double budget_ns) -> operating_message` | 本次预算内运行 |
-| `frame_begin<Tag>()` / `frame_end<Tag>()` | 帧边界 |
-| `set_frame_budget<Tag>(double)` / `frame_budget<Tag>() -> double` | 帧预算 |
-| `wait_idle<Tag>() -> void` / `wait_idle_for<Tag>(double) -> bool` | 等待空闲（可限时） |
-| `pending_count<Tag>() -> std::uint64_t` | 未完成工作数 |
-| `parallel_for<Tag, F>(std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&&, double timeout_ns = 0) -> bool` | 区间并行执行 |
-| `set_random_plan<Tag>(random_plan)` | 随机标签计划方式 |
-| `set_strategy_runtime(std::string_view tag_name, strategy_id)` | 设置标签策略 |
-| `set_tag_capability_runtime(std::string_view tag_name, tag_capability, bool enabled)` | 开关能力 |
-| `set_max_pending<Tag>(std::uint32_t)` / `set_max_pending_runtime(...)` | 背压上限 |
-| `cancel_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message` | 请求取消 |
-| `is_cancelled() -> bool` | 当前任务是否被取消 |
-| `stats<Tag>() -> tag_stats` | 标签统计 |
-| `set_memory_policy(memory_policy)`、`memory_usage() -> memory_stats`、`shrink()`、`shrink_tag<Tag>()`、`shrink_runtime(tag_name)` | 内存：策略、用量、收缩 |
-
-对应的 `_runtime` 版本：`run_runtime`、`run_one_runtime`、`run_after_runtime`、`run_for_runtime`、`frame_begin_runtime`、`frame_end_runtime`、`set_frame_budget_runtime`、`frame_budget_runtime`、`wait_idle_runtime`、`wait_idle_for_runtime`、`pending_count_runtime`、`set_random_plan_runtime`、`set_max_pending_runtime`、`cancel_task_runtime`、`stats_runtime`、`thread_count_runtime`、`set_tag_mode_runtime(std::string_view tag_name, execution_mode)`。
-
-## 引擎扩展
-
-- 区间任务：`add_range<Tag, F>(std::string_view name, range_config, const task_config&, F&&) -> operating_message`；`add_range_runtime(std::string_view tag_name, std::string_view name, range_config, const task_config&, F&&)`；`range_remaining<Tag>(function_id) -> std::uint64_t`；`range_remaining_runtime(...)`。函数签名 `void(std::uint64_t begin, std::uint64_t end)`。
-- 投递箱：`post<Tag>(F&&, Args&&...) -> bool`；`post_runtime(std::string_view tag_name, F&&, Args&&...) -> bool`；`pending_posts<Tag>() -> std::size_t`；`pending_posts_runtime(...)`。
-- 观察者：`set_observer<Tag>(typename Tag::observer*)`；`set_observer_runtime(std::string_view tag_name, Observer*)`。
-- 线程钩子：`thread_hooks{on_start, on_stop, context}`，配合 `basic_thread::create<Tag>(name, hooks)` 使用。
-
-```cpp
-m.add_range<worker_tag>("update", {0, 10000, 1024}, cfg,
-    [](std::uint64_t begin, std::uint64_t end) { /* [begin, end) */ });
-m.post<main_tag>(&hide_loading);
-```
-
-## 异步结果槽
-
-`async_slot<T>` 的常用成员：`state()`（`async_state::empty / running / ready / failed / cancelled`）、`ready()`、`error()`、`result()`、`take()`、`set()`、`fail()`、`view_result()`、`cancel_requested()`、`cancel()`、`timeout(ns)`、`timeout_cancel(ns)`。`async_result<T>` 有 `operator bool`，`value` 与 `om`。
-
-`cancel()`：空槽直接转 `cancelled` 并返回 `true`；运行中的槽只置请求位并返回 `false`（任务体用 `cancel_requested()` / `is_cancelled()` 观察）。槽被 `take()` 取走后回到 `empty`，此时 `then` / `then_ok` 返回 `invalid_argument`。
-
-```cpp
-thread::async_slot<int> slot;
-m.async_run<worker_tag>(slot, [] { return 42; });
-m.run_until_idle<worker_tag>();
-if (slot.ready())
+int main()
 {
-    const int value = slot.take();
+    thread::manager m;
+
+    // 两个顺序表（均不设工作线程，由主线程手动驱动，顺序完全可控）
+    thread::table_handle seq_a = m.create_sequence_table();
+    thread::table_handle seq_b = m.create_sequence_table();
+
+    // 同一个任务 t_b 同时映射到两张顺序表的不同位置
+    thread::task_handle t_a = m.create_task<&mark>(1);
+    thread::task_handle t_b = m.create_task<&mark>(2);
+    thread::task_handle t_c = m.create_task<&mark>(3);
+    thread::task_handle t_d = m.create_task<&mark>(4);
+
+    // 表 A 顺序：a -> b -> c；表 B 顺序：d -> b -> a（b 排在 a 前面）
+    (void)m.bind_to_sequence(seq_a, t_a, 0, 1);
+    (void)m.bind_to_sequence(seq_a, t_b, 0, 1);
+    (void)m.bind_to_sequence(seq_a, t_c, 0, 1);
+
+    (void)m.bind_to_sequence(seq_b, t_d, 0, 1);
+    (void)m.bind_to_sequence(seq_b, t_b, 0, 1);
+    (void)m.bind_to_sequence(seq_b, t_a, 0, 1);
+
+    std::printf("seq_a size=%zu pos(b)=%u\n", m.task_count(seq_a), m.sequence_position(seq_a, t_b));
+    std::printf("seq_b size=%zu pos(b)=%u\n", m.task_count(seq_b), m.sequence_position(seq_b, t_b));
+
+    (void)m.run_sequence_until_idle(seq_a);
+    const int after_a = g_len;
+    (void)m.run_sequence_until_idle(seq_b);
+
+    std::printf("trace:");
+    for (int i = 0; i < g_len; ++i)
+    {
+        std::printf(" %d", g_trace[i]);
+    }
+    std::printf("\n");
+
+    m.shutdown();
+    const bool ok = (after_a == 3 && g_trace[0] == 1 && g_trace[1] == 2 && g_trace[2] == 3 &&
+                     g_len == 6 && g_trace[3] == 4 && g_trace[4] == 2 && g_trace[5] == 1);
+    return ok ? 0 : 1;
 }
 ```
 
-- `async_run<Tag, F, Args...>(async_slot<async_result_of<F, Args...>>&, F&&, Args&&...) -> operating_message`，另有 `(..., const task_config&, F&&, Args&&...)` 重载；`async_run_runtime` 同余。
-- `then<ToTag, F, Args...>(const async_slot_base&, std::string_view name, F&&, Args&&...) -> operating_message`；`then_ok` 同形（只在前驱成功时运行）；`then_runtime` / `then_ok_runtime`。
-- `wait(async_slot_base&) -> operating_message`；`wait_for(async_slot_base&, std::chrono::nanoseconds) -> operating_message`；`wait_runtime(async_slot_base&)`。
-- `when_all(slots...)`、`when_any(slots...)`；`async_slot<T>::timeout(ns)`、`timeout_cancel(ns)`。
-
-## 协程等待原语
-
-返回 `thread::task` 的函数是协程任务（线程须以 `enable_coroutine = true` 创建）。
-
-- `thread::yield`、`thread::sleep_for(std::chrono::nanoseconds)`、`thread::sleep_until(std::chrono::steady_clock::time_point)`
-- `thread::wait_flag(const std::atomic<bool>&)`
-- `thread::suspend_on(resume_token&)` + `resume(resume_token&) -> bool`、`resume_after(resume_token&, std::chrono::nanoseconds) -> operating_message`
-- `thread::cancelled`、`thread::admit`
-- `thread::task_latch(std::uint32_t count)`（`arrive()`、`done()`）与 `thread::latch_wait(task_latch&)`
+### 示例 3：软删除、覆盖与硬删除
 
 ```cpp
-thread::task job()
+#include "thread/manager.hpp"
+#include <cstdio>
+
+namespace
 {
+int g_value = 0;
+
+void old_work(int value) noexcept
+{
+    g_value = value;
+}
+
+void new_work(int value) noexcept
+{
+    g_value = value * 10;
+}
+}
+
+int main()
+{
+    thread::manager m;
+    thread::table_handle seq = m.create_sequence_table();
+    thread::task_handle h_old = m.create_task<&old_work>(3);
+    thread::entry_create_result er = m.bind_to_sequence(seq, h_old, 0, 1);
+
+    (void)m.soft_delete_task(h_old);
+    std::printf("after soft_delete task_valid=%d\n", (int)m.task_valid(h_old));
+
+    // 软删后映射不执行；用新函数与新参数覆盖同一个槽位
+    (void)m.run_sequence_one(seq);
+    thread::task_handle h_new = m.overwrite_task<&new_work>(h_old, 7);
+    std::printf("overwrite same index=%d new_gen=%d\n",
+                (int)(h_new.index == h_old.index), (int)(h_new.generation != h_old.generation));
+
+    // 映射条目同样支持软删除与新值覆盖
+    (void)m.soft_delete_entry(er.entry);
+    thread::entry_handle e_new = m.overwrite_entry(er.entry, h_new, 0, 1);
+    (void)m.run_sequence_until_idle(seq, std::chrono::seconds(2));
+
+    // 顺序表软删除只逻辑隐藏，恢复后映射与顺序都在；硬删除则彻底回收
+    thread::table_handle soft_t = m.create_sequence_table();
+    (void)m.soft_delete_sequence(soft_t);
+    const bool hidden_ok = !m.sequence_valid(soft_t);
+    (void)m.restore_soft_sequence(soft_t);
+
+    (void)m.hard_delete_task(h_new);
+    std::printf("overwrite_entry valid=%d pos=%u\n", (int)e_new.valid(), m.sequence_position(seq, h_new));
+    std::printf("sequence_valid after soft=%d after restore=%d\n", (int)hidden_ok, (int)m.sequence_valid(soft_t));
+    std::printf("task_valid after hard=%d value=%d\n", (int)m.task_valid(h_new), g_value);
+    return (e_new.valid() && g_value == 70 && hidden_ok && m.sequence_valid(soft_t)) ? 0 : 1;
+}
+```
+
+### 示例 4：协程等待与异步结果槽
+
+```cpp
+#include "thread/manager.hpp"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+
+using namespace std::chrono_literals;
+
+#if LCF_THREAD_COROUTINE
+std::atomic<int> g_stage{0};
+thread::async_slot<int> g_slot;
+thread::resume_token g_token;
+
+thread::task producer_coro() noexcept
+{
+    co_await thread::sleep_for(10ms);
+    g_slot.set(42); // 公开写槽接口：直接写入并唤醒等待者
+}
+
+thread::task consumer_coro() noexcept
+{
+    g_stage.store(1, std::memory_order_release);
+    auto res = co_await thread::timeout(g_slot, 200ms);
+    if (res && res.value != nullptr)
+    {
+        g_stage.store(*res.value, std::memory_order_release);
+    }
     co_await thread::yield{};
-    co_await thread::sleep_for(std::chrono::milliseconds(1));
-    if (thread::is_cancelled()) co_return;
-    co_await thread::admit{};
+    g_stage.store(43, std::memory_order_release);
+}
+#endif
+
+void check_result(bool ok)
+{
+    if (!ok)
+    {
+        std::printf("coroutine example failed\n");
+        std::exit(1);
+    }
+}
+
+int main()
+{
+#if LCF_THREAD_COROUTINE
+    thread::manager m;
+    thread::sequence_table_config cfg{};
+    cfg.mode = thread::execution_mode::ordered;
+    thread::table_handle seq = m.create_sequence_table(cfg);
+    thread::basic_thread worker = m.create_ordered_stream_thread(seq, "coro_worker");
+    check_result(worker.valid());
+
+    thread::task_handle c1 = m.create_task<&consumer_coro>();
+    thread::task_handle c2 = m.create_task<&producer_coro>();
+    (void)m.bind_to_sequence(seq, c1, 0, 1);
+    (void)m.bind_to_sequence(seq, c2, 0, 1);
+
+    // 有序顺序流中 consumer_coro 先运行并挂起等待槽位，随后 producer_coro 延时 10ms 写入结果
+    check_result(m.wait_sequence_idle(seq, 2s).ok());
+    std::printf("g_stage = %d\n", g_stage.load());
+    m.shutdown();
+    return (g_stage.load() == 43) ? 0 : 1;
+#else
+    std::printf("coroutine disabled\n");
+    return 0;
+#endif
 }
 ```
 
-## 错误约定
+## 使用限制
 
-返回 `operating_message` 的接口用 `om.ok()` 判断成功。
-
-- 参数无效：`om_err_invalid_argument`；已存在：`om_err_already_exists`；找不到：`om_err_not_found`；越界：`om_err_out_of_range`；类型不符：`om_err_type_mismatch`；不支持：`om_err_unsupported_operation`；
-- `shutdown` 之后除 `shutdown` 外的接口返回 `om_err_shutting_down`；`shutdown` 幂等；
-- 运行权被占用返回 `om_err_busy`；`run_one` 此时返回 `false`；`async` 相关另有 `om_err_timeout`、`om_err_cancelled`。
+| 场景 | 行为 | 正确做法 |
+|------|------|---------|
+| 复用已硬删或已被覆盖的句柄 | `generation` 已改变，旧句柄操作返回 `not_found` 或无效值 | 覆盖后保存并使用返回的新句柄 |
+| 软删任务后期待它被执行 | 软删期间任务逻辑隐藏、不参与调度 | 用 `restore_soft_task` 恢复或 `overwrite_task` 覆盖 |
+| `period_ns > 0` 但未开启 `long_running` | 创建任务返回无效句柄；运行时修改返回 `om_err_invalid_argument` | `cfg.long_running = true` 或调用 `set_task_period(h, ns, true)` |
+| `order` 越界（大于当前活跃数 + 1） | 绑定或调序返回 `om_err_out_of_range` | 用 `0` 追加到表尾，或先查询 `task_count` |
+| 对 `random` 顺序表调用 `set_entry_order` | 返回 `om_err_unsupported_operation` | 只在 `ordered` 顺序表上调整顺序 |
+| 未停止工作线程就调用 `join_worker` | 工作线程仍在运行，`join` 会一直等到线程退出 | 先 `request_stop_worker(w)` 再 `join_worker(w)`，或直接 `m.shutdown()` |
+| 协程函数在无工作线程的表上挂起长延时 | 需要有人驱动表才能推进恢复 | 给表绑定工作线程（`subscribe_worker` / `create_ordered_stream`），或循环调用 `run_sequence_one` |
+| 宏开关 `LCF_THREAD_COROUTINE` | 由编译器与标准库协程支持情况自动定义（C++20 下默认为 1） | 使用协程特性前用 `#if LCF_THREAD_COROUTINE` 保护 |
 
 ## 相关页面
 
-- [快速上手](quickstart)：四个库的最小可运行示例。
-- [宏配置](config)：编译期宏开关。
+[快速上手](quickstart)、[多线程示例 1：任务调度与顺序映射](qs_th_task)、[多线程示例 2：区间并行与投递](qs_th_range)、[多线程示例 3：异步结果槽与协程等待](qs_th_async)。

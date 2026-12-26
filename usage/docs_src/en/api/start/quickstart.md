@@ -173,21 +173,16 @@ Header: `serialization/manager.hpp`, namespace: `serialize` (field registration 
 
 More examples: [JSON & Errors](qs_ser_json), [Formats & Files](qs_ser_fmt), [World Archive](qs_ser_world).
 
-## Thread: tag-driven multithreaded tasks
+## Thread: multi-threaded tasks with sequence tables
 
 ```cpp
 #include "thread/manager.hpp"
 #include <atomic>
 #include <cstdio>
 
-struct worker_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::ordered;
-};
-
 std::atomic<int> g_count{0};
 
-void work()
+void work() noexcept
 {
     g_count.fetch_add(1, std::memory_order_relaxed);
 }
@@ -195,26 +190,26 @@ void work()
 int main()
 {
     thread::manager m;
+    thread::sequence_table_config cfg{};
+    cfg.mode = thread::execution_mode::ordered;
+    thread::sequence_stream s = m.create_ordered_stream("worker-0", cfg);
 
-    auto w = thread::basic_thread::create<worker_tag>("worker-0");
-    (void)m.add_thread<worker_tag>("worker-0", std::move(w));
+    (void)m.post<&work>(s.table);
+    (void)m.post<&work>(s.table);
 
-    (void)m.post<worker_tag>(&work);
-    (void)m.post<worker_tag>(&work);
-    (void)m.post<worker_tag>(&work);
-
-    m.run_until_idle<worker_tag>();
+    (void)m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
     std::printf("count = %d\n", g_count.load());
 
     m.shutdown();
-    return (g_count.load() == 3) ? 0 : 1;
+    return (g_count.load() == 2) ? 0 : 1;
 }
 ```
 
-Header: `thread/manager.hpp`, namespace: `thread`. Task submission, thread management, and scheduling are member functions of `thread::manager`.
+Header: `thread/manager.hpp`, namespace: `thread`.
 
-- A tag struct declares `static constexpr thread::execution_mode mode` (`ordered` or `random`, etc.).
-- Create a handle with `thread::basic_thread::create<Tag>` and attach it via `m.add_thread<Tag>`.
-- Submit work with `m.add_task` or `m.post`, drive execution with `m.run_until_idle`, and call `m.shutdown()` to stop threads.
+- Create sequence tables with `create_sequence_table`, or use `create_ordered_stream` for an `ordered` table with a dedicated worker.
+- Create tasks with `create_task<&fn>(...)`, post one-shot calls with `post<&fn>(table, ...)`, or bind tasks with `bind_to_sequence`.
+- Drive with `run_sequence_until_idle(table, timeout)` or wait with `wait_sequence_idle`, then call `shutdown()`.
 
-More examples: [Tasks & Instances](qs_th_task), [Ranges & Posting](qs_th_range), [Async Slots](qs_th_async).
+More examples: [Task scheduling and mapping](qs_th_task), [Range parallelism and posting](qs_th_range), [Async slots and coroutines](qs_th_async).
+

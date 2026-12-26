@@ -173,21 +173,16 @@ int main()
 
 更多用法：[JSON 与错误处理](qs_ser_json)、[多格式与文件](qs_ser_fmt)、[ECS 世界存档](qs_ser_world)。
 
-## Thread：标签驱动的多线程任务
+## Thread：顺序表映射任务的多线程
 
 ```cpp
 #include "thread/manager.hpp"
 #include <atomic>
 #include <cstdio>
 
-struct worker_tag
-{
-    static constexpr thread::execution_mode mode = thread::execution_mode::ordered;
-};
-
 std::atomic<int> g_count{0};
 
-void work()
+void work() noexcept
 {
     g_count.fetch_add(1, std::memory_order_relaxed);
 }
@@ -195,26 +190,26 @@ void work()
 int main()
 {
     thread::manager m;
+    thread::sequence_table_config cfg{};
+    cfg.mode = thread::execution_mode::ordered;
+    thread::sequence_stream s = m.create_ordered_stream("worker-0", cfg);
 
-    auto w = thread::basic_thread::create<worker_tag>("worker-0");
-    (void)m.add_thread<worker_tag>("worker-0", std::move(w));
+    (void)m.post<&work>(s.table);
+    (void)m.post<&work>(s.table);
 
-    (void)m.post<worker_tag>(&work);
-    (void)m.post<worker_tag>(&work);
-    (void)m.post<worker_tag>(&work);
-
-    m.run_until_idle<worker_tag>();
+    (void)m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
     std::printf("count = %d\n", g_count.load());
 
     m.shutdown();
-    return (g_count.load() == 3) ? 0 : 1;
+    return (g_count.load() == 2) ? 0 : 1;
 }
 ```
 
-头文件：`thread/manager.hpp`，命名空间：`thread`。任务的添加、线程管理与调度接口均为 `thread::manager` 的成员函数。
+头文件：`thread/manager.hpp`，命名空间：`thread`。
 
-- 标签结构体通过 `static constexpr thread::execution_mode mode` 指定执行模式（`ordered` 或 `random` 等）。
-- 用 `thread::basic_thread::create<Tag>` 创建线程句柄，`m.add_thread<Tag>` 绑定到管理器与标签。
-- 用 `m.add_task` 或 `m.post` 提交工作，`m.run_until_idle` 驱动执行，`m.shutdown()` 收尾。
+- 用 `create_sequence_table` 创建顺序表，或用 `create_ordered_stream` 一步创建 `ordered` 顺序表和专属工作线程。
+- 用 `create_task<&fn>(args...)` 创建任务，用 `post<&fn>(table, args...)` 投递一次性调用，用 `bind_to_sequence` 建立映射。
+- 用 `run_sequence_until_idle(table, timeout)` 手动驱动到空闲，或用 `wait_sequence_idle` 等工作线程跑完；结束时调用 `shutdown()`。
 
-更多用法：[任务调度与实例](qs_th_task)、[区间并行与投递](qs_th_range)、[异步结果与续体](qs_th_async)。
+更多用法：[任务调度与映射](qs_th_task)、[区间并行与投递](qs_th_range)、[异步结果槽与协程](qs_th_async)。
+

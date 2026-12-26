@@ -9,230 +9,378 @@ band_title: "库接口"
 band_title_en: "Library API"
 order: 0
 icon: X
-header: "thread/manager.hpp thread/base/thread_types.hpp thread/base/coroutine.hpp thread/base/strategy.hpp thread/base/engine.hpp"
+header: "thread/manager.hpp"
 ---
-Header: `thread/manager.hpp` (pulls in the public types of `thread/base/thread_types.hpp`). Namespace: `thread`.
+Header: `thread/manager.hpp`. Namespace: `thread`.
 
-The thread module provides tag-driven multi-threaded tasks: threads subscribe to tags, and the tag decides the execution order and concurrency style of its tasks. Tasks, scheduling, async result slots and coroutine waits share one interface set.
+`thread::manager` owns tasks, the function catalog, sequence tables, worker threads and signals. Callers access data through handles carrying `index` and `generation` (`valid()` checks non-zero members, `operator==` compares handles). Once a task or table is deleted, old handles become invalid. Fallible calls return `operating_message` (`.ok()` / `.code()`) and never throw.
 
-## Quick start
+Key concepts:
+- **Function catalog and task store**: register or create tasks for a compile-time function `&fn` and bound arguments (`register_function` / `create_task`).
+- **Multiple sequence tables mapping one task table**: tasks are shared records bound into sequence tables with `bind_to_sequence`. The same task can be mapped into several tables, each tracking its own position and progress.
+- **Sequence tables and ordered streams**: `ordered` tables execute mapped entries serially by position; `random` tables let subscribed workers run entries concurrently. `create_ordered_stream` creates an `ordered` table with its own dedicated worker thread.
+- **Soft vs hard deletion**: soft deletion only hides data logically and supports `restore_soft_*` or `overwrite_*` (which returns a handle with a bumped `generation`). Hard deletion recycles storage, and old handles never work again.
+
+## Interfaces
+
+### Lifecycle and memory
+
+| Interface | Description |
+|-----------|-------------|
+| `manager()` / `~manager()` | Constructs / destructs; destructor calls `shutdown()` automatically |
+| `shutdown()` | Stops and joins all worker threads; later calls return `om_err_shutting_down`; safe to call repeatedly |
+| `shutting_down()` | Whether the manager is shutting down |
+| `memory_usage()` | Returns `memory_stats` |
+
+### Function catalog and tasks
+
+| Interface | Description |
+|-----------|-------------|
+| `register_function<&fn>()` | Registers `&fn` in the function catalog and returns `function_handle` |
+| `overwrite_function<&new_fn>(soft_fn)` | Overwrites a soft-deleted function slot with a new function |
+| `soft_delete_function(func)` / `restore_soft_function(func)` | Soft-deletes / restores a function slot |
+| `hard_delete_function(func)` | Hard-deletes a function slot not referenced by tasks (returns `om_err_busy` otherwise) |
+| `create_task<&fn>(args...)` / `create_task<&fn>(cfg, args...)` | Creates a `task_handle` with bound arguments (`cfg` first when passed) |
+| `create_range_task<&fn>(begin, end, grain = 0, cfg = {})` | Creates a range task (`void fn(uint64_t, uint64_t) noexcept`), requires `begin < end` |
+| `overwrite_task<&fn>(soft_task, args...)` | Overwrites a soft-deleted task slot and returns its new `task_handle` |
+| `soft_delete_task(task)` / `restore_soft_task(task)` | Soft-deletes (hides from scheduling) / restores a task |
+| `hard_delete_task(task)` | Hard-deletes a task slot (in-flight runs finish their current step first) |
+| `cancel_task(task)` | Sets the cancellation flag and wakes waiters |
+| `set_task_period(task, period_ns, long_running)` | Sets period in nanoseconds; `period_ns > 0` requires `long_running == true` |
+| `set_task_execution_limit(task, execution_count)` | Sets global execution limit across all mappings (`0` = unlimited) |
+| `set_task_after(task, predecessors)` | Sets `std::span<const task_handle>` predecessors that must finish first |
+| `task_valid(task)` / `task_soft_deleted(task)` | Whether a task is active / soft-deleted |
+| `task_function(task)` / `task_executed_rounds(task)` | Returns the bound `function_handle` / accumulated execution count |
+
+### Sequence tables
+
+| Interface | Description |
+|-----------|-------------|
+| `create_sequence_table(cfg = {})` | Creates a sequence table and returns `table_handle` |
+| `find_sequence_table(name)` | Finds a table by name |
+| `set_sequence_profile(h, cfg)` / `set_sequence_capabilities(h, caps)` | Updates table execution settings / capability mask |
+| `soft_delete_sequence(h)` / `restore_soft_sequence(h)` | Soft-deletes / restores a table and its mappings |
+| `overwrite_sequence(soft_h, cfg)` | Overwrites a soft-deleted table with new config and returns a new handle |
+| `hard_delete_sequence(h)` | Hard-deletes a table and its mappings (task records stay alive) |
+| `sequence_valid(h)` | Whether a table handle is active |
+
+### Mapping maintenance
+
+| Interface | Description |
+|-----------|-------------|
+| `bind_to_sequence(table, task, order = 0, rounds = 1)` | Maps a task into a table; returns `entry_create_result` (`entry`, `error_code`, `ok()`). `order` is 1-based; `0` appends to tail |
+| `bind_persistent_to_sequence(table, task, order = 0)` | Maps a task persistently (`rounds = 0`) |
+| `soft_delete_entry(e)` / `restore_soft_entry(soft_e)` | Soft-deletes / restores one mapping entry |
+| `overwrite_entry(soft_e, new_task, order = 0, rounds = 1)` | Overwrites a soft-deleted mapping slot and returns its new `entry_handle` |
+| `hard_delete_entry(e)` | Hard-deletes a mapping entry |
+| `move_to_sequence(entry, to_table, order = 0)` / `move_task_to_sequence(from_table, to_table, task, order = 0)` | Moves a mapping to another sequence table |
+| `set_entry_order(table, task, new_order)` | Reorders a task inside an `ordered` table (1..active count) |
+| `remove_from_sequence(table, task)` | Unbinds a task from a table (idempotent; task itself survives) |
+
+### Queries
+
+| Interface | Description |
+|-----------|-------------|
+| `sequence_position(table, task)` / `task_at_position(table, position)` | 1-based position lookup in either direction (`0` / invalid handle when missing) |
+| `sequences_of_task(task, out_tables, cap)` | Writes all tables mapping `task` into `out_tables` and returns the total count |
+| `task_count(table)` / `pending_count(table)` / `completed_count(table)` | Active mapping count, remaining pending rounds, completed rounds |
+
+### Workers and streams
+
+| Interface | Description |
+|-----------|-------------|
+| `create_worker(name = {}, hooks = {}, caps = tag_capability::all)` | Creates a started `basic_thread` worker with no subscriptions yet |
+| `create_ordered_stream(name, cfg = {}, hooks = {})` | Creates an `ordered` table plus a dedicated worker subscribed to it (`sequence_stream` with `.table` and `.thread`) |
+| `create_ordered_stream_thread(table, name = {}, hooks = {})` | Creates and subscribes a worker to an existing table |
+| `subscribe_worker(worker, table)` / `unsubscribe_worker(worker, table)` | Subscribes / unsubscribes a worker to/from a table |
+| `request_stop_worker(worker)` / `join_worker(worker)` | Requests thread exit / joins a thread (`join` does not request stop by itself) |
+| `worker_of_sequence(table)` / `active_worker_count()` | Returns a dedicated worker handle for a table / number of live workers |
+
+`basic_thread` methods: `valid()`, `name()`, `identity()`, `request_stop()`, `join()`.
+
+### Execution, posting and parallelism
+
+| Interface | Description |
+|-----------|-------------|
+| `run_sequence_one(table)` | Claims and runs one runnable unit on the caller thread; returns whether anything ran |
+| `run_sequence_until_idle(table, timeout = {})` | Drives the table from the caller thread until non-periodic work finishes (or runs periodic tasks for the given `timeout` window). Returns `om_err_timeout` if non-periodic work remains at deadline |
+| `wait_sequence_idle(table, timeout = {})` | Waits without driving until worker threads make the table idle |
+| `post<&fn>(table, args...)` | Posts a one-shot function call to a sequence table |
+| `parallel_for(table, begin, end, grain, fn)` | Splits `[begin, end)` by `grain` and waits for all chunks to complete |
+
+### Signals and observers
+
+| Interface | Description |
+|-----------|-------------|
+| `set_observer(ctx, cb)` / `set_sequence_observer(h, ctx, cb)` | Registers a global / per-table observer callback `void(*)(void*, const task_event_record&) noexcept` |
+| `clear_observer()` / `clear_sequence_observer(h)` | Clears observers |
+| `set_signal_enabled(on)` / `signal_enabled()` | Enables/disables or queries signals |
+| `process_signals()` | Delivers queued signal callbacks outside scheduler locks |
+
+### Coroutines and async result slots
+
+| Type / Interface | Description |
+|------------------|-------------|
+| `thread::task` | Coroutine return type; create coroutine tasks with `create_task<&coro_fn>(...)` |
+| `yield{}`, `sleep_for(d)`, `sleep_until(tp)` | `co_await` suspend, delay, or timed suspension |
+| `wait_flag(flag)` / `suspend_on(token)` / `thread::resume(token)` | Waits for a boolean flag / suspends on a token / resumes a token from another thread |
+| `cancelled{}` / `admit{}` / `task_latch(n)` + `latch_wait` | Cancellation check, admission, and counting latch awaiter |
+| `async_slot<T>` | Public methods `set`, `fail`, `cancel`, `state`, `ready`, `result`, `take`, `error`, `timeout`, `timeout_cancel`; also directly `co_await`-able |
+| `timeout(slot, ns)` / `when_all(...)` / `when_any(...)` | Timeout, all-ready, and any-ready awaiters |
+
+## Usage
+
+All examples below were compiled with C++20 and executed locally.
+
+### Example 1: basic tasks and an ordered stream
 
 ```cpp
 #include "thread/manager.hpp"
+#include <atomic>
+#include <cstdio>
 
-struct main_tag {};
-struct worker_tag
+std::atomic<int> g_sum{0};
+
+void add_value(int v) noexcept
 {
-    static constexpr thread::execution_mode mode = thread::execution_mode::random;
-};
-
-static int g_count = 0;
-static void work() noexcept { ++g_count; }
+    g_sum.fetch_add(v, std::memory_order_relaxed);
+}
 
 int main()
 {
     thread::manager m;
-    thread::basic_thread worker = thread::basic_thread::create<worker_tag>("worker-0");
-    m.add_thread<worker_tag>("worker-0", std::move(worker));
-    m.add_task<worker_tag, &work>(thread::task_config{});
-    m.run<main_tag>();
+
+    // 创建一张有序顺序表，并启动一个绑定这张表的工作线程
+    thread::sequence_table_config cfg{};
+    cfg.name = "ordered_work";
+    cfg.mode = thread::execution_mode::ordered;
+    thread::sequence_stream stream = m.create_ordered_stream("worker-0", cfg);
+    if (!stream.valid())
+    {
+        return 1;
+    }
+
+    // 向函数目录登记函数并创建两个独立任务句柄（不指定函数参数时也可直接给初始值）
+    thread::task_handle t1 = m.create_task<&add_value>(10);
+    thread::task_handle t2 = m.create_task<&add_value>(20);
+    (void)m.bind_to_sequence(stream.table, t1, 0, 1);
+    (void)m.bind_to_sequence(stream.table, t2, 0, 1);
+
+    // 驱动整张顺序表直到空闲（主线程也会参与认领执行）
+    if (!m.run_sequence_until_idle(stream.table, std::chrono::seconds(2)).ok())
+    {
+        return 2;
+    }
+
+    std::printf("sum = %d, completed = %llu, pending = %llu\n",
+                g_sum.load(),
+                static_cast<unsigned long long>(m.completed_count(stream.table)),
+                static_cast<unsigned long long>(m.pending_count(stream.table)));
+
     m.shutdown();
+    return (g_sum.load() == 30) ? 0 : 3;
 }
 ```
 
-Steps: define a tag -> `basic_thread::create` -> `add_thread` -> `add_task` -> `run` / `run_until_idle` -> `shutdown`.
-
-## Tag configuration
-
-A tag is any empty type; optional members/specializations declare its behaviour.
-
-| Declaration | Description |
-|-------------|-------------|
-| `Tag::mode` | `execution_mode::ordered` (default) or `execution_mode::random` |
-| `Tag::parallel_units` | in-unit parallelism for ordered tags, default `false` |
-| `Tag::slice_ns` | slice length for sliced tasks (ns), default `1000000` |
-| `Tag::observer` | observer type with `void on_task_event(const thread::task_event_record&)` |
-| `thread::tag_traits<Tag>::policy_type` | tag policy (`tag_policy<Strategy>` derived) |
+### Example 2: multiple sequence tables mapping shared tasks
 
 ```cpp
-struct io_policy : thread::tag_policy<thread::ordered_strategy>
+#include "thread/manager.hpp"
+#include <cstdio>
+
+int g_trace[16]{};
+int g_len = 0;
+
+void mark(int tag) noexcept
 {
-    static constexpr thread::tag_capability capabilities =
-        thread::tag_capability::cancellable | thread::tag_capability::backpressure;
-    static constexpr std::uint32_t max_pending = 4096;
-};
-struct io_tag {};
-template <>
-struct thread::tag_traits<io_tag> { using policy_type = io_policy; };
-```
+    if (g_len < 16)
+    {
+        g_trace[g_len++] = tag;
+    }
+}
 
-Queries: `tag_mode<Tag>()`, `tag_parallel_units<Tag>()`, `tag_slice_ns<Tag>()`, `tag_capabilities<Tag>()`, `tag_auto_merge<Tag>()`, `tag_max_pending<Tag>()`.
-
-## Common types
-
-`task_config`:
-
-| Field | Default | Meaning |
-|-------|---------|---------|
-| `order` | 0 | 1-based explicit order; 0 appends to the end (ignored by random tags) |
-| `instance` | 0 | instance number for the same function: the key is tag + function_id + instance |
-| `execution_count` | 1 | number of executions; 0 = unlimited |
-| `period_ns` | 0 | period task interval (requires `long_running = true`, otherwise `add_task` returns `invalid_argument`); 0 = no period |
-| `long_running` | false | allows periodic and persistent execution: with `execution_count = 0` the task stays in the table without automatic removal (setting `long_running` alone while `execution_count` stays at default 1 still runs once and is removed) |
-| `after` / `after_count` | nullptr / 0 | predecessor function list of a completion edge |
-
-Other types: `task_key{function, instance}`, `thread_identity{tag_id, name}`, `thread_hooks{on_start, on_stop, context}`,
-`range_config{begin, end, grain}`, `memory_policy{auto_shrink, low_water, min_interval_frames}`, `memory_stats{task_slots_used, task_slots_capacity, region_bytes, side_bytes, block_count}`, `tag_stats{threads, pending, completed}`.
-`task_event`: `added` / `removed` / `retagged` / `started` / `finished` / `cancelled` / `failed`; `task_event_record`: `event`, `id`, `thread_index`, `timestamp_ns`, `detail`.
-`tag_capability`: `none`, `cancellable`, `backpressure`, `cross_thread_wake`, `timed_wait`, `latch`, `user_awaiter`, `elastic_threads`; query with `has_capability(mask, bit)`.
-
-## Thread and tag interfaces
-
-| Interface | Description |
-|-----------|-------------|
-| `basic_thread::create<Tag>(std::string_view name, bool enable_coroutine = false) -> basic_thread` | create a thread handle |
-| `basic_thread::create<Tag>(std::string_view name, thread_hooks hooks) -> basic_thread` | create with thread hooks |
-| `add_thread<Tag>(std::string_view name, basic_thread&&) -> operating_message` | start and register the thread |
-| `basic_thread::subscribe_tags<Tags...>() -> operating_message` | add subscriptions (before add_thread only) |
-| `basic_thread::unsubscribe_tag<Tag>() -> operating_message` | remove a subscription (before add_thread only) |
-| `find_thread<Tag>(std::string_view name) -> basic_thread*` | find a thread |
-| `thread_count<Tag>() -> std::uint32_t` | number of threads subscribed to the tag |
-| `remove_thread<Tag>(std::string_view name) -> operating_message` | request the thread to exit |
-| `shutdown() -> void` | idempotent shutdown |
-
-`basic_thread`: `valid()`, `identity()`, `coroutine_enabled()`, `subscriptions()`, `index_in(tag_id)`, `request_stop()`, `join()`.
-Runtime forms: `basic_thread::create_runtime(tag_name, thread_name, enable_coroutine)`, `basic_thread::create_runtime(tag_name, thread_name, hooks)`, `add_thread_runtime(tag_name, thread_name, thread)`, `basic_thread::subscribe_tags_runtime(const std::string_view* names, size_t count)`, `basic_thread::unsubscribe_tag_runtime(tag_name)`, `find_thread_runtime(tag_name, thread_name)`, `thread_count_runtime(tag_name)`, `remove_thread_runtime(tag_name, thread_name)`, `shutdown_runtime()`.
-
-## Task operations
-
-- `function_id_of<Func>() -> function_id`
-- `add_task<Tag, Func>(const task_config&, Args&&...) -> operating_message`
-- `add_task_runtime<Func>(std::string_view tag_name, const task_config&, Args&&...) -> operating_message`
-- `add_bundle<Tag, Funcs...>(const task_config&, Args&&...) -> operating_message`
-- `add_bundle_runtime(std::string_view tag_name, const function_id* functions, std::size_t count, const task_config&) -> operating_message`
-- `add_sliced<Tag, F, Args...>(const task_config&, F&&, Args&&...) -> operating_message`
-- `spawn<Tag, Func>(Args&&...) -> operating_message`; `spawn<Tag, Func>(const task_config&, Args&&...)`
-- `spawn_runtime(std::string_view tag_name, function_id function, Args&&...) -> operating_message`
-- `wait_children() -> operating_message`; `wait_children_runtime()`
-- `adjust_order<Tag, Func>(std::uint32_t order, std::uint32_t instance = 0) -> operating_message`
-- `adjust_order_runtime(std::string_view tag_name, function_id function, std::uint32_t order) -> operating_message`
-- `reorder<Tag, Funcs...>() -> operating_message`; `reorder<Tag>(const task_key* keys, std::size_t count)`
-- `reorder_runtime(std::string_view tag_name, const function_id* functions, std::size_t count)`
-  - Error codes: key not in the tag -> `not_found`; duplicate key -> `invalid_argument`; count above the task count -> `out_of_range` (keys are validated before the count); non-ordered tag -> `unsupported_operation`.
-- `for_each_task<Tag>(Callback&&) -> operating_message` (callback `(task_key, std::size_t position)`, position is 1-based)
-- `for_each_task_runtime(std::string_view tag_name, Callback&&)`
-- `task_count<Tag>() -> std::size_t`; `task_count_runtime(std::string_view tag_name)`
-- `remove_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message`
-- `remove_task_all<Tag, Func>() -> std::uint32_t`
-- `remove_task_runtime(std::string_view tag_name, function_id function)`; `remove_task_all_runtime(std::string_view tag_name, function_id function) -> std::uint32_t`
-- Retag interfaces at a glance (`Func` is a function pointer passed as a template argument; use `function_id_of<&Func>()` for its `function_id`):
-  - External, compile-time tags: `m.retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - Self-migration inside a task with compile-time target: `thread::retag_self<ToTag>(std::uint32_t order = 0) -> operating_message` (free function, callable only inside a task body)
-  - External, runtime string tags: `m.retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - Self-migration inside a task to a runtime string tag: `thread::retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0) -> operating_message` (free function, callable only inside a task body)
-  - Compile-time tag to runtime string tag: `m.retag_task_to_runtime<FromTag, Func>(std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-  - Runtime string tag to compile-time tag: `m.retag_task_from_runtime<ToTag, Func>(std::string_view from_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-- Parameter and lifetime rules:
-  - `instance` selects the specific task instance of the same function (default `0`). The target name passed to `retag_task_to_runtime` may be new (created in `ordered` mode) or existing (its mode is preserved).
-  - `order` starts at `1` to insert at a position and `0` appends to the tail. When moving into a `random` tag `order` does not order tasks; passing a non-zero `order` for a reorder within the same `random` tag returns `unsupported_operation`.
-  - Retagging changes only the tag a task belongs to; worker threads are not moved. After migration the task runs on workers subscribed to the target tag, or you can drive it with `run<Tag>` / `run_until_idle<Tag>` (for runtime string tags use `run_runtime("name")` / `run_one_runtime("name")`).
-  - `execution_count` is the total execution budget of the task and completed runs carry over across retags. With the default `execution_count = 1` a task is removed after one run (a self-retag inside that run will not run it again on the new tag); give it a larger `execution_count` or `0` (persistent) if you want it to continue on the new tag.
-  - If a task is currently running (or an interval task is inside its current chunk), an external retag returns `ok` and takes effect at the end of the current run/chunk. Tasks whose lifetime already ended and were removed are not migrated and emit no `retagged` event.
-- Error codes (`operating_message`): empty tag name or invalid handle -> `invalid_argument`; missing source tag or missing `instance` -> `not_found`; target already holds a task with the same `function_id` and `instance` -> `already_exists` (checked before position bounds); target is `ordered` and `order` is out of range -> `out_of_range`; calling `retag_self*` outside a task body or non-zero `order` reorder inside the same `random` tag -> `unsupported_operation`; after `shutdown` -> `shutting_down`.
-- `add_after<Tag>(function_id target, std::span<const function_id> predecessors) -> operating_message`
-- `add_after_runtime(std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
-- `pending_predecessors<Tag>(function_id id) -> std::uint32_t`; `pending_predecessors_runtime(...)`
-- `set_observer<Tag>(typename Tag::observer*)`; `set_observer_runtime(std::string_view tag_name, Observer*)`
-
-## Running and scheduling
-
-| Interface | Description |
-|-----------|-------------|
-| `run<Tag>() -> operating_message` | run the tag on the calling thread until no pending work remains |
-| `run<Tag>(double deadline_ns) -> operating_message` | run with a deadline (NaN = unlimited) |
-| `run_one<Tag>() -> bool` | execute a single unit |
-| `run_after<Tag, Prev>() -> operating_message` | wait for Prev to drain, then run this tag |
-| `run_until_idle<Tag>() -> void` | run until idle |
-| `run_for<Tag>(double budget_ns) -> operating_message` | run within a budget |
-| `frame_begin<Tag>()` / `frame_end<Tag>()` | frame boundaries |
-| `set_frame_budget<Tag>(double)` / `frame_budget<Tag>() -> double` | frame budget |
-| `wait_idle<Tag>() -> void` / `wait_idle_for<Tag>(double) -> bool` | wait for idle (optionally timed) |
-| `pending_count<Tag>() -> std::uint64_t` | pending work count |
-| `parallel_for<Tag, F>(std::uint64_t begin, std::uint64_t end, std::uint64_t grain, F&&, double timeout_ns = 0) -> bool` | range-parallel execution |
-| `set_random_plan<Tag>(random_plan)` | random tag plan mode |
-| `set_strategy_runtime(std::string_view tag_name, strategy_id)` | set tag strategy |
-| `set_tag_capability_runtime(std::string_view tag_name, tag_capability, bool enabled)` | enable a capability |
-| `set_max_pending<Tag>(std::uint32_t)` / `set_max_pending_runtime(...)` | backpressure limit |
-| `cancel_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message` | request cancellation |
-| `is_cancelled() -> bool` | whether the current task is cancelled |
-| `stats<Tag>() -> tag_stats` | tag statistics |
-| `set_memory_policy(memory_policy)`, `memory_usage() -> memory_stats`, `shrink()`, `shrink_tag<Tag>()`, `shrink_runtime(tag_name)` | memory policy, usage, shrink |
-
-Runtime forms: `run_runtime`, `run_one_runtime`, `run_after_runtime`, `run_for_runtime`, `frame_begin_runtime`, `frame_end_runtime`, `set_frame_budget_runtime`, `frame_budget_runtime`, `wait_idle_runtime`, `wait_idle_for_runtime`, `pending_count_runtime`, `set_random_plan_runtime`, `set_max_pending_runtime`, `cancel_task_runtime`, `stats_runtime`, `thread_count_runtime`, `set_tag_mode_runtime(std::string_view tag_name, execution_mode)`.
-
-## Engine extensions
-
-- Range tasks: `add_range<Tag, F>(std::string_view name, range_config, const task_config&, F&&) -> operating_message`; `add_range_runtime(std::string_view tag_name, std::string_view name, range_config, const task_config&, F&&)`; `range_remaining<Tag>(function_id) -> std::uint64_t`; `range_remaining_runtime(...)`. The function takes `void(std::uint64_t begin, std::uint64_t end)`.
-- Post box: `post<Tag>(F&&, Args&&...) -> bool`; `post_runtime(std::string_view tag_name, F&&, Args&&...) -> bool`; `pending_posts<Tag>() -> std::size_t`; `pending_posts_runtime(...)`.
-- Observer: `set_observer<Tag>(typename Tag::observer*)`; `set_observer_runtime(std::string_view tag_name, Observer*)`.
-- Thread hooks: `thread_hooks{on_start, on_stop, context}`, used with `basic_thread::create<Tag>(name, hooks)`.
-
-```cpp
-m.add_range<worker_tag>("update", {0, 10000, 1024}, cfg,
-    [](std::uint64_t begin, std::uint64_t end) { /* [begin, end) */ });
-m.post<main_tag>(&hide_loading);
-```
-
-## Async result slots
-
-Common `async_slot<T>` members: `state()` (`async_state::empty / running / ready / failed / cancelled`), `ready()`, `error()`, `result()`, `take()`, `set()`, `fail()`, `view_result()`, `cancel_requested()`, `cancel()`, `timeout(ns)`, `timeout_cancel(ns)`. `async_result<T>` has `operator bool`, `value` and `om`.
-
-`cancel()`: an empty slot turns `cancelled` and returns `true`; a running slot only sets the request bit and returns `false` (observe it with `cancel_requested()` / `is_cancelled()` in the task body). After `take()` the slot is `empty` again, and `then` / `then_ok` then return `invalid_argument`.
-
-```cpp
-thread::async_slot<int> slot;
-m.async_run<worker_tag>(slot, [] { return 42; });
-m.run_until_idle<worker_tag>();
-if (slot.ready())
+int main()
 {
-    const int value = slot.take();
+    thread::manager m;
+
+    // 两个顺序表（均不设工作线程，由主线程手动驱动，顺序完全可控）
+    thread::table_handle seq_a = m.create_sequence_table();
+    thread::table_handle seq_b = m.create_sequence_table();
+
+    // 同一个任务 t_b 同时映射到两张顺序表的不同位置
+    thread::task_handle t_a = m.create_task<&mark>(1);
+    thread::task_handle t_b = m.create_task<&mark>(2);
+    thread::task_handle t_c = m.create_task<&mark>(3);
+    thread::task_handle t_d = m.create_task<&mark>(4);
+
+    // 表 A 顺序：a -> b -> c；表 B 顺序：d -> b -> a（b 排在 a 前面）
+    (void)m.bind_to_sequence(seq_a, t_a, 0, 1);
+    (void)m.bind_to_sequence(seq_a, t_b, 0, 1);
+    (void)m.bind_to_sequence(seq_a, t_c, 0, 1);
+
+    (void)m.bind_to_sequence(seq_b, t_d, 0, 1);
+    (void)m.bind_to_sequence(seq_b, t_b, 0, 1);
+    (void)m.bind_to_sequence(seq_b, t_a, 0, 1);
+
+    std::printf("seq_a size=%zu pos(b)=%u\n", m.task_count(seq_a), m.sequence_position(seq_a, t_b));
+    std::printf("seq_b size=%zu pos(b)=%u\n", m.task_count(seq_b), m.sequence_position(seq_b, t_b));
+
+    (void)m.run_sequence_until_idle(seq_a);
+    const int after_a = g_len;
+    (void)m.run_sequence_until_idle(seq_b);
+
+    std::printf("trace:");
+    for (int i = 0; i < g_len; ++i)
+    {
+        std::printf(" %d", g_trace[i]);
+    }
+    std::printf("\n");
+
+    m.shutdown();
+    const bool ok = (after_a == 3 && g_trace[0] == 1 && g_trace[1] == 2 && g_trace[2] == 3 &&
+                     g_len == 6 && g_trace[3] == 4 && g_trace[4] == 2 && g_trace[5] == 1);
+    return ok ? 0 : 1;
 }
 ```
 
-- `async_run<Tag, F, Args...>(async_slot<async_result_of<F, Args...>>&, F&&, Args&&...) -> operating_message`, plus the `(..., const task_config&, F&&, Args&&...)` overload; `async_run_runtime` likewise.
-- `then<ToTag, F, Args...>(const async_slot_base&, std::string_view name, F&&, Args&&...) -> operating_message`; `then_ok` has the same form (runs only when the predecessor succeeded); `then_runtime` / `then_ok_runtime`.
-- `wait(async_slot_base&) -> operating_message`; `wait_for(async_slot_base&, std::chrono::nanoseconds) -> operating_message`; `wait_runtime(async_slot_base&)`.
-- `when_all(slots...)`, `when_any(slots...)`; `async_slot<T>::timeout(ns)`, `timeout_cancel(ns)`.
-
-## Coroutine wait primitives
-
-A function returning `thread::task` is a coroutine task (the thread must be created with `enable_coroutine = true`).
-
-- `thread::yield`, `thread::sleep_for(std::chrono::nanoseconds)`, `thread::sleep_until(std::chrono::steady_clock::time_point)`
-- `thread::wait_flag(const std::atomic<bool>&)`
-- `thread::suspend_on(resume_token&)` + `resume(resume_token&) -> bool`, `resume_after(resume_token&, std::chrono::nanoseconds) -> operating_message`
-- `thread::cancelled`, `thread::admit`
-- `thread::task_latch(std::uint32_t count)` (`arrive()`, `done()`) and `thread::latch_wait(task_latch&)`
+### Example 3: soft deletion, overwrite, and hard deletion
 
 ```cpp
-thread::task job()
+#include "thread/manager.hpp"
+#include <cstdio>
+
+namespace
 {
+int g_value = 0;
+
+void old_work(int value) noexcept
+{
+    g_value = value;
+}
+
+void new_work(int value) noexcept
+{
+    g_value = value * 10;
+}
+}
+
+int main()
+{
+    thread::manager m;
+    thread::table_handle seq = m.create_sequence_table();
+    thread::task_handle h_old = m.create_task<&old_work>(3);
+    thread::entry_create_result er = m.bind_to_sequence(seq, h_old, 0, 1);
+
+    (void)m.soft_delete_task(h_old);
+    std::printf("after soft_delete task_valid=%d\n", (int)m.task_valid(h_old));
+
+    // 软删后映射不执行；用新函数与新参数覆盖同一个槽位
+    (void)m.run_sequence_one(seq);
+    thread::task_handle h_new = m.overwrite_task<&new_work>(h_old, 7);
+    std::printf("overwrite same index=%d new_gen=%d\n",
+                (int)(h_new.index == h_old.index), (int)(h_new.generation != h_old.generation));
+
+    // 映射条目同样支持软删除与新值覆盖
+    (void)m.soft_delete_entry(er.entry);
+    thread::entry_handle e_new = m.overwrite_entry(er.entry, h_new, 0, 1);
+    (void)m.run_sequence_until_idle(seq, std::chrono::seconds(2));
+
+    // 顺序表软删除只逻辑隐藏，恢复后映射与顺序都在；硬删除则彻底回收
+    thread::table_handle soft_t = m.create_sequence_table();
+    (void)m.soft_delete_sequence(soft_t);
+    const bool hidden_ok = !m.sequence_valid(soft_t);
+    (void)m.restore_soft_sequence(soft_t);
+
+    (void)m.hard_delete_task(h_new);
+    std::printf("overwrite_entry valid=%d pos=%u\n", (int)e_new.valid(), m.sequence_position(seq, h_new));
+    std::printf("sequence_valid after soft=%d after restore=%d\n", (int)hidden_ok, (int)m.sequence_valid(soft_t));
+    std::printf("task_valid after hard=%d value=%d\n", (int)m.task_valid(h_new), g_value);
+    return (e_new.valid() && g_value == 70 && hidden_ok && m.sequence_valid(soft_t)) ? 0 : 1;
+}
+```
+
+### Example 4: coroutine waits and an async result slot
+
+```cpp
+#include "thread/manager.hpp"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+
+using namespace std::chrono_literals;
+
+#if LCF_THREAD_COROUTINE
+std::atomic<int> g_stage{0};
+thread::async_slot<int> g_slot;
+thread::resume_token g_token;
+
+thread::task producer_coro() noexcept
+{
+    co_await thread::sleep_for(10ms);
+    g_slot.set(42); // 公开写槽接口：直接写入并唤醒等待者
+}
+
+thread::task consumer_coro() noexcept
+{
+    g_stage.store(1, std::memory_order_release);
+    auto res = co_await thread::timeout(g_slot, 200ms);
+    if (res && res.value != nullptr)
+    {
+        g_stage.store(*res.value, std::memory_order_release);
+    }
     co_await thread::yield{};
-    co_await thread::sleep_for(std::chrono::milliseconds(1));
-    if (thread::is_cancelled()) co_return;
-    co_await thread::admit{};
+    g_stage.store(43, std::memory_order_release);
+}
+#endif
+
+void check_result(bool ok)
+{
+    if (!ok)
+    {
+        std::printf("coroutine example failed\n");
+        std::exit(1);
+    }
+}
+
+int main()
+{
+#if LCF_THREAD_COROUTINE
+    thread::manager m;
+    thread::sequence_table_config cfg{};
+    cfg.mode = thread::execution_mode::ordered;
+    thread::table_handle seq = m.create_sequence_table(cfg);
+    thread::basic_thread worker = m.create_ordered_stream_thread(seq, "coro_worker");
+    check_result(worker.valid());
+
+    thread::task_handle c1 = m.create_task<&consumer_coro>();
+    thread::task_handle c2 = m.create_task<&producer_coro>();
+    (void)m.bind_to_sequence(seq, c1, 0, 1);
+    (void)m.bind_to_sequence(seq, c2, 0, 1);
+
+    // 有序顺序流中 consumer_coro 先运行并挂起等待槽位，随后 producer_coro 延时 10ms 写入结果
+    check_result(m.wait_sequence_idle(seq, 2s).ok());
+    std::printf("g_stage = %d\n", g_stage.load());
+    m.shutdown();
+    return (g_stage.load() == 43) ? 0 : 1;
+#else
+    std::printf("coroutine disabled\n");
+    return 0;
+#endif
 }
 ```
 
-## Error conventions
+## Usage notes
 
-For interfaces returning `operating_message`, check `om.ok()`.
-
-- Invalid argument: `om_err_invalid_argument`; already exists: `om_err_already_exists`; not found: `om_err_not_found`; out of range: `om_err_out_of_range`; type mismatch: `om_err_type_mismatch`; unsupported: `om_err_unsupported_operation`;
-- After `shutdown`, interfaces other than `shutdown` return `om_err_shutting_down`; `shutdown` is idempotent;
-- A busy run right returns `om_err_busy`; `run_one` returns `false` in that case; async interfaces also use `om_err_timeout` and `om_err_cancelled`.
+| Situation | Result | Recommended usage |
+|-----------|--------|-------------------|
+| Using a hard-deleted or overwritten handle | Generation mismatch causes `not_found` | Keep the new handle returned by `overwrite_*` |
+| Expecting a soft-deleted task to run | Hidden from scheduling while soft-deleted | Call `restore_soft_task` or `overwrite_task` |
+| `period_ns > 0` without `long_running` | `create_task` fails; `set_task_period` returns `om_err_invalid_argument` | Pass `long_running = true` |
+| Out-of-range `order` | Returns `om_err_out_of_range` | Use `order = 0` to append or check `task_count` first |
+| `set_entry_order` on a `random` table | Returns `om_err_unsupported_operation` | Only use on `ordered` tables |
+| Calling `join_worker` without stopping first | Blocks until thread exits | Call `request_stop_worker` first, or `shutdown()` |
+| `LCF_THREAD_COROUTINE` macro | Auto-defined for C++20 coroutine support | Guard coroutine code with `#if LCF_THREAD_COROUTINE` |
 
 ## Related pages
 
-- [Quick Start](quickstart): minimal runnable examples for all four libraries.
-- [Configuration](config): compile-time macro switches.
+[Quick Start](quickstart), [Thread example 1: scheduling and mapping](qs_th_task), [Thread example 2: range and post](qs_th_range), [Thread example 3: async slots and coroutines](qs_th_async).
