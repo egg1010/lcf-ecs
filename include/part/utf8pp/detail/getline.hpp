@@ -72,7 +72,7 @@ private:
                     // 批量不可用的病态流: 单字节回退路径
                     int ch = sb->sbumpc();
                     if (ch == std::char_traits<char>::eof()) break;
-                    ensure_byte_capacity(byte_size_ + 1);
+                    if (!ensure_byte_capacity(byte_size_ + 1)) { data_[byte_size_] = '\0'; is.setstate(std::ios::badbit); return; }
                     char c = static_cast<char>(ch);
                     if (c == delim)
                     {
@@ -103,7 +103,7 @@ private:
             // 读取量必须随预留封顶: reserve_extra 可能小于 want (封顶现有容量两倍),
             // 否则 sgetn 会写出已分配缓冲之外 (堆溢出)。读不完由外层循环继续。
             if (want > reserve_extra) want = reserve_extra;
-            ensure_byte_capacity(old + reserve_extra);
+            if (!ensure_byte_capacity(old + reserve_extra)) { data_[byte_size_] = '\0'; is.setstate(std::ios::badbit); break; }
             std::streamsize got = sb->sgetn(data_ + old, (std::streamsize)want);
             if (got <= 0) break;
             char* base = data_ + old;
@@ -137,4 +137,3 @@ private:
 
     // 自由函数 getline (nonmember.hpp 定义) 的直读通道
     friend std::istream& getline(std::istream& is, utf8pp& s, char delim);
-

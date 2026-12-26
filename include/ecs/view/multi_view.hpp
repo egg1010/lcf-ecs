@@ -23,6 +23,26 @@
 
         using AllTypes = std::tuple<First, Rest...>;
 
+        template <typename U>
+        [[nodiscard]] static U& fallback_component() noexcept
+        {
+            if constexpr (std::is_default_constructible_v<U>)
+            {
+                static U dummy{};
+                return dummy;
+            }
+            else
+            {
+                alignas(U) static unsigned char buf[sizeof(U)]{};
+                return *reinterpret_cast<U*>(&buf);
+            }
+        }
+
+        [[nodiscard]] static std::tuple<First&, Rest&...> fallback_tuple() noexcept
+        {
+            return std::tuple<First&, Rest&...>(fallback_component<First>(), fallback_component<Rest>()...);
+        }
+
         void find_smallest() noexcept
         {
             (void)single_class_set::select_primary_set(sets_.data(), N, &primary_idx_);
@@ -758,6 +778,12 @@
                 std::apply([](auto&... pools) { (pools.clear(), ...); }, sorted_pool_copies_);
                 sorted_entities_.clear();
 
+                if (std::apply([](auto*... ps) { return ((ps == nullptr) || ...); }, original_pools)) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::sorted_by_component", "copy_pools", 0, std::source_location::current()});
+                    return;
+                }
+
                 const size_t n = sorted_indices_.size();
                 sorted_entities_.increase_capacity(n);
                 std::apply([n](auto&... pools) { (pools.increase_capacity(n), ...); }, sorted_pool_copies_);
@@ -812,13 +838,28 @@
                 }
 
                 auto* typed_pool = base_.sets_[SortIdx]->template get_typed_pool_ptr<SortType>();
-                if (!typed_pool) { std::abort(); }
+                if (typed_pool == nullptr) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::sorted_by_component", "pool", static_cast<size_t>(SortIdx), std::source_location::current()});
+                    return;
+                }
                 auto* sort_pool = typed_pool->data();
+                if (sort_pool == nullptr) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::sorted_by_component", "pool_data", static_cast<size_t>(SortIdx), std::source_location::current()});
+                    return;
+                }
                 constexpr size_t stride = N;
 
                 sorted_indices_.increase_capacity(n);
                 for (size_t i = 0; i < n; ++i)
                     sorted_indices_.emplace_back(i);
+                if (sorted_indices_.size() < n) [[unlikely]]
+                {
+                    sorted_indices_.clear();
+                    (void)::report_error(om_err_out_of_memory, ::om_error_site{"multi_view::sorted_by_component", "sorted_indices", n, std::source_location::current()});
+                    return;
+                }
 
                 size_t* idx_data = sorted_indices_.data();
 
@@ -842,6 +883,12 @@
                     if constexpr (std::is_same_v<std::decay_t<Compare>, std::less<SortType>>)
                     {
                         radix_keys_buf_.resize_fill(n, SortType{});
+                        if (radix_keys_buf_.size() < n) [[unlikely]]
+                        {
+                            sorted_indices_.clear();
+                            (void)::report_error(om_err_out_of_memory, ::om_error_site{"multi_view::sorted_by_component", "radix_keys", n, std::source_location::current()});
+                            return;
+                        }
                         for (size_t i = 0; i < n; ++i)
                         {
                             uint32_t d = raw[i * stride + SortIdx];
@@ -889,7 +936,8 @@
             void for_each_impl(Func&& func, std::index_sequence<Is...>) noexcept
             {
                 ensure_fresh();
-                const size_t n = sorted_entities_.size();
+                size_t n = sorted_entities_.size();
+                std::apply([&n](const auto&... pools) { ((n = n < pools.size() ? n : pools.size()), ...); }, sorted_pool_copies_);
                 if (n == 0) return;
                 iteration_guard guard(base_.sets_);
 
@@ -963,8 +1011,24 @@
                 struct sort_entry { KeyType key; size_t index; };
                 dense<sort_entry> entries;
                 entries.resize_fill(n, {});
+                if (entries.size() < n) [[unlikely]]
+                {
+                    (void)::report_error(om_err_out_of_memory, ::om_error_site{"multi_view::sorted_by_component_value", "entries", n, std::source_location::current()});
+                    return;
+                }
 
-                auto* first_pool = base_.sets_[0]->template get_typed_pool_ptr<First>()->data();
+                auto* first_typed = base_.sets_[0]->template get_typed_pool_ptr<First>();
+                if (first_typed == nullptr) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::sorted_by_component_value", "pool", 0, std::source_location::current()});
+                    return;
+                }
+                auto* first_pool = first_typed->data();
+                if (first_pool == nullptr) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::sorted_by_component_value", "pool_data", 0, std::source_location::current()});
+                    return;
+                }
                 First default_first{};
 
                 if (base_.pools_aligned_)
@@ -1000,6 +1064,14 @@
 
                 sorted_indices_.resize_fill(n, size_t{0});
                 group_keys_.resize_fill(n, KeyType{});
+                if (sorted_indices_.size() < n || group_keys_.size() < n) [[unlikely]]
+                {
+                    sorted_indices_.clear();
+                    group_keys_.clear();
+                    group_starts_.clear();
+                    (void)::report_error(om_err_out_of_memory, ::om_error_site{"multi_view::sorted_by_component_value", "group_keys", n, std::source_location::current()});
+                    return;
+                }
                 for (size_t i = 0; i < n; ++i)
                 {
                     sorted_indices_[i] = entries[i].index;
@@ -1525,8 +1597,8 @@
         {
             if (!all_sets_valid()) [[unlikely]]
             {
-                assert(false && "exactly_one(): sets not valid");
-                LCF_TRAP();
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"multi_view::exactly_one", "sets_invalid", 0, std::source_location::current()});
+                return fallback_tuple();
             }
             auto* primary = sets_[primary_idx_];
             auto& indices = primary->get_entity_indices();
@@ -1547,15 +1619,23 @@
             }
             if (match_count != 1) [[unlikely]]
             {
-                assert(false && "exactly_one(): expected exactly 1 matching entity");
-                LCF_TRAP();
+                (void)::report_error(match_count == 0 ? om_err_not_found : om_err_invalid_entity,
+                    ::om_error_site{"multi_view::exactly_one", match_count == 0 ? "no_match" : "multiple_match", match_count, std::source_location::current()});
+                return fallback_tuple();
             }
 
             entity e(indices[last_match], primary->get_version_unchecked(indices[last_match]));
-            return std::forward_as_tuple(
-                *sets_[find_type_index<First, std::tuple<First, Rest...>>()]->template get_ptr_fast<First>(e),
-                *sets_[find_type_index<Rest, std::tuple<First, Rest...>>()]->template get_ptr_fast<Rest>(e)...
-            );
+            auto raw_ptrs = std::tuple{
+                sets_[find_type_index<First, std::tuple<First, Rest...>>()]->template get_ptr_fast<First>(e),
+                sets_[find_type_index<Rest, std::tuple<First, Rest...>>()]->template get_ptr_fast<Rest>(e)...};
+            return std::apply([](auto*... ps) -> std::tuple<First&, Rest&...> {
+                if (((ps == nullptr) || ...)) [[unlikely]]
+                {
+                    (void)::report_error(om_err_null_pointer, ::om_error_site{"multi_view::exactly_one", "component_ptr", 0, std::source_location::current()});
+                    return fallback_tuple();
+                }
+                return std::forward_as_tuple(*ps...);
+            }, raw_ptrs);
         }
 
         // ======================== multi_view::find_one ========================

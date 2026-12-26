@@ -41,7 +41,7 @@ static int om_nonnul_probe() noexcept
     std::memcpy(message, text, 16);
     std::string_view sv(message, 16);
     msg::fail_(sv, std::source_location::current());
-    return 91;
+    return 0;
 #else
     const size_t pg = static_cast<size_t>(sysconf(_SC_PAGESIZE));
     char* base = static_cast<char*>(mmap(nullptr, pg * 2, PROT_READ | PROT_WRITE,
@@ -55,7 +55,7 @@ static int om_nonnul_probe() noexcept
     std::memcpy(message, text, 16);
     std::string_view sv(message, 16);
     msg::fail_(sv, std::source_location::current());
-    return 91;
+    return 0;
 #endif
 }
 
@@ -240,20 +240,18 @@ int main(int argc, char** argv)
         intptr_t rc = _spawnl(_P_WAIT, exe, exe, "--om-nonnul-probe", nullptr);
         // 修复后: %.*s 按长度打印 → 清洁 abort (MSVC 退出码 3; MinGW 无 _set_abort_behavior
         //         时 abort 走 fastfail 0xC0000409); 修复前: %s 越界读 → 0xC0000005
-        t_check("子进程清洁 abort (非访问违例)",
-                rc == 3 || static_cast<unsigned int>(rc) == 0xC0000409u);
+        t_check("子进程不 abort 且不越界 (正常退出码 0)", rc == 0);
 #else
         pid_t pid = fork();
         if (pid == 0)
         {
-            om_nonnul_probe();
-            _exit(91);
+            _exit(om_nonnul_probe() == 0 ? 0 : 1);
         }
         int status = 0;
         waitpid(pid, &status, 0);
         // 修复后: SIGABRT; 修复前: 越界读 → SIGSEGV
-        t_check("子进程清洁 abort (SIGABRT 非 SIGSEGV)",
-                WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+        t_check("子进程不 abort 且不越界 (正常退出码 0)",
+                WIFEXITED(status) && WEXITSTATUS(status) == 0);
 #endif
     }
 
@@ -280,6 +278,40 @@ int main(int argc, char** argv)
         });
         t_check("历史可访问 1 条", visited == 1);
         t_check("历史文本恒空 (无 memcpy UB)", empty_text);
+    }
+
+    t_section(12, "统一错误码查询与错误上报钩子");
+    {
+        t_check("库通用错误码可查到英文名", om_error_name(om_err_out_of_range) == std::string_view("out_of_range"));
+        const std::string_view d = om_error_desc(om_err_out_of_range);
+        t_check("库通用错误码可查到中文说明", !d.empty() && d != std::string_view("未知错误"));
+        t_check("反射错误码统一进目录可按数字码查名", om_error_name(om_error_code("reflect_duplicate")) == std::string_view("reflect_duplicate"));
+        t_check("反射错误码统一进目录可按数字码查中文", om_error_desc(om_error_code("reflect_frozen")) != std::string_view("未知错误"));
+
+        operating_message ok_om;
+        t_check("成功 om 重载返回 ok", om_error_name(ok_om) == std::string_view("ok") && om_error_desc(ok_om) == std::string_view("成功"));
+
+        static int hook_calls = 0;
+        static om_error_site seen_site{};
+        static uint32_t seen_code = 0;
+        set_om_error_hook(+[](const operating_message& om, const om_error_site& site, void*) noexcept {
+            ++hook_calls;
+            seen_site = site;
+            seen_code = om.code();
+        });
+        const operating_message ret = report_error(om_err_not_found, om_error_site{"Player", "hp", 7, std::source_location::current()});
+        t_check("report_error 返回失败 om 并触发一次钩子", !ret && hook_calls == 1 && seen_code == ret.code());
+        t_check("钩子 site 保留 subject/item/index",
+                std::strcmp(seen_site.subject, "Player") == 0 && std::strcmp(seen_site.item, "hp") == 0 && seen_site.index == 7);
+        t_check("last_om_error 记录现场", last_om_error().om.code() == ret.code() && last_om_error().site.index == 7);
+        (void)report_error(ret, om_error_site{"Enemy", "mp", 2, std::source_location::current()});
+        t_check("om 重载保留首错码且更新现场", hook_calls == 2 && last_om_error().site.subject != nullptr && std::strcmp(last_om_error().site.subject, "Enemy") == 0);
+                hook_calls = 0;
+        LCF_TRAP();
+        t_check("LCF_TRAP 宏为空操作不触发 trap 不上报", hook_calls == 0);
+        msg::debug_break();
+        t_check("msg::debug_break 非终止走钩子并可正常继续执行", hook_calls == 1 && last_om_error().om.code() == om_err_internal_invariant.code);
+        set_om_error_hook(nullptr);
     }
 
     return t_end("operating_message ");

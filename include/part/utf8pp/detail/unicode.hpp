@@ -61,9 +61,13 @@
             }
         }
         // 构建新缓冲区与 cp_offsets_
+        if (!ensure_cp_capacity(cp_count_)) return *this;
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::case_transform_inplace");
-        ensure_cp_capacity(cp_count_);
+        if (!new_data)
+        {
+            memory::handle_oom(new_byte_size + 1, "utf8pp::case_transform_inplace");
+            return *this;
+        }
         size_t write_pos = 0;
         size_t i = 0;
         {

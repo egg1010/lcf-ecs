@@ -161,14 +161,20 @@ static int case_case_rebuild()
 }
 
 // ---- 用例: rebuild 容量守卫 ----
-// 修复前: 无容量检查直接写 data_[new_byte_size] → 越界写; 修复后: 受控 abort
+// 修复前: 无容量检查直接写 data_[new_byte_size] → 越界写; 修复后: 上报 OOM 并安全返回 (不 abort)
 static int case_rebuild_abort()
 {
     std::string long_str(200, 'x');
     utf8pp s(long_str);
+    static int hook_hits = 0;
+    const auto prev_hook = ::get_om_error_hook();
+    ::set_om_error_hook([](const operating_message&, const om_error_site&, void*) noexcept
+    { ++hook_hits; }, nullptr);
     s.rebuild(s.capacity() + 1);
-    // 走到这里说明守卫未生效
-    return 10;
+    ::set_om_error_hook(prev_hook, nullptr);
+    CASE_CHECK(s.byte_size() == 200);
+    CASE_CHECK(hook_hits >= 1);
+    return case_done();
 }
 
 // ---- 用例: replace_range_core 堆溢出 (缺陷B) ----
@@ -575,9 +581,8 @@ int main(int argc, char** argv)
         child_result r4 = run_child("case_rebuild", 15000);
         t_check("4 大小写重建后 get/substr 一致 (退出码 0)", !r4.timed_out && r4.code == 0);
         child_result r5 = run_child("rebuild_abort", 15000);
-        // MinGW abort() → 0xC0000409 (fastfail); 兼容 CRT 退出码 3; 不得是 0xC0000005
-        t_check("5 rebuild(cap+1) 受控 abort", !r5.timed_out
-            && (r5.code == 0xC0000409u || r5.code == 3u));
+        // 全库不 abort: 容量超限改为上报错误并返回原内容
+        t_check("5 rebuild(cap+1) 上报且不终止 (退出码 0)", !r5.timed_out && r5.code == 0);
         child_result r6 = run_child("replace_grow", 15000);
         t_check("B replace 大增长不堆损坏 (退出码 0)", !r6.timed_out && r6.code == 0);
         child_result r7 = run_child("append_u32", 15000);

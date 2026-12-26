@@ -626,6 +626,6 @@ ev2.for_each([](Position& p, Health& h) {
 | 在 `for_each` 回调中增删组件 | 安全，不会崩溃/漏访：变更延迟到本次迭代结束后统一应用 | 直接在回调内增删；迭代中批量删除或跨 view/跨帧变更推荐用 `command_buffer` 延迟提交，保证迭代性能 |
 | 在 `for_each` 回调中调用 `swap_dense_and_pool` / `reorder_dense_by_indices` / `clear` | 这些操作会被延迟到迭代结束后执行，迭代期布局稳定 | 可直接在回调内调用，迭代结束后生效 |
 | `filter_view` 过滤条件变化后忘记 `rebuild()` | 过滤结果过期，仍返回旧数据 | 组件数据变化后调用 `rebuild()` |
-| `exactly_one()` 在活实体数不为 1 时使用 | 终止（`LCF_TRAP`） | 先检查 `live_count() == 1`（`size()` 含软删除条目），或使用 `find_one()` |
+| `exactly_one()` 在活实体数不为 1 时使用 | 不终止程序：调用 `report_error(om_err_invalid_entity, ...)` 上报并返回兜底组件引用 | 先用 `live_count()`（或 `size()`）检查活实体数是否为 1，不满足时按业务分支自行处理 |
 | 依赖 `filter_changed` 检测 `get_ptr()` 修改 | 直接修改内存不触发变更检测 | 通过 `add()` 覆盖触发变更，或使用 `track_changes` |
 | 在多组件 View 中混用 `get_ptr_fast` 和 `get_ptr` | 类型安全边界模糊 | 同一 View 中统一使用一种获取方式 |

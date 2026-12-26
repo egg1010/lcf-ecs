@@ -80,8 +80,8 @@ int main()
         set.soft_remove(e1);
 
         dense<size_t> order;
-        order.emplace_back(1);
-        order.emplace_back(0);
+        order.emplace_back(size_t{1});
+        order.emplace_back(size_t{0});
         set.reorder_dense_by_indices<pos>(order);
 
         t_check("重排后墓碑仍不可访问", set.get_ptr<pos>(e1) == nullptr);

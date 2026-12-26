@@ -140,7 +140,7 @@ int main()
             }
             double ms = t_bench_best_ms([&]() {
                 p.fill_bulk(7, 0, N);
-                g_sink += p[0];
+                g_sink += static_cast<uint64_t>(p[0]);
             }, 5);
             t_throughput("fill_bulk 4B", N * sizeof(int), N, ms);
         }

@@ -1,3 +1,4 @@
+#include <limits>
 // test_highlevel_reflection_core_regression.cpp - 核心层修复回归
 // 崩溃类修复用子进程探针验证: 期望清晰 abort (退出码 3 / 0xC0000409), 拒绝访问违例/栈溢出
 #include "test_common.hpp"
@@ -323,10 +324,10 @@ int main(int argc, char** argv)
     const bool have_exe = (exe_len != 0 && exe_len < MAX_PATH);
 #endif
 
-    // ==== [1] rank>4 数组越界 ====
-    t_section(1, "rank>4 数组守卫");
+    // ==== [1] 任意维数组守卫 (rank 1..N 正式数组路径) ====
+    t_section(1, "任意维数组注册与 rank 元数据守卫");
     static_assert(reflect::detail::array_field_type<int[2][2][2][2]>);
-    static_assert(!reflect::detail::array_field_type<int[2][2][2][2][2]>);
+    static_assert(reflect::detail::array_field_type<int[2][2][2][2][2]>);
     {
         reflect::manager m;
         t_check("rank4 注册", m.add_type_as<rc_arr4>("rc_arr4").ok());
@@ -334,12 +335,14 @@ int main(int argc, char** argv)
         reflect::query_view q = m.get<rc_arr4>();
         t_check("rank4 is_array", q.is_array(0));
         t_check_eq("rank4 rank", size_t(q.array_rank(0)), size_t(4));
-        t_check_eq("rank4 total", q.array_total_elements(0), uint32_t(16));
-        t_check("rank5 注册", m.add_type_as<rc_arr5>("rc_arr5").ok());
-        t_check("rank5 字段注册(走标量)", m.add_field<rc_arr5>("m", &rc_arr5::m).ok());
-        reflect::query_view q5 = m.get<rc_arr5>();
+        t_check_eq("rank4 total", q.array_total_elements(0), size_t(16));
+        reflect::manager m5;
+        t_check("rank5 注册", m5.add_type_as<rc_arr5>("rc_arr5").ok());
+        t_check("rank5 按任意维数组注册", m5.add_field<rc_arr5>("m", &rc_arr5::m).ok());
+        reflect::query_view q5 = m5.get<rc_arr5>();
+        t_check("rank5 is_array 且参数精确", q5.is_array(0) && q5.array_rank(0) == 5
+                && q5.array_total_elements(0) == 32 && q5.array_extent(0, 4) == 2);
         t_check("rank5 字段存在", q5.field_by_name("m") != nullptr);
-        t_check("rank5 非数组(无越界读)", !q5.is_array(0));
     }
 
     // ==== [2] 数组查询越界守卫 ====
@@ -452,16 +455,19 @@ int main(int argc, char** argv)
         (void)m.add_field<rc_point>("x", &rc_point::x);
         (void)m.add_field<rc_point>("y", &rc_point::y);
         const int tid_int = type_id::get_type_id<int>();
-        operating_message e1 = m.add_field_raw<rc_point>("bad", 4294967300ull, tid_int, 4u, true);
-        t_check("raw 截断偏移拒绝", !e1 && e1.is_code(om_err_invalid_argument));
-        operating_message e2 = m.add_field_raw<rc_point>("bad2", 0x100000000ull, tid_int, 4u, true);
-        t_check("raw UINT32_MAX+1 拒绝", !e2 && e2.is_code(om_err_invalid_argument));
-        t_check_eq("拒绝后字段数不变", m.get<rc_point>().field_count(), size_t(2));
+        const size_t fcount0 = m.get<rc_point>().field_count();
+        operating_message e1 = m.add_field_raw<rc_point>("bad_max", std::numeric_limits<size_t>::max(), tid_int, 4u, true);
+        t_check("raw 超 PTRDIFF_MAX 偏移拒绝", !e1 && e1.is_code(om_err_invalid_argument));
+        t_check_eq("拒绝后字段数不变", m.get<rc_point>().field_count(), fcount0);
+        operating_message e2 = m.add_field_raw<rc_point>("big_off", 0x100000000ull, tid_int, 4u, true);
+        t_check("raw UINT32_MAX+1 64 位宽偏移允许且原样保留", e2.ok() && m.get<rc_point>().field_by_name("big_off")->offset == static_cast<ptrdiff_t>(0x100000000ull));
+        t_check("offset 大于 uint32 宽度不截断", m.get<rc_point>().field_by_name("big_off") != nullptr
+                && m.get<rc_point>().field_by_name("big_off")->offset == static_cast<ptrdiff_t>(4294967300ull) - static_cast<ptrdiff_t>(4));
         operating_message e3 = m.add_field_raw<rc_point>("extra", sizeof(rc_point) + 8, tid_int, 4u, true);
         t_check("超 sizeof 手填偏移仍允许(设计)", e3.ok());
         operating_message e4 = m.store().rebind_field_at<rc_point, int>("x", 4294967300ull);
-        t_check("rebind 截断偏移拒绝", !e4 && e4.is_code(om_err_invalid_argument));
-        t_check_eq("rebind 拒绝后偏移不变", m.get<rc_point>().field_by_name("x")->offset, uint32_t(0));
+        t_check("rebind 64 位宽偏移允许", e4.ok() && m.get<rc_point>().field_by_name("x")->offset == static_cast<ptrdiff_t>(4294967300ull));
+        (void)m.store().rebind_field_at<rc_point, int>("x", 0);
     }
 
     // ==== [8] retired 槽位追加守卫 ====
@@ -553,16 +559,18 @@ int main(int argc, char** argv)
         t_check_eq("ub_access 读字段", ry, 4);
     }
 
-    // ==== [14] 256 参数截断守卫 ====
-    t_section(14, "arg_count>255 拒绝");
+    // ==== [14] 无上限参数注册 (256 参数完整注册) ====
+    t_section(14, "arg_count 无 255 上限");
     {
         reflect::manager m;
         (void)m.add_type_as<rc_big>("rc_big");
         operating_message e1 = m.add_method<&rc_big::m256>("m256");
-        t_check("256 参成员方法 reflect_limit", !e1 && e1.is_code(om_err_reflect_limit));
+        t_check("256 参成员方法注册成功", e1.ok());
         operating_message e2 = m.add_static_method<rc_big, &rc_big::s256>("s256");
-        t_check("256 参静态方法 reflect_limit", !e2 && e2.is_code(om_err_reflect_limit));
-        t_check_eq("拒绝后方法数=0", m.get<rc_big>().method_count(), size_t(0));
+        t_check("256 参静态方法注册成功", e2.ok());
+        t_check_eq("无截断方法数=2", m.get<rc_big>().method_count(), size_t(2));
+        const reflect::method_meta* mm = m.get<rc_big>().method_by_name("m256");
+        t_check("256 参 arg_count 记录为 256", mm != nullptr && mm->arg_count == 256u && mm->arg_type_ids != nullptr);
         (void)m.add_type_as<rc_calc>("rc_calc");
         t_check("正常方法仍可注册", m.add_method<&rc_calc::add>("add").ok());
     }

@@ -17,7 +17,7 @@ struct entry
     int value{0};
 };
 
-int g_sink = 0;
+[[maybe_unused]] int g_sink = 0;
 } // namespace
 
 int main()

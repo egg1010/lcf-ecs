@@ -13,7 +13,7 @@ header: "part/multi_block_bitmask.hpp"
 ---
 无命名空间。多块位掩码容器，适用于布隆过滤、稀疏集合、组件标签、属性位图等场景。
 
-> 注：分配/扩容失败时输出 OOM 诊断（错误码 `out_of_memory`）、通知已注册的 OOM 钩子后终止程序。
+> 注：分配/扩容失败不会终止程序、也不会打印诊断：模块统一上报错误码 `out_of_memory`，通知已注册的 OOM 钩子（`memory::set_oom_hook`）与全局错误钩子（`::set_om_error_hook`）并更新 `last_om_error()`；失败的插入/扩容操作不生效，原有有效数据保持可用。
 
 ## 接口
 

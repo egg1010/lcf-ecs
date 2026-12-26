@@ -85,8 +85,32 @@ private:
         if (cp_info_state_ == 3)
         {
             const_cast<utf8pp*>(this)->build_cp_offsets();
-            const_cast<utf8pp*>(this)->cp_info_state_ = 2;
+            if (byte_size_ == 0 || (cp_offsets_ != nullptr && cp_offsets_capacity_ >= byte_size_))
+            {
+                const_cast<utf8pp*>(this)->cp_info_state_ = 2;
+            }
         }
+    }
+
+    [[nodiscard]] uint32_t cp_byte_offset_checked(size_t i) const noexcept
+    {
+        if (cp_offsets_ != nullptr) return cp_offsets_[i];
+        if (cp_info_state_ == 1) return static_cast<uint32_t>(i);
+        if (uniform_byte_len_ != 0) return static_cast<uint32_t>(i * uniform_byte_len_);
+        const uint8_t* base = reinterpret_cast<const uint8_t*>(data_);
+        const uint8_t* p = base;
+        const uint8_t* end = base + byte_size_;
+        size_t cur = 0;
+        while (cur < i && p < end)
+        {
+            uint32_t cp = 0;
+            size_t len = 0;
+            (void)detail_utf8::utf8_decode_one(p, end, &cp, &len);
+            if (len == 0) len = 1;
+            p += len;
+            ++cur;
+        }
+        return static_cast<uint32_t>(p - base);
     }
 
     // 预解码缓存: 全码点批量解码为 char32_t 数组
@@ -97,7 +121,11 @@ private:
         if (cp_count_ == 0 || !data_) return;
         size_t bytes = static_cast<size_t>(cp_count_) * sizeof(char32_t);
         char32_t* buf = static_cast<char32_t*>(utf8pp_alloc(bytes));
-        if (!buf) memory::handle_oom(bytes, "utf8pp::build_cp_cache");
+        if (!buf)
+        {
+            memory::handle_oom(bytes, "utf8pp::build_cp_cache");
+            return;
+        }
         const uint8_t* p = reinterpret_cast<const uint8_t*>(data_);
         if (uniform_byte_len_ == 1)
         {
@@ -141,7 +169,7 @@ private:
             // 非均匀
             ensure_cp_info();
             for (size_t i = 0; i < cp_count_; ++i)
-                buf[i] = char32_t(cp_at_byte_unchecked(cp_offsets_[i]));
+                buf[i] = char32_t(cp_at_byte_unchecked(cp_byte_offset_checked(i)));
         }
         const_cast<utf8pp*>(this)->cp_cache_ = buf;
     }
@@ -242,6 +270,7 @@ private:
         // 非法 UTF-8 (全 continuation 字节等) 时 cp_count_ 可能为 0,
         // 下面的 byte_size_ / cp_count_ 会除零崩溃; 无码点时统一返回 0。
         if (cp_count_ == 0) return 0;
+        if (cp_offsets_ == nullptr) return cp_count_;
         const uint32_t* offs = cp_offsets_;
         size_t lo = 0;
         size_t hi = cp_count_;  // 搜索区间 [lo, hi)
@@ -268,7 +297,7 @@ private:
     {
         if (cp_info_state_ == 1) return static_cast<uint32_t>(i);
         if (uniform_byte_len_ != 0) return static_cast<uint32_t>(i * uniform_byte_len_);
-        return cp_offsets_[i];
+        return cp_byte_offset_checked(i);
     }
 
     // 获取码点总数 (仅计数, 不构建偏移)
@@ -380,16 +409,17 @@ private:
         str.ensure_cp_info();
         if (n == 0 && str.cp_count_ == 0) return;
         // 替换可能增加码点数: 先保证偏移数组容量, 否则下方写 cp_offsets_ 越界 (堆损坏)
-        ensure_cp_capacity(cp_count_ + str.cp_count_ - n);
+        if (!ensure_cp_capacity(cp_count_ + str.cp_count_ - n)) return;
         invalidate_cp_cache();
         if (cp_info_state_ == 1) promote_ascii_to_offsets();
+        if (cp_offsets_ == nullptr) return;
 
         size_t b0 = cp_offsets_[pos];
         size_t b1 = (pos + n < cp_count_) ? cp_offsets_[pos + n] : byte_size_;
         int64_t diff = static_cast<int64_t>(str.byte_size_) - static_cast<int64_t>(b1 - b0);
         if (diff > 0)
         {
-            ensure_byte_capacity(static_cast<size_t>(byte_size_ + diff));
+            if (!ensure_byte_capacity(static_cast<size_t>(byte_size_ + diff))) return;
             b0 = cp_offsets_[pos];
             b1 = (pos + n < cp_count_) ? cp_offsets_[pos + n] : byte_size_;
         }
@@ -425,7 +455,7 @@ private:
         {
             for (size_t i = 0; i < str.cp_count_; ++i)
             {
-                cp_offsets_[pos + i] = static_cast<uint32_t>(b0 + str.cp_offsets_[i]);
+                cp_offsets_[pos + i] = static_cast<uint32_t>(b0 + str.cp_byte_offset_checked(i));
             }
         }
         cp_count_ = static_cast<uint32_t>(cp_count_ + str.cp_count_ - n);
@@ -488,7 +518,7 @@ private:
         {
             for (size_t i = 0; i < str.cp_count_; ++i)
             {
-                cp_offsets_[cp_idx + i] = static_cast<uint32_t>(byte_idx + str.cp_offsets_[i]);
+                cp_offsets_[cp_idx + i] = static_cast<uint32_t>(byte_idx + str.cp_byte_offset_checked(i));
             }
         }
         cp_count_ += str.cp_count_;
@@ -502,6 +532,7 @@ private:
         invalidate_cp_cache();
         // 纯 ASCII 快速路径需提升为偏移缓存
         if (cp_info_state_ == 1) promote_ascii_to_offsets();
+        if (cp_offsets_ == nullptr) return;
 
         uint8_t new_enc[4];
         size_t new_len = 0;
@@ -525,14 +556,21 @@ private:
             }
             else
             {
-                ensure_byte_capacity(byte_size_ + (new_len - old_len));
+                if (!ensure_byte_capacity(byte_size_ + (new_len - old_len))) return;
                 byte_idx = cp_offsets_[cp_idx];
                 end_byte = (cp_idx + 1 < cp_count_) ? cp_offsets_[cp_idx + 1] : byte_size_;
                 std::memmove(data_ + byte_idx + new_len, data_ + end_byte, byte_size_ - end_byte);
             }
             std::memcpy(data_ + byte_idx, new_enc, new_len);
             int32_t diff = static_cast<int32_t>(new_len) - static_cast<int32_t>(old_len);
-            byte_size_ += diff;
+            if (diff >= 0)
+            {
+                byte_size_ += static_cast<uint32_t>(diff);
+            }
+            else
+            {
+                byte_size_ -= static_cast<uint32_t>(-diff);
+            }
             data_[byte_size_] = '\0';
             for (size_t i = cp_idx + 1; i < cp_count_; ++i)
             {
@@ -579,9 +617,18 @@ private:
 
     void grow_byte_capacity(size_t new_cap)
     {
+        if (new_cap > static_cast<size_t>(-1) - 1)
+        {
+            ::report_error(om_err_capacity_exceeded, {"utf8pp::grow_byte_capacity", nullptr, new_cap});
+            return;
+        }
         size_t cap = calc_byte_growth(new_cap);
         char* new_data = static_cast<char*>(utf8pp_alloc(cap + 1));
-        if (!new_data) memory::handle_oom(cap + 1, "utf8pp::grow_byte_capacity");
+        if (!new_data)
+        {
+            memory::handle_oom(cap + 1, "utf8pp::grow_byte_capacity");
+            return;
+        }
 
         bool was_sso = is_sso();
         if (data_ && byte_size_ > 0)
@@ -591,28 +638,37 @@ private:
         new_data[byte_size_] = '\0';
         if (!was_sso && data_) utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
         data_ = new_data;
-        byte_capacity_ = cap;
+        byte_capacity_ = static_cast<uint32_t>(cap);
     }
 
     void grow_cp_capacity(size_t new_cap)
     {
+        if (new_cap > static_cast<size_t>(-1) / sizeof(uint32_t))
+        {
+            ::report_error(om_err_capacity_exceeded, {"utf8pp::grow_cp_capacity", nullptr, new_cap});
+            return;
+        }
         size_t cap = calc_cp_growth(new_cap);
         uint32_t* new_p = static_cast<uint32_t*>(utf8pp_alloc(cap * sizeof(uint32_t)));
-        if (!new_p) memory::handle_oom(cap * sizeof(uint32_t), "utf8pp::grow_cp_capacity");
+        if (!new_p)
+        {
+            memory::handle_oom(cap * sizeof(uint32_t), "utf8pp::grow_cp_capacity");
+            return;
+        }
         if (cp_offsets_ && cp_count_ > 0)
         {
             std::memcpy(new_p, cp_offsets_, cp_count_ * sizeof(uint32_t));
         }
         if (cp_offsets_) { utf8pp_free(cp_offsets_, static_cast<size_t>(cp_offsets_capacity_) * sizeof(uint32_t)); }
         cp_offsets_ = new_p;
-        cp_offsets_capacity_ = cap;
+        cp_offsets_capacity_ = static_cast<uint32_t>(cap);
     }
 
     // 纯 ASCII 快速路径提升为偏移缓存
     void promote_ascii_to_offsets() noexcept
     {
         if (cp_info_state_ != 1) return;
-        ensure_cp_capacity(byte_size_);
+        if (!ensure_cp_capacity(byte_size_)) return;
         for (size_t i = 0; i < byte_size_; ++i)
         {
             cp_offsets_[i] = static_cast<uint32_t>(i);
@@ -621,8 +677,16 @@ private:
     }
 
     // 容量 byte_capacity_ 表示数据容量 (不含 '\0', 缓冲区实际为 byte_capacity_+1)
-    void ensure_byte_capacity(size_t needed) { if (needed > byte_capacity_) grow_byte_capacity(needed); }
-    void ensure_cp_capacity(size_t needed) { if (needed > cp_offsets_capacity_) grow_cp_capacity(needed); }
+    bool ensure_byte_capacity(size_t needed)
+    {
+        if (needed > byte_capacity_) grow_byte_capacity(needed);
+        return byte_capacity_ >= needed;
+    }
+    bool ensure_cp_capacity(size_t needed)
+    {
+        if (needed > cp_offsets_capacity_) grow_cp_capacity(needed);
+        return cp_offsets_capacity_ >= needed;
+    }
 
     void init_from_utf8(const char* s, size_t byte_len)
     {
@@ -638,9 +702,21 @@ private:
         // 精确分配
         if (byte_len > byte_capacity_)
         {
-            if (!is_sso() && data_) utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
             char* new_data = static_cast<char*>(utf8pp_alloc(byte_len + 1));
-            if (!new_data) memory::handle_oom(byte_len + 1, "utf8pp::init_from_utf8");
+            if (!new_data)
+            {
+                memory::handle_oom(byte_len + 1, "utf8pp::init_from_utf8");
+                if (!is_sso() && data_) utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
+                data_ = sso_buffer_;
+                byte_capacity_ = SSO_CAPACITY;
+                byte_size_ = 0;
+                cp_count_ = 0;
+                cp_info_state_ = 1;
+                uniform_byte_len_ = 1;
+                sso_buffer_[0] = '\0';
+                return;
+            }
+            if (!is_sso() && data_) utf8pp_free(data_, static_cast<size_t>(byte_capacity_) + 1);
             data_ = new_data;
             byte_capacity_ = static_cast<uint32_t>(byte_len);
         }
@@ -748,8 +824,15 @@ private:
             if (!detail_utf8::is_valid_codepoint(cp)) cp = 0xFFFD;
             total_bytes += (cp < 0x80) ? 1 : (cp < 0x800) ? 2 : (cp < 0x10000) ? 3 : 4;
         }
-        ensure_byte_capacity(total_bytes);
-        ensure_cp_capacity(cp_count);
+        if (!ensure_byte_capacity(total_bytes) || !ensure_cp_capacity(cp_count))
+        {
+            byte_size_ = 0;
+            cp_count_ = 0;
+            cp_info_state_ = 1;
+            uniform_byte_len_ = 1;
+            data_[0] = '\0';
+            return;
+        }
         // 一次性写入 (无容量检查)
         for (size_t i = 0; i < cp_count; ++i)
         {
@@ -763,7 +846,7 @@ private:
             cp_offsets_[cp_count_] = static_cast<uint32_t>(byte_size_);
             ++cp_count_;
             std::memcpy(data_ + byte_size_, enc, len);
-            byte_size_ += len;
+            byte_size_ += static_cast<uint32_t>(len);
         }
         data_[byte_size_] = '\0';
         cp_info_state_ = 2;
@@ -780,9 +863,9 @@ private:
 
     void build_cp_offsets() noexcept
     {
+        if (byte_size_ != 0 && !ensure_cp_capacity(byte_size_)) return;
         cp_count_ = 0;
         if (byte_size_ == 0) return;
-        ensure_cp_capacity(byte_size_);
         const uint8_t* base = reinterpret_cast<const uint8_t*>(data_);
         const uint8_t* p = base;
         const uint8_t* end = p + byte_size_;

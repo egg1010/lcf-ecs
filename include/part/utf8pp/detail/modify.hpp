@@ -13,7 +13,7 @@
             (void)detail_utf8::utf8_encode_one(0xFFFD, enc, &enc_len);
         }
         invalidate_cp_cache();
-        ensure_byte_capacity(byte_size_ + enc_len);
+        if (!ensure_byte_capacity(byte_size_ + enc_len)) return;
         std::memcpy(data_ + byte_size_, enc, enc_len);
         byte_size_ += static_cast<uint32_t>(enc_len);
         data_[byte_size_] = '\0';
@@ -44,7 +44,7 @@
             return;
         }
         // state=2: 追加一个偏移槽
-        ensure_cp_capacity(cp_count_ + 1);
+        if (!ensure_cp_capacity(cp_count_ + 1)) return;
         cp_offsets_[cp_count_] = byte_size_ - static_cast<uint32_t>(enc_len);
         ++cp_count_;
         if (uniform_byte_len_ != 0 && enc_len != uniform_byte_len_)
@@ -65,7 +65,7 @@
     {
         if (byte_len == 0) return;
         invalidate_cp_cache();
-        ensure_byte_capacity(byte_size_ + byte_len);
+        if (!ensure_byte_capacity(byte_size_ + byte_len)) return;
         std::memcpy(data_ + byte_size_, s, byte_len);
         byte_size_ += static_cast<uint32_t>(byte_len);
         data_[byte_size_] = '\0';
@@ -121,7 +121,7 @@
                 uint64_t y = chunk & 0x4040404040404040ULL;
                 uint64_t cont = x & ~(y << 1);
                 uint64_t lead_mask = cont ^ 0x8080808080808080ULL;
-                new_cps += std::popcount(lead_mask);
+                new_cps += static_cast<size_t>(std::popcount(lead_mask));
                 q += 8;
             }
             while (q < qend) { if ((*q & 0xC0) != 0x80) ++new_cps; ++q; }
@@ -161,7 +161,7 @@
                     uint64_t y = chunk & 0x4040404040404040ULL;
                     uint64_t cont = x & ~(y << 1);
                     uint64_t lead_mask = cont ^ 0x8080808080808080ULL;
-                    new_cps += std::popcount(lead_mask);
+                    new_cps += static_cast<size_t>(std::popcount(lead_mask));
                     q += 8;
                 }
                 while (q < qend) { if ((*q & 0xC0) != 0x80) ++new_cps; ++q; }
@@ -193,12 +193,12 @@
                     uint64_t x = chunk & 0x8080808080808080ULL;
                     uint64_t y = chunk & 0x4040404040404040ULL;
                     uint64_t cont = x & ~(y << 1);
-                    new_cps += std::popcount(cont ^ 0x8080808080808080ULL);
+                    new_cps += static_cast<size_t>(std::popcount(cont ^ 0x8080808080808080ULL));
                     c += 8;
                 }
                 while (c < qend) { if ((*c & 0xC0) != 0x80) ++new_cps; ++c; }
             }
-            ensure_cp_capacity(cp_count_ + new_cps);
+            if (!ensure_cp_capacity(cp_count_ + new_cps)) return;
             while (q + 8 <= qend)
             {
                 uint64_t chunk;
@@ -234,7 +234,8 @@
         ensure_cp_count();
         bool was_state_2 = (cp_info_state_ == 2);
         // 保守预分配: 每码点最多 4 字节
-        ensure_byte_capacity(byte_size_ + cp_count * 4);
+        if (!ensure_byte_capacity(byte_size_ + cp_count * 4)) return;
+        if (was_state_2 && !ensure_cp_capacity(cp_count_ + cp_count)) return;
 
         // 先编码全部码点 (不维护 cp_offsets_), 计算实际字节数 + 检测是否全 ASCII
         size_t cur_byte = byte_size_;
@@ -318,9 +319,10 @@
     utf8pp& insert(size_t cp_idx, char32_t cp)
     {
         ensure_cp_info();
+        if (cp_info_state_ != 1 && cp_offsets_ == nullptr) return *this;
         if (cp_idx > cp_count_) cp_idx = cp_count_;
         invalidate_cp_cache();
-        if (cp_info_state_ == 1) promote_ascii_to_offsets();
+        if (cp_info_state_ == 1) { promote_ascii_to_offsets(); if (cp_offsets_ == nullptr) return *this; }
 
         uint8_t enc[4];
         size_t enc_len = 0;
@@ -329,8 +331,8 @@
             (void)detail_utf8::utf8_encode_one(0xFFFD, enc, &enc_len);
         }
 
-        ensure_byte_capacity(byte_size_ + enc_len);
-        ensure_cp_capacity(cp_count_ + 1);
+        if (!ensure_byte_capacity(byte_size_ + enc_len)) return *this;
+        if (!ensure_cp_capacity(cp_count_ + 1) || cp_offsets_ == nullptr) return *this;
 
         size_t byte_idx = (cp_idx < cp_count_) ? cp_offsets_[cp_idx] : byte_size_;
 
@@ -339,7 +341,7 @@
             std::memmove(data_ + byte_idx + enc_len, data_ + byte_idx, byte_size_ - byte_idx);
         }
         std::memcpy(data_ + byte_idx, enc, enc_len);
-        byte_size_ += enc_len;
+        byte_size_ += static_cast<uint32_t>(enc_len);
         data_[byte_size_] = '\0';
 
         if (cp_idx < cp_count_)
@@ -384,7 +386,7 @@
         {
             std::memmove(data_ + start_byte, data_ + end_byte, byte_size_ - end_byte);
         }
-        byte_size_ -= erased;
+        byte_size_ -= static_cast<uint32_t>(erased);
         data_[byte_size_] = '\0';
 
         if (cp_idx + n < cp_count_)
@@ -392,7 +394,7 @@
             std::memmove(cp_offsets_ + cp_idx, cp_offsets_ + cp_idx + n, (cp_count_ - cp_idx - n) * sizeof(uint32_t));
             for (size_t i = cp_idx; i < cp_count_ - n; ++i) cp_offsets_[i] -= static_cast<uint32_t>(erased);
         }
-        cp_count_ -= n;
+        cp_count_ -= static_cast<uint32_t>(n);
     }
 
     // === insert 字符串重载 ===
@@ -512,7 +514,8 @@
         else
         {
             ensure_cp_info();
-            start_byte = cp_offsets_[pos];
+            if (cp_info_state_ != 1 && cp_offsets_ == nullptr) return utf8pp();
+            start_byte = cp_byte_offset_checked(pos);
             sub_byte_len = (pos + cp_count < cp_count_) ? (cp_offsets_[pos + cp_count] - static_cast<uint32_t>(start_byte)) : (byte_size_ - static_cast<uint32_t>(start_byte));
         }
 
@@ -564,19 +567,19 @@
         {
             (void)detail_utf8::utf8_encode_one(0xFFFD, enc, &enc_len);
         }
-        ensure_byte_capacity(byte_size_ + n * enc_len);
+        if (!ensure_byte_capacity(byte_size_ + n * enc_len)) return;
+        if (was_state_2 && !ensure_cp_capacity(cp_count_ + n)) return;
 
         if (was_state_2)
         {
             // 已构建 cp_offsets_, 增量维护
             if (uniform_byte_len_ != 0 && uniform_byte_len_ != enc_len) uniform_byte_len_ = 0;
-            ensure_cp_capacity(cp_count_ + n);
             for (size_t i = 0; i < n; ++i)
             {
                 cp_offsets_[cp_count_] = static_cast<uint32_t>(byte_size_);
                 ++cp_count_;
                 std::memcpy(data_ + byte_size_, enc, enc_len);
-                byte_size_ += enc_len;
+                byte_size_ += static_cast<uint32_t>(enc_len);
             }
         }
         else
@@ -586,7 +589,7 @@
             for (size_t i = 0; i < n; ++i)
             {
                 std::memcpy(data_ + byte_size_, enc, enc_len);
-                byte_size_ += enc_len;
+                byte_size_ += static_cast<uint32_t>(enc_len);
             }
             cp_count_ += static_cast<uint32_t>(n);
             if (cps_before == 0)
@@ -682,4 +685,3 @@
         for (size_t i = 0; i < parts.size(); ++i) append(parts[i]);
         return *this;
     }
-

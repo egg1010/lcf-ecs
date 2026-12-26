@@ -169,16 +169,7 @@ private:
         {
             return nullptr;
         }
-        size_t n = meta_->field_count;
-        for (size_t i = 0; i < n; ++i)
-        {
-            if (meta_->fields[i].name != nullptr
-                && std::strcmp(meta_->fields[i].name, name) == 0)
-            {
-                return &meta_->fields[i];
-            }
-        }
-        return nullptr;
+return query_view(meta_).field_by_name(name);
     }
 };
 
@@ -228,7 +219,7 @@ public:
             return false;
         }
         return detail::visit_field_slots(a, b, *meta_,
-            [](const detail::field_slot& s, const field_meta&) noexcept {
+            [meta = meta_](const detail::field_slot& s, const field_meta&) noexcept {
                 if (s.ops && s.ops->equal_fn)
                 {
                     for (uint32_t e = 0; e < s.count; ++e)
@@ -242,7 +233,8 @@ public:
                 }
                 if (!s.trivially_copyable)
                 {
-                    detail::abort_with_location("equal: field type ops missing for non-trivial field");
+                    (void)detail::report(om_err_unsupported_operation, meta->name);
+                    return false;
                 }
                 return std::memcmp(s.base, s.other,
                                    static_cast<size_t>(s.count) * s.stride) == 0;
@@ -257,7 +249,7 @@ public:
             return;
         }
         detail::visit_field_slots(dst, src, *meta_,
-            [](const detail::field_slot& s, const field_meta&) noexcept {
+            [meta = meta_](const detail::field_slot& s, const field_meta&) noexcept {
                 char* pd = const_cast<char*>(s.base);
                 const char* ps = s.other;
                 if (s.ops && s.ops->copy_construct_fn)
@@ -270,7 +262,8 @@ public:
                 }
                 if (!s.trivially_copyable)
                 {
-                    detail::abort_with_location("clone: field type ops missing for non-trivial field");
+                    (void)detail::report(om_err_unsupported_operation, meta ? meta->name : nullptr);
+                    return false;
                 }
                 std::memcpy(pd, ps, static_cast<size_t>(s.count) * s.stride);
                 return true;
@@ -290,7 +283,7 @@ public:
             return;
         }
         detail::visit_field_slots(dst, src, *meta_,
-            [](const detail::field_slot& s, const field_meta&) noexcept {
+            [meta = meta_](const detail::field_slot& s, const field_meta&) noexcept {
                 char* pd = const_cast<char*>(s.base);
                 const char* ps = s.other;
                 if (s.ops && s.ops->copy_assign_fn)
@@ -303,7 +296,8 @@ public:
                 }
                 if (!s.trivially_copyable)
                 {
-                    detail::abort_with_location("copy_assign: field type ops missing for non-trivial field");
+                    (void)detail::report(om_err_unsupported_operation, meta ? meta->name : nullptr);
+                    return false;
                 }
                 std::memcpy(pd, ps, static_cast<size_t>(s.count) * s.stride);
                 return true;
@@ -318,13 +312,13 @@ public:
             return;
         }
         detail::visit_field_slots(obj, nullptr, *meta_,
-            [](const detail::field_slot& s, const field_meta&) noexcept {
+            [meta = meta_](const detail::field_slot& s, const field_meta&) noexcept {
                 if (!s.ops || !s.ops->destroy_fn)
                 {
-                    // 与 equal/clone/copy_assign 对齐: 非平凡字段缺操作表须报错, 不可静默跳过致泄漏
                     if (!s.trivially_copyable)
                     {
-                        detail::abort_with_location("destroy_fields: field type ops missing for non-trivial field");
+                        (void)detail::report(om_err_unsupported_operation, meta ? meta->name : nullptr);
+                        return false;
                     }
                     return true;
                 }
@@ -618,11 +612,11 @@ public:
             return false;
         }
         const convert_entry* e = find_converter(target_type_id);
-        if (e == nullptr)
+        if (e == nullptr || (e->convert_fn == nullptr && e->ctx_fn == nullptr))
         {
             return false;
         }
-        e->convert_fn(src, dst);
+        e->invoke(src, dst);
         return true;
     }
 
@@ -635,12 +629,12 @@ public:
             return std::nullopt;
         }
         const convert_entry* e = find_converter(type_id::get_type_id<U>());
-        if (e == nullptr)
+        if (e == nullptr || (e->convert_fn == nullptr && e->ctx_fn == nullptr))
         {
             return std::nullopt;
         }
         U result{};
-        e->convert_fn(src, &result);
+        e->invoke(src, &result);
         return result;
     }
 
@@ -703,7 +697,7 @@ public:
         }
         uint64_t h = FNV_OFFSET_BASIS_64;
         detail::visit_field_slots(obj, nullptr, *meta_,
-            [&h](const detail::field_slot& s, const field_meta&) noexcept {
+            [&h, meta = meta_](const detail::field_slot& s, const field_meta&) noexcept {
                 for (uint32_t e = 0; e < s.count; ++e)
                 {
                     const char* p = s.base + static_cast<size_t>(e) * s.stride;
@@ -713,7 +707,8 @@ public:
                     }
                     else if (!s.trivially_copyable)
                     {
-                        detail::abort_with_location("hash: field type ops missing for non-trivial field");
+                        (void)detail::report(om_err_unsupported_operation, meta ? meta->name : nullptr);
+                        return false;
                     }
                     else
                     {
@@ -771,7 +766,7 @@ public:
 
 private:
     // 递归深度上限: 防环状继承 (A->B->A) 无限递归栈溢出 (注册期环检测见 storage)
-    static constexpr uint32_t max_inheritance_depth = 64;
+    static constexpr uint32_t max_inheritance_depth = LCF_REFLECT_MAX_INHERITANCE_DEPTH;
 
     [[nodiscard]] bool is_derived_from_impl(int base_type_id, uint32_t depth) const noexcept
     {
@@ -993,38 +988,14 @@ public:
     // 检查方法是否为虚函数
     [[nodiscard]] bool is_virtual(const char* method_name) const noexcept
     {
-        if (!meta_ || method_name == nullptr)
-        {
-            return false;
-        }
-        size_t n = meta_->method_count;
-        for (size_t i = 0; i < n; ++i)
-        {
-            const method_meta& mm = meta_->methods[i];
-            if (mm.name != nullptr && std::strcmp(mm.name, method_name) == 0)
-            {
-                return mm.vtable_offset >= 0;
-            }
-        }
-        return false;
+        return vtable_offset(method_name) >= 0;
     }
 
-    // 获取虚函数 vtable 偏移 (非虚返回 -1)
+    // 获取虚函数 vtable 偏移 (非虚或找不到返回 -1, 含基类继承方法)
     [[nodiscard]] int vtable_offset(const char* method_name) const noexcept
     {
-        if (!meta_ || method_name == nullptr)
-        {
-            return -1;
-        }
-        size_t n = meta_->method_count;
-        for (size_t i = 0; i < n; ++i)
-        {
-            const method_meta& mm = meta_->methods[i];
-            if (mm.name != nullptr && std::strcmp(mm.name, method_name) == 0)
-            {
-                return mm.vtable_offset;
-            }
-        }
+        if (!meta_ || method_name == nullptr) { return -1; }
+        if (const method_meta* mm = query_view(meta_).method_by_name(method_name)) { return mm->vtable_offset; }
         return -1;
     }
 

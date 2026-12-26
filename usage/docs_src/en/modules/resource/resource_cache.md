@@ -15,7 +15,7 @@ No namespace. All interfaces are `noexcept`. A general-purpose handle-based reso
 
 **Generation safety**: every slot carries a generation number that is incremented on `release`/`clear`, so old handles become invalid immediately — `get` returns `nullptr` and can never reach a new resource that reused the same slot; a double `release` is safely rejected (returns false).
 
-> Note: on allocation/growth failure of the underlying storage, an OOM diagnostic (error code `out_of_memory`) is printed, the registered OOM hook is notified, and then the program terminates.
+> Note: allocation/growth failure never terminates the program or prints a diagnostic. It reports error code `out_of_memory`, notifies any registered OOM hook (`memory::set_oom_hook`) and global error hook (`::set_om_error_hook`), and updates `last_om_error()`. A failed insert/growth operation takes no effect and previously stored valid data stays usable.
 
 ## resource_handle — Resource handle
 

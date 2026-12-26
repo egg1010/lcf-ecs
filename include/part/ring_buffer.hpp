@@ -74,6 +74,7 @@ private:
         if (!p) [[unlikely]]
         {
             memory::handle_oom(bytes, "ring_buffer::ring_buffer");
+            return nullptr;
         }
         return static_cast<T*>(p);
     }
@@ -83,10 +84,7 @@ public:
         : slots_(allocate_slots())
     {}
 
-    // 可恢复构造（加法重载, 不改变默认构造的致命语义）:
-    // OOM 时经统一漏斗通知钩子并 write_failure(om_err_out_of_memory), 保持空缓冲
-    // （slots_==nullptr; 全部写入接口已守卫空槽, 读取接口靠 count_==0, 对象仍安全可用）。
-    // 无钩子时 handle_oom_recoverable 转入致命漏斗, 与项目统一政策一致。
+    // 可恢复构造: 分配失败通知钩子并写 om_err_out_of_memory, 保持空缓冲不终止
     explicit ring_buffer(operating_message& error,
         std::source_location site = std::source_location::current()) noexcept
         : slots_(nullptr)
@@ -95,11 +93,9 @@ public:
         void* p = ::operator new(bytes, std::align_val_t{ALIGN}, std::nothrow);
         if (!p) [[unlikely]]
         {
-            if (!memory::handle_oom_recoverable(bytes, "ring_buffer::ring_buffer", site))
-            {
-                error.write_failure(om_err_out_of_memory.code, msg_level::error, site);
-                return;
-            }
+            memory::handle_oom(bytes, "ring_buffer::ring_buffer", site);
+            error.write_failure(om_err_out_of_memory.code, msg_level::error, site);
+            return;
         }
         slots_ = static_cast<T*>(p);
     }

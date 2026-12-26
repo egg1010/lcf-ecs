@@ -65,8 +65,8 @@ enum class log_overflow_policy : uint8_t {
 
 | Interface | Description |
 |------|------|
-| `logger()` | Default construction; on allocation failure an OOM diagnostic (error code `out_of_memory`) is printed, the registered OOM hook is notified, and the program terminates |
-| `explicit logger(operating_message& error, std::source_location site = std::source_location::current())` | Recoverable construction: with an OOM hook registered, allocation failure writes `om_err_out_of_memory` (error level) and keeps an empty buffer; the object stays safe to use (writes return false, `flush` returns 0). Without a hook it terminates like the default constructor |
+| `logger()` | Default construction; on allocation failure reports `om_err_out_of_memory` without terminating and keeps an empty internal buffer |
+| `explicit logger(operating_message& error, std::source_location site = std::source_location::current())` | Recoverable construction: allocation failure writes `om_err_out_of_memory` (`error` level) and leaves the buffer empty and safe to use (writes return false, `flush` returns 0); never terminates. Default construction `logger()` likewise only reports OOM via the unified funnel and global hook, leaving the buffer empty without terminating |
 | `~logger()` | Automatically calls `flush()` before destruction to drain remaining records |
 | Copy/move construction and assignment | All deleted; copying and moving are forbidden |
 
@@ -168,6 +168,6 @@ if (!om) { /* allocation failed; safe_lg is an empty buffer, writes return false
 | Recording back into this logger inside the sink callback | New records keep being drained in the same round | Only produce output inside the sink; never write back |
 | Copying or moving a logger | Deleted, compile error | Use in place, or pass by pointer/reference |
 | Never checking `status()`/`dropped_count()` after the buffer fills | Silent log loss | Check periodically; switch to `overwrite_oldest` or increase `Capacity` if needed |
-| Using the default constructor when allocation failure must be recoverable | The default constructor terminates on allocation failure | Construct with `logger(om)` and check om (register an OOM hook first) |
+| Wanting an explicit status code on allocation failure | The default constructor has an empty internal buffer on allocation failure | Construct with `logger(om)` and check `om` (written with `om_err_out_of_memory` on failure) |
 | Expecting `clear()` to count toward drop statistics | `clear()` is a deliberate discard and is not counted | Read `dropped_count()` for drop statistics |
 | Letting the sink ctx object die before the logger | Dangling pointer | Keep the ctx object alive for the logger's lifetime (the destructor drains) |

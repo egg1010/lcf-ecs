@@ -15,7 +15,7 @@ header: "part/resource/resource_cache.hpp"
 
 **代际安全**：每个槽位带代际号，`release`/`clear` 后代际递增，旧句柄立即失效——`get` 返回 `nullptr`，不会访问到复用同一槽位的新资源；双重 `release` 安全拒绝（返回 false）。
 
-> 注：底层存储分配/扩容失败时输出 OOM 诊断（错误码 `out_of_memory`）、通知已注册的 OOM 钩子后终止程序。
+> 注：分配/扩容失败不会终止程序、也不会打印诊断：模块统一上报错误码 `out_of_memory`，通知已注册的 OOM 钩子（`memory::set_oom_hook`）与全局错误钩子（`::set_om_error_hook`）并更新 `last_om_error()`；失败的插入/扩容操作不生效，原有有效数据保持可用。
 
 ## resource_handle — 资源句柄
 

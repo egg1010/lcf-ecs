@@ -1,8 +1,9 @@
 #pragma once
 // dense: 密集连续容器 (vector 替代品), 禁异常规范下分配失败走统一 OOM 漏斗
-// (memory::handle_oom: 诊断+错误码 out_of_memory+钩子) 后终止, 致命结果不变
+// (memory::handle_oom: 诊断+错误码 out_of_memory+钩子), 越界访问上报并返回安全兜底
 #include <new>
 #include <cstddef>
+#include <limits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,18 @@ private:
 	size_t maximum_quantity_{0};
 	size_t index_{0};
 
+	// 空容器越界兜底哑元: 独立静态对象, 不污染第 0 号真实元素
+	[[nodiscard]] static T& fallback_dummy() noexcept {
+		if constexpr (std::is_default_constructible_v<T>) {
+			static T dummy{};
+			return dummy;
+		}
+		else {
+			alignas(T) static unsigned char buf[sizeof(T)]{};
+			return *reinterpret_cast<T*>(&buf);
+		}
+	}
+
 	static constexpr size_t DEFAULT_CAPACITY = 64;
 	static constexpr size_t SMALL_CAPACITY_THRESHOLD = 1024;
 	static constexpr size_t MEDIUM_CAPACITY_THRESHOLD = 65536;
@@ -49,60 +62,77 @@ private:
 
 	[[nodiscard]] static constexpr size_t calculate_new_capacity(size_t current) noexcept {
 		if (current == 0) { return DEFAULT_CAPACITY; }
+		constexpr size_t max_cap = static_cast<size_t>(-1) / sizeof(T);
+		if (current >= max_cap) [[unlikely]] { return max_cap; }
 
 		// 启动区 L1 [0, 1K): 4x 快速启动
-		if (current < SMALL_CAPACITY_THRESHOLD) { return current * 4; }
+		if (current < SMALL_CAPACITY_THRESHOLD) {
+			const size_t r = current * 4;
+			return r < current ? max_cap : r;
+		}
 
 		// 工作区 L2 [1K, 64K): 大元素降倍率控制浪费
 		if (current < MEDIUM_CAPACITY_THRESHOLD) {
 			if constexpr (sizeof(T) <= 64) {
-				return current * 4;           // 保持速度
+				const size_t r = current * 4;
+				return r < current ? max_cap : r;           // 保持速度
 			}
 			else if constexpr (sizeof(T) <= 256) {
-				return current * 2;           // 平衡
+				const size_t r = current * 2;
+				return r < current ? max_cap : r;           // 平衡
 			}
 			else {
-				return current + current / 2; // 减少浪费
+				const size_t r = current + current / 2;
+				return r < current ? max_cap : r; // 减少浪费
 			}
 		}
 
 		// 大块区 L3 [64K, ∞): 64B 对齐大块分配成本高, 按 sizeof(T) 分流
 		if constexpr (sizeof(T) <= 64) {
-			return current * 4;               // 减少分配次数
+			const size_t r = current * 4;
+			return (r < current || r > max_cap) ? max_cap : r;               // 减少分配次数
 		}
 		else if constexpr (sizeof(T) <= 256) {
 			// 2x: malloc 次数少 vs 1.5x: 拷贝总量少
-			return current * 2;
+			const size_t r = current * 2;
+			return (r < current || r > max_cap) ? max_cap : r;
 		}
 		else {
-			return current + current / 2;     // 减少浪费
+			const size_t r = current + current / 2;
+			return (r < current || r > max_cap) ? max_cap : r;     // 减少浪费
 		}
 	}
 
 	[[nodiscard]] static constexpr size_t calculate_growth_for_reserve(size_t required) noexcept {
+		constexpr size_t max_cap = static_cast<size_t>(-1) / sizeof(T);
+		if (required > max_cap) { return max_cap; }
 		if (required <= DEFAULT_CAPACITY) { return DEFAULT_CAPACITY; }
 		if (required >= MEDIUM_CAPACITY_THRESHOLD) { return required; }
 		size_t capacity = DEFAULT_CAPACITY;
 		while (capacity < required) {
-			capacity = calculate_new_capacity(capacity);
+			const size_t next = calculate_new_capacity(capacity);
+			if (next <= capacity) { return max_cap; }
+			capacity = next;
 		}
 		return capacity;
 	}
 
-	// 内存分配用 nothrow new: 失败走统一 OOM 漏斗 (诊断+错误码+钩子后 abort),
-	// 致命结果与旧 throwing new 在 noexcept 内 terminate 一致, 但获得统一诊断。
-	// 调用方均假定分配必成功 (无 nullptr 处理), 故保持致命, 不改可恢复。
+	// 内存分配用 nothrow new: 失败走统一 OOM 漏斗 (钩子+report_error) 后返回 nullptr,
+	// 溢出返回 nullptr 并上报 capacity_exceeded; 调用方检查 nullptr 并保持原容器不变。
 	// 用 assume_aligned 使 GCC 生成对齐 SIMD 指令 (vmovdqa 而非 vmovdqu)
 	[[nodiscard]] LCF_FORCE_INLINE static T* allocate_data(size_t count) noexcept {
 		if (count == 0) { return nullptr; }
-		if (count > static_cast<size_t>(-1) / sizeof(T)) [[unlikely]] {
-			LCF_TRAP();   // 字节数溢出: 终止而非静默小分配 (不变量, 非 OOM)
+		if (count > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()) / sizeof(T)) [[unlikely]] {
+			::report_error(om_err_capacity_exceeded,
+			               ::om_error_site{"dense::allocate_data", nullptr, count, std::source_location::current()});
+			return nullptr;
 		}
 		const size_t bytes = count * sizeof(T);
 		if constexpr (alignof(T) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
 			T* ptr = static_cast<T*>(::operator new(bytes, std::nothrow));
 			if (ptr == nullptr) [[unlikely]] {
 				memory::handle_oom(bytes, "dense::allocate_data");
+				return nullptr;
 			}
 			return std::assume_aligned<alloc_align>(ptr);
 		}
@@ -112,6 +142,7 @@ private:
 				::operator new(bytes, std::align_val_t{align}, std::nothrow));
 			if (ptr == nullptr) [[unlikely]] {
 				memory::handle_oom(bytes, "dense::allocate_data");
+				return nullptr;
 			}
 			return std::assume_aligned<alloc_align>(ptr);
 		}
@@ -711,6 +742,9 @@ private:
 		}
 
 		T* new_data = allocate_data(new_capacity);
+		if (new_data == nullptr) [[unlikely]] {
+			return;
+		}
 		if (data_ptr_ != nullptr && index_ > 0) [[likely]] {
 			if constexpr (std::is_trivially_copyable_v<T>) {
 				// 预取新数据区域, 减少 memcpy 的 cache miss
@@ -755,6 +789,9 @@ public:
 		, index_(0) {
 		if (capacity > 0) [[likely]] {
 			data_ptr_ = allocate_data(capacity);
+			if (data_ptr_ == nullptr) [[unlikely]] {
+				maximum_quantity_ = 0;
+			}
 		}
 	}
 
@@ -764,6 +801,10 @@ public:
 		, index_(0) {
 		if (count > 0) [[likely]] {
 			data_ptr_ = allocate_data(maximum_quantity_);
+			if (data_ptr_ == nullptr) [[unlikely]] {
+				maximum_quantity_ = 0;
+				return;
+			}
 			if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= 8) {
 				fill_small_trivial(data_ptr_, value, count);
 			}
@@ -802,6 +843,10 @@ public:
 
 		if (count > 0) [[likely]] {
 			data_ptr_ = allocate_data(maximum_quantity_);
+			if (data_ptr_ == nullptr) [[unlikely]] {
+				maximum_quantity_ = 0;
+				return;
+			}
 			size_t i = 0;
 			for (auto it = first; it != last; ++it, ++i) {
 				new (&data_ptr_[i]) T(*it);
@@ -821,6 +866,11 @@ public:
 		, index_(other.index_) {
 		if (maximum_quantity_ > 0) [[likely]] {
 			data_ptr_ = allocate_data(maximum_quantity_);
+			if (data_ptr_ == nullptr) [[unlikely]] {
+				maximum_quantity_ = 0;
+				index_ = 0;
+				return;
+			}
 			if constexpr (std::is_trivially_copyable_v<T>) {
 				std::memcpy(std::assume_aligned<alloc_align>(data_ptr_),
 				                 std::assume_aligned<alloc_align>(other.data_ptr_),
@@ -844,14 +894,18 @@ public:
 	// 拷贝赋值: 仅分配 index_ (size), 不复制 maximum_quantity_ (capacity)
 	dense& operator=(const dense& other) noexcept {
 		if (this == &other) [[unlikely]] { return *this; }
+		T* fresh = other.index_ > 0 ? allocate_data(other.index_) : nullptr;
+		if (other.index_ > 0 && fresh == nullptr) [[unlikely]] {
+			return *this;
+		}
 		destroy_all();
 		deallocate_data(data_ptr_, maximum_quantity_);
 
+		data_ptr_ = fresh;
 		maximum_quantity_ = other.index_;
 		index_ = other.index_;
 
 		if (maximum_quantity_ > 0) [[likely]] {
-			data_ptr_ = allocate_data(maximum_quantity_);
 			if constexpr (std::is_trivially_copyable_v<T>) {
 				const size_t bytes = other.index_ * sizeof(T);
 				if (bytes != 0) [[likely]] {
@@ -909,34 +963,64 @@ public:
 	// 越界保护访问: index 越界时改访问 error_index, error_index 也越界时回落到 0
 	[[nodiscard]] LCF_FORCE_INLINE constexpr T& get(size_t index, size_t error_index) noexcept {
 		if (index_ == 0) [[unlikely]] {
-			LCF_TRAP();   // 空容器无合法元素
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::get", nullptr, index, std::source_location::current()});
+			return fallback_dummy();
 		}
-		const size_t i = index < index_ ? index : (error_index < index_ ? error_index : 0);
+		size_t i = index;
+		if (i >= index_) { i = error_index; }
+		if (i >= index_) { i = 0; }
+#if defined(__GNUC__) || defined(__clang__)
+		asm volatile("" : "+r"(i));  // 阻止静态分析把未选分支常量下标直接对堆块大小报误警, 不生成指令
+#endif
 		return data_ptr_[i];
 	}
 
 	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& get(size_t index, size_t error_index) const noexcept {
 		if (index_ == 0) [[unlikely]] {
-			LCF_TRAP();
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::get", nullptr, index, std::source_location::current()});
+			return fallback_dummy();
 		}
-		const size_t i = index < index_ ? index : (error_index < index_ ? error_index : 0);
+		size_t i = index;
+		if (i >= index_) { i = error_index; }
+		if (i >= index_) { i = 0; }
+#if defined(__GNUC__) || defined(__clang__)
+		asm volatile("" : "+r"(i));  // 阻止静态分析把未选分支常量下标直接对堆块大小报误警, 不生成指令
+#endif
 		return data_ptr_[i];
 	}
 
 	[[nodiscard]] LCF_FORCE_INLINE constexpr T& front() noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 空容器无合法元素
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::front", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return std::assume_aligned<alloc_align>(data_ptr_)[0];
 	}
 	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& front() const noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::front", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return std::assume_aligned<alloc_align>(data_ptr_)[0];
 	}
 	[[nodiscard]] LCF_FORCE_INLINE constexpr T& back() noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 防 index_-1 下溢越界
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::back", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1];
 	}
 	[[nodiscard]] LCF_FORCE_INLINE constexpr const T& back() const noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"dense::back", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return std::assume_aligned<alloc_align>(data_ptr_)[index_ - 1];
 	}
 
@@ -1003,6 +1087,9 @@ public:
 		}
 
 		T* new_data = allocate_data(new_capacity);
+		if (new_data == nullptr) [[unlikely]] {
+			return;
+		}
 		if constexpr (std::is_trivially_copyable_v<T>) {
 			// 缩容 ERMS 比 AVX2 4x 展开快 (POD4 1MB 慢 7%)
 			const size_t bytes = index_ * sizeof(T);
@@ -1030,7 +1117,14 @@ public:
 		}
 
 		const size_t move_count = index_ - new_capacity;
-		dst.increase_capacity(dst.index_ + move_count);
+		if (dst.index_ > static_cast<size_t>(-1) - move_count) [[unlikely]] {
+			return;
+		}
+		const size_t want = dst.index_ + move_count;
+		dst.increase_capacity(want);
+		if (dst.maximum_quantity_ < want || dst.data_ptr_ == nullptr) [[unlikely]] {
+			return;
+		}
 
 		if constexpr (std::is_trivially_copyable_v<T>) {
 			if (move_count > 0) [[likely]] {
@@ -1060,6 +1154,9 @@ public:
 
 		if (new_capacity < maximum_quantity_) {
 			T* new_data = allocate_data(new_capacity);
+			if (new_data == nullptr) [[unlikely]] {
+				return;
+			}
 			if constexpr (std::is_trivially_copyable_v<T>) {
 				copy_trivial_data(new_data, data_ptr_, index_);
 			}
@@ -1077,6 +1174,9 @@ public:
 		if (index_ >= maximum_quantity_) [[unlikely]] {
 			grow_data(calculate_new_capacity(maximum_quantity_));
 		}
+		if (index_ >= maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+			return;
+		}
 		new (std::assume_aligned<alloc_align>(data_ptr_) + index_) T(std::forward<Args>(args)...);
 		++index_;
 	}
@@ -1084,8 +1184,9 @@ public:
 	// 无容量检查的追加 (unchecked), 调用方需确保 capacity 足够
 	template <typename... Args>
 	LCF_FORCE_INLINE void emplace_back_unchecked(Args&&... args) noexcept {
-		if constexpr (sizeof(T) > 128) {
-			if (index_ >= maximum_quantity_) { LCF_UNREACHABLE(); }
+		if (index_ >= maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+			(void)::report_error(om_err_capacity_exceeded, ::om_error_site{"dense::emplace_back_unchecked", nullptr, index_, std::source_location::current()});
+			return;
 		}
 		new (std::assume_aligned<alloc_align>(data_ptr_) + index_) T(std::forward<Args>(args)...);
 		++index_;
@@ -1103,10 +1204,15 @@ public:
 	void append_generated(size_t count, F&& generator) noexcept {
 		if (count == 0) { return; }
 		if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
-			LCF_TRAP();   // index_+count 溢出
+			::report_error(om_err_capacity_exceeded,
+			               ::om_error_site{"dense::append_generated", nullptr, count, std::source_location::current()});
+			return;
 		}
 		if (index_ + count > maximum_quantity_) [[unlikely]] {
 			grow_data(calculate_growth_for_reserve(index_ + count));
+		}
+		if (index_ + count > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+			return;
 		}
 		for (size_t i = 0; i < count; ++i) {
 			new (&data_ptr_[index_ + i]) T(generator());
@@ -1117,13 +1223,18 @@ public:
 	void fill_bulk(const T& value, size_t start, size_t count) noexcept {
 		if (count == 0) { return; }
 		if (count > static_cast<size_t>(-1) - start) [[unlikely]] {
-			LCF_TRAP();   // start + count 溢出
+			::report_error(om_err_capacity_exceeded,
+			               ::om_error_site{"dense::fill_bulk", nullptr, count, std::source_location::current()});
+			return;
 		}
 		size_t end = start + count;
 		if (end > maximum_quantity_) [[unlikely]] {
 			size_t new_cap = calculate_new_capacity(maximum_quantity_);
 			if (new_cap < end) { new_cap = end; }
 			grow_data(new_cap);
+		}
+		if (end > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+			return;
 		}
 
 		const size_t old_index = index_;
@@ -1194,6 +1305,9 @@ public:
 		if (index_ >= maximum_quantity_) [[unlikely]] {
 			const size_t new_cap = calculate_new_capacity(maximum_quantity_);
 			T* new_data = allocate_data(new_cap);
+			if (new_data == nullptr) [[unlikely]] {
+				return data_ptr_;
+			}
 
 			if (index < index_) [[likely]] {
 				if constexpr (std::is_trivially_copyable_v<T>) {
@@ -1711,10 +1825,15 @@ private:
 	{
 		if (count == 0) { return; }
 		if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
-			LCF_TRAP();
+			::report_error(om_err_capacity_exceeded,
+			               ::om_error_site{"dense::append_bulk", nullptr, count, std::source_location::current()});
+			return;
 		}
 		if (index_ + count > maximum_quantity_) [[unlikely]] {
 			grow_data(calculate_growth_for_reserve(index_ + count));
+		}
+		if (index_ + count > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+			return;
 		}
 		if constexpr (std::is_trivially_copyable_v<T>) {
 			// 不用 assume_aligned: LTO 下会让 GCC 内联大块拷贝, 比 ERMS 慢 10%

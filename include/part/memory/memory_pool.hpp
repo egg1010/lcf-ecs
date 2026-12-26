@@ -831,13 +831,13 @@ private:
 
     [[nodiscard]] const memory_block* find_chunk(const void* ptr) const noexcept
     {
-        const uint8_t* p = static_cast<const uint8_t*>(ptr);
+        const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
         size_t lo = 0;
         size_t hi = memory_chunks_.size();
         while (lo < hi)
         {
             size_t mid = lo + (hi - lo) / 2;
-            if (memory_chunks_[mid].data_ <= p)
+            if (reinterpret_cast<uintptr_t>(memory_chunks_[mid].data_) <= p)
             {
                 lo = mid + 1;
             }
@@ -851,7 +851,7 @@ private:
             return nullptr;
         }
         const memory_block& c = memory_chunks_[lo - 1];
-        if (p < c.data_ || p >= c.data_ + c.size_)
+        if (p < reinterpret_cast<uintptr_t>(c.data_) || p - reinterpret_cast<uintptr_t>(c.data_) >= c.size_)
         {
             return nullptr;
         }
@@ -869,19 +869,19 @@ private:
         {
             return nullptr;
         }
-        const uint8_t* p = static_cast<const uint8_t*>(ptr);
-        const uint8_t* chunk_begin = c->data_;
-        const uint8_t* chunk_end = c->data_ + c->size_;
-        if (p < chunk_begin + HEADER_SIZE || p >= chunk_end - HEADER_SIZE) [[unlikely]]
+        const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+        const uintptr_t chunk_begin = reinterpret_cast<uintptr_t>(c->data_);
+        const uintptr_t chunk_end = chunk_begin + c->size_;
+        if (c->size_ <= 2 * HEADER_SIZE || p - chunk_begin < HEADER_SIZE || p - chunk_begin >= c->size_ - HEADER_SIZE) [[unlikely]]
         {
             return nullptr;
         }
-        uint8_t* block_ptr = const_cast<uint8_t*>(p) - HEADER_SIZE;
-        if ((reinterpret_cast<uintptr_t>(block_ptr) & (alignof(block_header) - 1)) != 0) [[unlikely]]
+        const uintptr_t block_addr = p - HEADER_SIZE;
+        if ((block_addr & (alignof(block_header) - 1)) != 0) [[unlikely]]
         {
             return nullptr;
         }
-        block_header* block = reinterpret_cast<block_header*>(block_ptr);
+        block_header* block = reinterpret_cast<block_header*>(block_addr);
         if (!is_in_use(block)) [[unlikely]]
         {
             return nullptr;
@@ -891,36 +891,35 @@ private:
         {
             return nullptr;
         }
-        if (block_ptr + HEADER_SIZE + bsize > const_cast<uint8_t*>(chunk_end) - HEADER_SIZE) [[unlikely]]
+        if (block_addr - chunk_begin + HEADER_SIZE + bsize > c->size_ - HEADER_SIZE) [[unlikely]]
         {
             return nullptr;
         }
         block_header* prev = block->prev_physical_;
         if (prev == nullptr)
         {
-            if (block_ptr != const_cast<uint8_t*>(chunk_begin)) [[unlikely]]
+            if (block_addr != chunk_begin) [[unlikely]]
             {
                 return nullptr;
             }
         }
         else
         {
-            uint8_t* prev_ptr = reinterpret_cast<uint8_t*>(prev);
-            if (prev_ptr < const_cast<uint8_t*>(chunk_begin) ||
-                (reinterpret_cast<uintptr_t>(prev_ptr) & (alignof(block_header) - 1)) != 0 ||
-                prev_ptr + HEADER_SIZE > const_cast<uint8_t*>(chunk_end) - HEADER_SIZE) [[unlikely]]
+            const uintptr_t prev_addr = reinterpret_cast<uintptr_t>(prev);
+            if (prev_addr < chunk_begin || (prev_addr & (alignof(block_header) - 1)) != 0 ||
+                prev_addr - chunk_begin + HEADER_SIZE > c->size_ - HEADER_SIZE) [[unlikely]]
             {
                 return nullptr;
             }
-            if (prev_ptr + HEADER_SIZE + block_size(prev) != block_ptr) [[unlikely]]
+            if (prev_addr + HEADER_SIZE + block_size(prev) != block_addr) [[unlikely]]
             {
                 return nullptr;
             }
         }
-        uint8_t* next_ptr = block_ptr + HEADER_SIZE + bsize;
-        if (next_ptr < const_cast<uint8_t*>(chunk_end) - HEADER_SIZE) [[likely]]
+        const uintptr_t next_addr = block_addr + HEADER_SIZE + bsize;
+        if (next_addr < chunk_end - HEADER_SIZE) [[likely]]
         {
-            block_header* next = reinterpret_cast<block_header*>(next_ptr);
+            block_header* next = reinterpret_cast<block_header*>(next_addr);
             if (next->prev_physical_ != block) [[unlikely]]
             {
                 return nullptr;

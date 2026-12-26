@@ -15,7 +15,7 @@ header: "part/string_to_code.hpp"
 
 字符串到数字码的可逆无冲突编码。短串（≤8 字节）内联 `uint64_t`，长串（>8 字节）用 `uint64_t` 数组。统一以 `utf8_view` 为输入输出接口 (`utf8_view` 可从 `const char*`/`string_view`/`string` 隐式构造)。
 
-长串堆分配失败时经统一 OOM 处理：输出含错误码 `out_of_memory` 的诊断、通知已注册的 OOM 钩子后终止程序。
+长串堆分配失败不会终止程序：统一上报错误码 `out_of_memory`，通知已注册的 OOM 钩子（`memory::set_oom_hook`）与全局错误钩子（`::set_om_error_hook`）并更新 `last_om_error()`，本次赋值以空串结束。
 
 ## code_value — 数字码
 

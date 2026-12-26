@@ -35,7 +35,7 @@ class logger
 	uint64_t dropped_{0};
 
 public:
-	// 默认构造: OOM 走统一致命漏斗 (项目政策)
+	// 默认构造: OOM 经统一漏斗上报 out_of_memory 并通知钩子, 不终止, 内部缓冲保持空
 	logger() noexcept
 		: buffer_()
 		, om_(&internal_om_)

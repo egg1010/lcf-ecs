@@ -19,7 +19,7 @@ header: "part/ring_buffer.hpp"
 
 | 接口 | 说明 |
 |------|------|
-| `ring_buffer()` | 默认构造；分配失败输出 OOM 诊断（错误码 `out_of_memory`）后终止程序 |
+| `ring_buffer()` | 默认构造；分配失败不终止程序，统一上报 `om_err_out_of_memory` 并通知已注册的钩子，构造出空的不可用缓冲 |
 | `explicit ring_buffer(operating_message& error, std::source_location site = std::source_location::current())` | 可恢复构造：已注册 OOM 钩子时，分配失败写入 `om_err_out_of_memory`（error 级）并保持空缓冲；未注册钩子时分配失败与默认构造一样终止 |
 | `ring_buffer(ring_buffer&&)` / `operator=(ring_buffer&&)` | 移动构造/赋值，移动后源对象为空 |
 | `try_push(const T&)` / `try_push(T&&)` | 入队，满则拒绝（返回 false，队列不变） |
@@ -99,4 +99,4 @@ uint64_t dropped = buf2.dropped_count();
 | `visit` 的 handler 内修改本队列 | 遍历状态被破坏 | 查看与修改分开，先 `visit` 再修改 |
 | 依赖 `front()` 指针在 `pop` 后有效 | `pop` 推进读位置，指针失效 | 先拷贝或用 `try_pop` 移出 |
 | 拷贝构造 `ring_buffer` | 不可拷贝 | 用移动或重新填充 |
-| 需要分配失败可恢复时用默认构造 | 默认构造分配失败会终止程序 | 用 `ring_buffer(om)` 构造并检查 om（需先注册 OOM 钩子） |
+| 想显式拿到分配失败结果 | 默认构造在分配失败时返回空缓冲 | 用 `ring_buffer(om)` 构造并检查 `om`（失败写入 `om_err_out_of_memory`，不依赖是否注册钩子） |

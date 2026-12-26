@@ -175,6 +175,12 @@ jobs:
             cmake_flags: "-DCMAKE_BUILD_TYPE=Debug -DLCF_ENABLE_LTO=OFF"
           - name: no-isa-minimal-stack
             cmake_flags: "-DCMAKE_BUILD_TYPE=Release -DLCF_NO_ISA=ON -DLCF_STACK_MINIMAL=ON -DLCF_ENABLE_LTO=OFF"
+          - name: reflect-max-fields-300
+            cmake_flags: "-DCMAKE_BUILD_TYPE=Release -DLCF_ENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-DREFLECT_MAX_FIELDS=300"
+          - name: reflect-max-fields-512
+            cmake_flags: "-DCMAKE_BUILD_TYPE=Release -DLCF_ENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-DREFLECT_MAX_FIELDS=512"
+          - name: reflect-max-fields-7
+            cmake_flags: "-DCMAKE_BUILD_TYPE=Release -DLCF_ENABLE_LTO=OFF -DCMAKE_CXX_FLAGS=-DREFLECT_MAX_FIELDS=7"
     steps:
       - uses: actions/checkout@v4
       - name: configure
@@ -212,6 +218,7 @@ jobs:
       - name: test
         env:
           ASAN_OPTIONS: allocator_may_return_null=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set +e
           ctest --test-dir build-asan -E "test_perf" --output-on-failure --timeout 900
@@ -252,6 +259,7 @@ jobs:
       - name: test
         env:
           ASAN_OPTIONS: allocator_may_return_null=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set +e
           ctest --test-dir build-gcc-asan -E "test_perf" --output-on-failure --timeout 900
@@ -338,12 +346,11 @@ jobs:
           fi
           exit "$rc"
 
-  # Strict warning gate beyond the default -Wall -Wextra (/W4 on MSVC).
-  # -Wno-error=conversion tolerates the 11 KNOWN DEFERRED utf8pp
-  # size_t->uint32 narrowing warnings (capacity.hpp / modify.hpp /
-  # private.hpp); every other warning is a hard error via -Werror.
+  # Strict warning gate beyond the default -Wall -Wextra (/W4 on MSVC):
+  # -Wall -Wextra -Wpedantic -Wconversion -Wshadow with zero warnings via -Werror.
   # Implemented purely through CMAKE_CXX_FLAGS - no CMakeLists changes.
-  # LTO is disabled so link-time codegen cannot inject extra -Werror noise.
+  # LTO is disabled so link-time codegen/dataflow heuristics cannot inject
+  # extra -Werror noise unrelated to source correctness.
   strict-warning-gate:
     runs-on: ubuntu-24.04
     strategy:
@@ -366,7 +373,7 @@ jobs:
         run: >
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DLCF_ENABLE_LTO=OFF
-          -DCMAKE_CXX_FLAGS="-Wpedantic -Wconversion -Wshadow -Werror -Wno-error=conversion"
+          -DCMAKE_CXX_FLAGS="-std=c++20 -Wpedantic -Wconversion -Wshadow -Werror"
 
       - name: build
         run: cmake --build build --parallel 2

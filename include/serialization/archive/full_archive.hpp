@@ -669,10 +669,10 @@ class full_archive
                 const int enum_tid = lookup_enum_underlying(field.type_id);
                 mix_schema_text(hash, schema_export::detail::proto_scalar(
                     enum_tid >= 0 ? enum_tid : field.type_id));
-                mix_schema_u64(hash, field.offset);
+                mix_schema_u64(hash, static_cast<uint64_t>(field.offset));
                 mix_schema_u64(hash, field.array_rank);
-                mix_schema_u64(hash, field.total_elements);
-                mix_schema_u64(hash, field.element_stride);
+                mix_schema_u64(hash, static_cast<uint64_t>(field.total_elements));
+                mix_schema_u64(hash, static_cast<uint64_t>(field.element_stride));
             }
         });
         entity_source::for_each_def_type([&](int tid) {

@@ -15,7 +15,7 @@ Namespace `string_to_code`. `noexcept`.
 
 Reversible, collision-free encoding from strings to numeric codes. Short strings (≤8 bytes) inline a `uint64_t`; long strings (>8 bytes) use a `uint64_t` array. `utf8_view` is the unified input/output interface (`utf8_view` can be implicitly constructed from `const char*`/`string_view`/`string`).
 
-When the heap allocation for a long string fails, it goes through the unified OOM handling: an OOM diagnostic with error code `out_of_memory` is printed, the registered OOM hook is notified, and then the program terminates.
+When heap allocation for a long string fails, the program does not terminate and no diagnostic is printed: it reports `out_of_memory`, notifies any registered OOM hook (`memory::set_oom_hook`) and global error hook (`::set_om_error_hook`), and updates `last_om_error()`; the assignment ends with an empty string.
 
 ## code_value — Numeric code
 

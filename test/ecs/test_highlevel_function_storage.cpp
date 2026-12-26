@@ -41,6 +41,7 @@ int main()
         mgr.add(e, t_fun<int(int)>{count_up, 10});
         auto* f = mgr.get_ptr<t_fun<int(int)>>(e);
         t_check("调用并返回", f != nullptr && (*f)() == 11);
+        t_check("调用次数统计正确", g_call_count == 1);
 
         int* rp = f ? f->result_ptr() : nullptr;
         t_check("result_ptr 指向结果", rp != nullptr && *rp == 11);

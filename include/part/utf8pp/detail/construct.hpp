@@ -130,7 +130,20 @@
         else
         {
             data_ = static_cast<char*>(utf8pp_alloc(other.byte_capacity_ + 1));
-            if (!data_) memory::handle_oom(static_cast<size_t>(other.byte_capacity_) + 1, "utf8pp::copy_ctor");
+            if (!data_)
+            {
+                memory::handle_oom(static_cast<size_t>(other.byte_capacity_) + 1, "utf8pp::copy_ctor");
+                data_ = sso_buffer_;
+                byte_capacity_ = SSO_CAPACITY;
+                byte_size_ = 0;
+                cp_count_ = 0;
+                cp_info_state_ = 1;
+                uniform_byte_len_ = 1;
+                cp_offsets_ = nullptr;
+                cp_offsets_capacity_ = 0;
+                cp_cache_ = nullptr;
+                return;
+            }
             byte_capacity_ = other.byte_capacity_;
         }
         if (byte_size_ > 0)
@@ -144,8 +157,16 @@
         {
             cp_offsets_capacity_ = other.cp_offsets_capacity_;
             cp_offsets_ = static_cast<uint32_t*>(utf8pp_alloc(cp_offsets_capacity_ * sizeof(uint32_t)));
-            if (!cp_offsets_) memory::handle_oom(cp_offsets_capacity_ * sizeof(uint32_t), "utf8pp::copy_ctor_cp_offsets");
-            std::memcpy(cp_offsets_, other.cp_offsets_, cp_count_ * sizeof(uint32_t));
+            if (!cp_offsets_)
+            {
+                memory::handle_oom(cp_offsets_capacity_ * sizeof(uint32_t), "utf8pp::copy_ctor_cp_offsets");
+                cp_offsets_capacity_ = 0;
+                cp_info_state_ = 3;
+            }
+            else
+            {
+                std::memcpy(cp_offsets_, other.cp_offsets_, cp_count_ * sizeof(uint32_t));
+            }
         }
     }
 

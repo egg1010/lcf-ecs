@@ -7,6 +7,20 @@
         single_class_set* set_;
         manager* mgr_;
 
+        [[nodiscard]] static T& fallback_component() noexcept
+        {
+            if constexpr (std::is_default_constructible_v<T>)
+            {
+                static T dummy{};
+                return dummy;
+            }
+            else
+            {
+                alignas(T) static unsigned char buf[sizeof(T)]{};
+                return *reinterpret_cast<T*>(&buf);
+            }
+        }
+
         void resolve_set() noexcept
         {
             if (mgr_) set_ = mgr_->template get_single_class_set<T>();
@@ -1159,14 +1173,24 @@
             const size_t live = set_ ? set_->live_count() : 0;
             if (live != 1) [[unlikely]]
             {
-                assert(false && "exactly_one(): expected exactly 1 entity");
-                LCF_TRAP();
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", nullptr, live, std::source_location::current()});
+                return fallback_component();
             }
             auto* pool = set_->template get_typed_pool_ptr<T>();
+            if (pool == nullptr || pool->size() == 0) [[unlikely]]
+            {
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", "pool", live, std::source_location::current()});
+                return fallback_component();
+            }
             size_t slot = 0;
             if (set_->has_tombstones()) [[unlikely]]
             {
-                while (!set_->is_dense_slot_live(slot)) { ++slot; }
+                while (slot < pool->size() && !set_->is_dense_slot_live(slot)) { ++slot; }
+            }
+            if (slot >= pool->size()) [[unlikely]]
+            {
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", "slot", live, std::source_location::current()});
+                return fallback_component();
             }
             return (*pool)[slot];
         }
@@ -1176,14 +1200,24 @@
             const size_t live = set_ ? set_->live_count() : 0;
             if (live != 1) [[unlikely]]
             {
-                assert(false && "exactly_one(): expected exactly 1 entity");
-                LCF_TRAP();
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", nullptr, live, std::source_location::current()});
+                return fallback_component();
             }
-            auto* pool = set_->template get_typed_pool_ptr<T>();
+            const auto* pool = set_->template get_typed_pool_ptr<T>();
+            if (pool == nullptr || pool->size() == 0) [[unlikely]]
+            {
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", "pool", live, std::source_location::current()});
+                return fallback_component();
+            }
             size_t slot = 0;
             if (set_->has_tombstones()) [[unlikely]]
             {
-                while (!set_->is_dense_slot_live(slot)) { ++slot; }
+                while (slot < pool->size() && !set_->is_dense_slot_live(slot)) { ++slot; }
+            }
+            if (slot >= pool->size()) [[unlikely]]
+            {
+                (void)::report_error(om_err_invalid_entity, ::om_error_site{"single_view::exactly_one", "slot", live, std::source_location::current()});
+                return fallback_component();
             }
             return (*pool)[slot];
         }

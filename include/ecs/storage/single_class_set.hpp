@@ -83,8 +83,18 @@ private:
         if (n <= sparse_cap_) [[likely]] { return; }
         size_t new_cap = (sparse_cap_ == 0) ? 64 : sparse_cap_ * 2;
         if (new_cap < n) { new_cap = n; }
+        if (new_cap < n || new_cap > static_cast<size_t>(PTRDIFF_MAX) / sizeof(sparse_entry)) [[unlikely]]
+        {
+            memory::handle_oom(static_cast<size_t>(-1), "single_class_set::sparse_reserve_");
+            return;
+        }
         auto* p = static_cast<sparse_entry*>(
-            ::operator new(new_cap * sizeof(sparse_entry)));
+            ::operator new(new_cap * sizeof(sparse_entry), std::nothrow));
+        if (p == nullptr) [[unlikely]]
+        {
+            memory::handle_oom(new_cap * sizeof(sparse_entry), "single_class_set::sparse_reserve_");
+            return;
+        }
         if (sparse_) [[likely]]
         {
             std::memcpy(p, sparse_, sparse_size_ * sizeof(sparse_entry));
@@ -96,6 +106,25 @@ private:
         }
         sparse_ = p;
         sparse_cap_ = new_cap;
+    }
+
+    // 扩容后容量核验: OOM 未扩容到位时安全返回 false, 杜绝 unchecked 写越界
+    template <typename DT>
+    bool add_capacity_ready_(size_t target_cap, size_t sparse_need, const dense<DT>* pool, operating_message& error) noexcept
+    {
+        if (pool != nullptr && pool->capacity() >= target_cap &&
+            dense_.capacity() >= target_cap && versions_.capacity() >= target_cap &&
+            sparse_cap_ >= sparse_need) [[likely]]
+        {
+            return true;
+        }
+        operating_message result;
+        result.write(false, om_err_out_of_memory, "single_class_set: capacity grow failed (out of memory)", msg::warn, msg::here());
+        if (!result)
+        {
+            error = result;
+        }
+        return false;
     }
 
     // 批量墓碑初始化 (clear 复用容量)
@@ -723,6 +752,11 @@ private:
     bool get_ptr_batch_sorted_(const entity* entities, T** results, size_t count) noexcept
     {
         auto* pool = get_typed_pool<T>();
+        if (pool == nullptr) [[unlikely]]
+        {
+            for (size_t i = 0; i < count; ++i) results[i] = nullptr;
+            return true;
+        }
 
         struct batch_sort_entry
         {
@@ -790,14 +824,18 @@ private:
 
     void sparse_set_at(uint32_t idx, uint32_t dense, uint32_t version) noexcept
     {
-        sparse_reserve_(idx + 1); sparse_[idx] = sparse_entry{dense, version};
+        sparse_reserve_(idx + 1);
+        if (idx >= sparse_cap_) [[unlikely]] { return; }
+        sparse_[idx] = sparse_entry{dense, version};
         if (idx >= sparse_size_)
             sparse_size_ = static_cast<size_t>(idx) + 1;
     }
 
     void sparse_set_at_unchecked(uint32_t idx, uint32_t dense, uint32_t version) noexcept
     {
-        sparse_reserve_(idx + 1); sparse_[idx] = sparse_entry{dense, version};
+        sparse_reserve_(idx + 1);
+        if (idx >= sparse_cap_) [[unlikely]] { return; }
+        sparse_[idx] = sparse_entry{dense, version};
         if (idx >= sparse_size_)
             sparse_size_ = static_cast<size_t>(idx) + 1;
     }
@@ -922,7 +960,12 @@ private:
     {
         if (typed_pool_) [[unlikely]] return;
         auto* created_pool = new (std::nothrow) dense<T>();
-        if (!created_pool) [[unlikely]] std::abort();
+        if (!created_pool) [[unlikely]]
+        {
+            (void)::report_error(om_err_out_of_memory, ::om_error_site{"single_class_set::init_typed_storage", nullptr, sizeof(T), std::source_location::current()});
+            type_id_ = -1;
+            return;
+        }
         component_size_ = sizeof(T);
         if (pending_increase_capacity_ > 0)
         {
@@ -1093,7 +1136,8 @@ private:
                 char* temp = def_pool_t::allocate_bytes(dp->component_size, dp->alignment);
                 if (temp == nullptr) [[unlikely]]
                 {
-                    std::abort();
+                    (void)::report_error(om_err_out_of_memory, ::om_error_site{"single_class_set::init_def_pool", "swap_pool", dp->component_size, std::source_location::current()});
+                    return;
                 }
                 dp->copy_construct(temp, dp->element(i));
                 dp->destruct(dp->element(i));
@@ -1149,43 +1193,57 @@ private:
     template <typename T>
     [[nodiscard]] dense<T>* get_typed_pool() noexcept
     {
-        assert(typed_pool_ != nullptr && type_id_ == type_id::get_type_id<T>()
-            && "get_typed_pool<T>(): type mismatch or pool not initialized");
+        if (typed_pool_ == nullptr || type_id_ != type_id::get_type_id<T>()) [[unlikely]]
+        {
+            (void)::report_error(type_id_ != type_id::get_type_id<T>() ? om_err_type_mismatch : om_err_null_pointer,
+                ::om_error_site{"single_class_set::get_typed_pool", nullptr, static_cast<size_t>(type_id_ < 0 ? 0 : type_id_), std::source_location::current()});
+            return nullptr;
+        }
         return static_cast<dense<T>*>(typed_pool_);
     }
 
     template <typename T>
     [[nodiscard]] const dense<T>* get_typed_pool() const noexcept
     {
-        assert(typed_pool_ != nullptr && type_id_ == type_id::get_type_id<T>()
-            && "get_typed_pool<T>(): type mismatch or pool not initialized");
+        if (typed_pool_ == nullptr || type_id_ != type_id::get_type_id<T>()) [[unlikely]]
+        {
+            (void)::report_error(type_id_ != type_id::get_type_id<T>() ? om_err_type_mismatch : om_err_null_pointer,
+                ::om_error_site{"single_class_set::get_typed_pool", nullptr, static_cast<size_t>(type_id_ < 0 ? 0 : type_id_), std::source_location::current()});
+            return nullptr;
+        }
         return static_cast<const dense<T>*>(typed_pool_);
     }
 
     template <typename T>
     [[nodiscard]] T* fast_get_ptr_by_index(size_t index) noexcept
     {
-        if (index >= get_typed_pool<T>()->size()) [[unlikely]] return nullptr;
-        return &(*get_typed_pool<T>())[index];
+        auto* pool = get_typed_pool<T>();
+        if (pool == nullptr || index >= pool->size()) [[unlikely]] return nullptr;
+        return &(*pool)[index];
     }
 
     template <typename T>
     [[nodiscard]] const T* fast_get_ptr_by_index(size_t index) const noexcept
     {
-        if (index >= get_typed_pool<T>()->size()) [[unlikely]] return nullptr;
-        return &(*get_typed_pool<T>())[index];
+        const auto* pool = get_typed_pool<T>();
+        if (pool == nullptr || index >= pool->size()) [[unlikely]] return nullptr;
+        return &(*pool)[index];
     }
 
     template <typename T>
     [[nodiscard]] T* get_ptr_unchecked_by_index(size_t index) noexcept
     {
-        return &(*get_typed_pool<T>())[index];
+        auto* pool = get_typed_pool<T>();
+        if (pool == nullptr || index >= pool->size()) [[unlikely]] return nullptr;
+        return &(*pool)[index];
     }
 
     template <typename T>
     [[nodiscard]] const T* get_ptr_unchecked_by_index(size_t index) const noexcept
     {
-        return &(*get_typed_pool<T>())[index];
+        const auto* pool = get_typed_pool<T>();
+        if (pool == nullptr || index >= pool->size()) [[unlikely]] return nullptr;
+        return &(*pool)[index];
     }
 
     template <typename T, typename Entities, typename F>
@@ -1227,6 +1285,16 @@ private:
         {
             type_id_ = tid;
             init_typed_storage<DT>();
+        }
+        if (type_id_ != tid || typed_pool_ == nullptr) [[unlikely]]
+        {
+            result.write(false, typed_pool_ == nullptr ? om_err_out_of_memory : om_err_type_mismatch, "single_class_set::add_batch(): pool not initialized", msg::warn, msg::here());
+            if (!result)
+            {
+                error = result;
+                return false;
+            }
+            return false;
         }
 
         size_t max_index = 0;
@@ -1282,7 +1350,7 @@ private:
                 {
                     batch_keys_.emplace_back_unchecked(entities[i].index());
                     batch_order_.emplace_back_unchecked(i);
-                    batch_order_tmp_.emplace_back_unchecked(0);
+                    batch_order_tmp_.emplace_back_unchecked(size_t{0});
                 }
                 radix_sort_indices(batch_order_.data(), batch_keys_.data(), count, batch_order_tmp_.data());
                 for (size_t i = 1; i < count; ++i)
@@ -1311,6 +1379,15 @@ private:
         }
 
         sparse_reserve_(max_index + 1);
+        if (max_index >= sparse_cap_) [[unlikely]]
+        {
+            result.write(false, om_err_out_of_memory, "single_class_set::add_batch(): sparse grow failed", msg::warn, msg::here());
+            if (!result)
+            {
+                error = result;
+            }
+            return false;
+        }
         if (max_index >= sparse_size_)
             sparse_size_ = max_index + 1;
 
@@ -1319,12 +1396,26 @@ private:
         if (all_new) [[likely]]
         {
             size_t dense_start = dense_.size();
-            live_count_ += count;
+            if (count > static_cast<size_t>(-1) - dense_start || count > static_cast<size_t>(-1) - pool->size()) [[unlikely]]
+            {
+                result.write(false, om_err_capacity_exceeded, "single_class_set::add_batch(): count overflow", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                    return false;
+                }
+                return false;
+            }
             dense_.increase_capacity(dense_start + count);
             versions_.increase_capacity(dense_start + count);
             pool->increase_capacity(pool->size() + count);
+            if (!add_capacity_ready_(dense_start + count, static_cast<size_t>(max_index) + 1, pool, error)) [[unlikely]]
+            {
+                return false;
+            }
             typed_pool_data_ = pool->data();
             bump_pool_version();
+            live_count_ += count;
 
             for (size_t i = 0; i < count; ++i)
             {
@@ -1373,6 +1464,10 @@ private:
             {
                 dense<DT> temp_components;
                 temp_components.increase_capacity(count);
+                if (temp_components.capacity() < count) [[unlikely]]
+                {
+                    return false;
+                }
                 if (sequential) [[likely]]
                 {
                     for (size_t i = 0; i < count; ++i)
@@ -1398,7 +1493,7 @@ private:
             if (track_changes_enabled_) [[likely]]
             {
                 entity_change_tracking_.increase_capacity(entity_change_tracking_.size() + count);
-                for (size_t i = 0; i < count; ++i)
+                for (size_t i = 0; i < count && entity_change_tracking_.size() < entity_change_tracking_.capacity(); ++i)
                 {
                     entity_change_tracking_.emplace_back_unchecked(change_tracking_entry{
                         static_cast<uint32_t>(++global_change_counter_),
@@ -1412,6 +1507,10 @@ private:
             dense<uint32_t> exist_positions;
             new_positions.increase_capacity(count);
             exist_positions.increase_capacity(count);
+            if (new_positions.capacity() < count || exist_positions.capacity() < count) [[unlikely]]
+            {
+                return false;
+            }
             for (size_t i = 0; i < count; ++i)
             {
                 const entity& e = entities[i];
@@ -1427,11 +1526,14 @@ private:
 
             if (new_count > 0)
             {
-                live_count_ += new_count;
                 size_t dense_old = dense_.size();
                 dense_.increase_capacity(dense_old + new_count);
                 versions_.increase_capacity(dense_old + new_count);
                 pool->increase_capacity(pool->size() + new_count);
+                if (!add_capacity_ready_(dense_old + new_count, static_cast<size_t>(max_index) + 1, pool, error)) [[unlikely]]
+                {
+                    return false;
+                }
                 typed_pool_data_ = pool->data();
                 bump_pool_version();
 
@@ -1441,6 +1543,10 @@ private:
                 new_entity_indices.increase_capacity(new_count);
                 new_entity_versions.increase_capacity(new_count);
                 new_components.increase_capacity(new_count);
+                if (new_entity_indices.capacity() < new_count || new_entity_versions.capacity() < new_count || new_components.capacity() < new_count) [[unlikely]]
+                {
+                    return false;
+                }
                 for (size_t j = 0; j < new_count; ++j)
                 {
                     size_t i = new_positions[j];
@@ -1456,6 +1562,7 @@ private:
                     pool->append_bulk_move(new_components.data(), new_count);
                 else
                     pool->append_bulk(new_components.data(), new_count);
+                live_count_ += new_count;
 
                 for (size_t j = 0; j < new_count; ++j)
                 {
@@ -1597,6 +1704,16 @@ public:
         }
 
         auto* pool = get_typed_pool<DT>();
+        if (pool == nullptr) [[unlikely]]
+        {
+            result.write(false, type_id_ != tid ? om_err_type_mismatch : om_err_out_of_memory, "single_class_set::add(): typed pool unavailable", msg::warn, msg::here());
+            if (!result)
+            {
+                error = result;
+                return false;
+            }
+            return false;
+        }
 
         // fast path: 末尾追加
         //   不变量: sparse_size_ == 已初始化槽位数, e.index() == sparse_size_ 时可直接写
@@ -1614,7 +1731,28 @@ public:
                 typed_pool_data_ = pool->data();
                 bump_pool_version();
             }
+            if (dense_.capacity() <= dense_.size() || versions_.capacity() <= versions_.size() ||
+                pool->capacity() <= pool->size()) [[unlikely]]
+            {
+                result.write(false, om_err_out_of_memory, "single_class_set::add(): capacity grow failed", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                    return false;
+                }
+                return false;
+            }
             sparse_reserve_(sparse_size_ + 1);
+            if (sparse_size_ >= sparse_cap_) [[unlikely]]
+            {
+                result.write(false, om_err_out_of_memory, "single_class_set::add(): sparse grow failed", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                    return false;
+                }
+                return false;
+            }
             sparse_[e.index()] = sparse_entry{dense_idx, e.version()};
             sparse_size_ = static_cast<size_t>(e.index()) + 1;
             dense_.emplace_back_unchecked(e.index());
@@ -1623,7 +1761,7 @@ public:
             ++live_count_;
             ++version_;
             if (track_changes_enabled_) [[likely]] {
-                entity_change_tracking_.emplace_back_unchecked(
+                entity_change_tracking_.emplace_back(
                     change_tracking_entry{(uint32_t)++global_change_counter_, (uint32_t)++global_added_counter_});
             }
             if (on_add_) [[unlikely]] on_add_(e, &(*pool)[dense_idx], on_add_data_);
@@ -1668,6 +1806,19 @@ public:
         }
         else
         {
+            if (e.index() >= sparse_cap_) [[unlikely]]
+            {
+                sparse_reserve_(static_cast<size_t>(e.index()) + 1);
+                if (e.index() >= sparse_cap_) [[unlikely]]
+                {
+                    result.write(false, om_err_out_of_memory, "single_class_set::add(): sparse grow failed", msg::warn, msg::here());
+                    if (!result)
+                    {
+                        error = result;
+                    }
+                    return false;
+                }
+            }
             // 复用软删除死槽: 阻止 remove→add 循环下的尾部无限增长
             const uint32_t reuse = pop_free_slot_();
             if (reuse != dense_invalid) [[unlikely]]
@@ -1710,23 +1861,35 @@ public:
                 }
                 return true;
             }
-            dense_.emplace_back(e.index());
-            dense_idx = static_cast<uint32_t>(dense_.size() - 1);
-            ver = e.version();
-            versions_.emplace_back(ver);
-            // 优化: se != nullptr 表示槽位已在容量内 (如 hard_remove 后复用 slot)
-            //   直接赋值 8B sparse_entry, 免去 sparse_reserve_ 分支
-            //   se == nullptr 表示 idx 超出当前容量, 需 sparse_set_at 扩容
-            if (se) [[likely]]
+            const size_t old_dense_sz = dense_.size();
+            if (e.index() >= sparse_cap_) [[unlikely]]
             {
-                sparse_[e.index()] = {dense_idx, ver};
+                sparse_reserve_(static_cast<size_t>(e.index()) + 1);
             }
-            else
+            dense_.increase_capacity(old_dense_sz + 1);
+            versions_.increase_capacity(old_dense_sz + 1);
+            pool->increase_capacity(old_dense_sz + 1);
+            if (e.index() >= sparse_cap_ || dense_.capacity() < old_dense_sz + 1 ||
+                versions_.capacity() < old_dense_sz + 1 || pool->capacity() < old_dense_sz + 1) [[unlikely]]
             {
-                sparse_set_at(e.index(), dense_idx, ver);
+                result.write(false, om_err_out_of_memory, "single_class_set::add(): capacity grow failed", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                }
+                return false;
+            }
+            dense_idx = static_cast<uint32_t>(old_dense_sz);
+            dense_.emplace_back_unchecked(e.index());
+            ver = e.version();
+            versions_.emplace_back_unchecked(ver);
+            sparse_[e.index()] = sparse_entry{dense_idx, ver};
+            if (e.index() >= sparse_size_)
+            {
+                sparse_size_ = static_cast<size_t>(e.index()) + 1;
             }
             void* old_pool_data = typed_pool_data_;
-            pool->emplace_back(std::forward<T>(object));
+            pool->emplace_back_unchecked(std::forward<T>(object));
             ++live_count_;
             if (pool->data() != old_pool_data) [[unlikely]]
             {
@@ -1822,6 +1985,16 @@ public:
         }
 
         auto* dp = static_cast<def_pool_t*>(typed_pool_);
+        if (dp == nullptr) [[unlikely]]
+        {
+            result.write(false, om_err_out_of_memory, "single_class_set::add_def(): pool null", msg::warn, msg::here());
+            if (!result)
+            {
+                error = result;
+                return false;
+            }
+            return false;
+        }
 
         // fast path: 末尾追加 (同 add<T>)
         if (e.index() == sparse_size_ && free_dense_.empty()) [[likely]]
@@ -1862,6 +2035,16 @@ public:
                 bump_pool_version();
             }
             sparse_reserve_(sparse_size_ + 1);
+            if (sparse_size_ >= sparse_cap_ || dense_.capacity() <= dense_.size() || versions_.capacity() <= versions_.size()) [[unlikely]]
+            {
+                result.write(false, om_err_out_of_memory, "single_class_set::add_def(): capacity grow failed", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                    return false;
+                }
+                return false;
+            }
             sparse_[e.index()] = sparse_entry{dense_idx, e.version()};
             sparse_size_ = static_cast<size_t>(e.index()) + 1;
             dense_.emplace_back_unchecked(e.index());
@@ -1871,7 +2054,7 @@ public:
             ++live_count_;
             ++version_;
             if (track_changes_enabled_) [[likely]] {
-                entity_change_tracking_.emplace_back_unchecked(
+                entity_change_tracking_.emplace_back(
                     change_tracking_entry{(uint32_t)++global_change_counter_, (uint32_t)++global_added_counter_});
             }
             if (on_add_) [[unlikely]] on_add_(e, dp->element(dense_idx), on_add_data_);
@@ -1942,10 +2125,21 @@ public:
                 }
                 return true;
             }
+            const size_t old_dense_sz = dense_.size();
             dense_.emplace_back(e.index());
-            dense_idx = static_cast<uint32_t>(dense_.size() - 1);
             ver = e.version();
             versions_.emplace_back(ver);
+            if (dense_.size() != old_dense_sz + 1 || versions_.size() != old_dense_sz + 1) [[unlikely]]
+            {
+                result.write(false, om_err_out_of_memory, "single_class_set::add_def(): capacity grow failed", msg::warn, msg::here());
+                if (!result)
+                {
+                    error = result;
+                    return false;
+                }
+                return false;
+            }
+            dense_idx = static_cast<uint32_t>(old_dense_sz);
             if (se) [[likely]]
             {
                 sparse_[e.index()] = {dense_idx, ver};
@@ -2025,7 +2219,8 @@ public:
             return nullptr;
         }
         const uint32_t d = hot_lookup_fill_(e, position_epoch_);
-        return d == dense_invalid ? nullptr : &(*get_typed_pool<T>())[d];
+        auto* pool = get_typed_pool<T>();
+        return (pool != nullptr && d < pool->size()) ? &(*pool)[d] : nullptr;
     }
 
     template <typename T>
@@ -2034,7 +2229,8 @@ public:
         if (!e.is_valid() || type_id_ != type_id::get_type_id<T>()) [[unlikely]]
             return nullptr;
         const uint32_t d = hot_lookup_(e, position_epoch_);
-        return d == dense_invalid ? nullptr : &(*get_typed_pool<T>())[d];
+        const auto* pool = get_typed_pool<T>();
+        return (pool != nullptr && d < pool->size()) ? &(*pool)[d] : nullptr;
     }
 
     // 信任路径: 跳过类型检查 (调用方保证类型匹配), 经缓存的 typed_pool_data_ 寻址
@@ -2121,7 +2317,10 @@ public:
         const uint32_t dense = sparse_dense_at(e.index());
         if (dense == dense_invalid) [[unlikely]]
             return;
-        LCF_PREFETCH_R(&(*get_typed_pool<T>())[dense]);
+        auto* pool = get_typed_pool<T>();
+        if (pool == nullptr || dense >= pool->size()) [[unlikely]]
+            return;
+        LCF_PREFETCH_R(&(*pool)[dense]);
     }
 
     template <typename T>
@@ -2143,6 +2342,11 @@ public:
         }
 
         auto* pool = get_typed_pool<T>();
+        if (pool == nullptr) [[unlikely]]
+        {
+            for (size_t i = 0; i < count; ++i) results[i] = nullptr;
+            return;
+        }
 
         constexpr size_t chunk = 16;
 #if LCF_MINIMAL_STACK
@@ -2860,7 +3064,7 @@ public:
     {
         if (entries == 0 || (entries & (entries - 1)) != 0) [[unlikely]]
         {
-            assert(false && "set_hot_set_capacity(): entries must be power of two");
+            (void)::report_error(om_err_invalid_argument, ::om_error_site{"single_class_set::set_hot_set_capacity", "power_of_two", entries, std::source_location::current()});
             return;
         }
         hot_set_release_();

@@ -377,7 +377,7 @@ public:
         free_list_head_ = node[0];
         auto* control = static_cast<chunk_control*>(node[1]);
         const size_t idx = static_cast<size_t>(
-            (static_cast<uint8_t*>(p) - control->data) / block_size_);
+            static_cast<size_t>(static_cast<uint8_t*>(p) - control->data) / block_size_);
         bit_set(control, idx, blocks_per_chunk_);
         --free_blocks_;
         live_bytes_ += block_size_;

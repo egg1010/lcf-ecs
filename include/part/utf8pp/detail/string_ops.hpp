@@ -116,7 +116,11 @@
             + match_count * new_str.byte_size_
             - match_count * old_str.byte_size_;
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
+        if (!new_data)
+        {
+            memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
+            return *this;
+        }
         size_t write_pos = 0;
         size_t cur_cp = 0;
         for (size_t m = 0; m < match_count; ++m)
@@ -217,7 +221,11 @@
 
         size_t new_byte_size = byte_size_ + matches * (new_len - old_len);
         char* new_data = static_cast<char*>(utf8pp_alloc(new_byte_size + 1));
-        if (!new_data) memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
+        if (!new_data)
+        {
+            memory::handle_oom(new_byte_size + 1, "utf8pp::replace_all");
+            return *this;
+        }
         uint8_t* w = reinterpret_cast<uint8_t*>(new_data);
         const uint8_t* p = base;
         const uint8_t* end = base + byte_size_;
@@ -301,7 +309,7 @@
         while (i > 0)
         {
             --i;
-            if (!is_space_cp(cp_at_byte(cp_offsets_[i]))) break;
+            if (!is_space_cp(cp_at_byte(cp_byte_offset_checked(i)))) break;
         }
         if (i + 1 < cp_count_) erase(i + 1, cp_count_ - i - 1);
         return *this;

@@ -13,7 +13,7 @@ header: "part/class_pool.hpp"
 ---
 A container supporting both dense and sparse storage modes, aimed at sparse scenarios (element management with holes). For dense scenarios use `dense<T>`.
 
-> Note: on allocation/growth failure, an OOM diagnostic (error code `out_of_memory`) is printed, the registered OOM hook is notified, and then the program terminates.
+> Note: allocation/growth failure never terminates the program or prints a diagnostic. It reports error code `out_of_memory`, notifies any registered OOM hook (`memory::set_oom_hook`) and global error hook (`::set_om_error_hook`), and updates `last_om_error()`. A failed insert/growth operation takes no effect and previously stored valid data stays usable.
 
 **Two modes:**
 

@@ -11,7 +11,7 @@ order: 0
 icon:
 header: "part/utf8pp/utf8pp.hpp"
 ---
-Global namespace. Core interfaces are `noexcept`; mutating operations are also `noexcept` (when a required growth allocation fails they go through the unified OOM handling: an OOM diagnostic with error code `out_of_memory` is printed, the registered OOM hook is notified, and then the program terminates).
+Global namespace. Core interfaces are `noexcept`; mutating operations are also `noexcept` (when a required growth allocation fails they do not terminate: they report `out_of_memory`, notify registered OOM and global error hooks, and update `last_om_error()`, leaving the original content unchanged).
 
 The module is split into three layers:
 

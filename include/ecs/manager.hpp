@@ -107,6 +107,12 @@ class component_storage
 {
     dense<single_class_set*> sets_;
 
+    [[nodiscard]] static single_class_set& fallback_set() noexcept
+    {
+        static single_class_set dummy{};
+        return dummy;
+    }
+
     void release_() noexcept
     {
         for (size_t i = 0; i < sets_.size(); ++i)
@@ -152,25 +158,66 @@ public:
         auto* set = new (std::nothrow) single_class_set();
         if (set == nullptr) [[unlikely]]
         {
-            std::abort();
+            (void)::report_error(om_err_out_of_memory, ::om_error_site{"component_storage::emplace_back", "single_class_set", sizeof(single_class_set), std::source_location::current()});
+            return fallback_set();
         }
+        const size_t before = sets_.size();
         sets_.emplace_back(set);
+        if (sets_.size() == before) [[unlikely]]
+        {
+            delete set;
+            (void)::report_error(om_err_out_of_memory, ::om_error_site{"component_storage::emplace_back", "sets_", sizeof(single_class_set*), std::source_location::current()});
+            return fallback_set();
+        }
         return *set;
     }
 
     [[nodiscard]] single_class_set& back() noexcept
     {
-        return *sets_.back();
+        if (sets_.size() == 0) [[unlikely]]
+        {
+            (void)::report_error(om_err_out_of_range, ::om_error_site{"component_storage::back", nullptr, 0, std::source_location::current()});
+            return fallback_set();
+        }
+        single_class_set* set = sets_[sets_.size() - 1];
+        if (set == nullptr) [[unlikely]]
+        {
+            (void)::report_error(om_err_null_pointer, ::om_error_site{"component_storage::back", nullptr, sets_.size() - 1, std::source_location::current()});
+            return fallback_set();
+        }
+        return *set;
     }
 
     [[nodiscard]] single_class_set& operator[](size_t index) noexcept
     {
-        return *sets_[index];
+        if (index >= sets_.size()) [[unlikely]]
+        {
+            (void)::report_error(om_err_out_of_range, ::om_error_site{"component_storage::operator[]", nullptr, index, std::source_location::current()});
+            return fallback_set();
+        }
+        single_class_set* set = sets_[index];
+        if (set == nullptr) [[unlikely]]
+        {
+            (void)::report_error(om_err_null_pointer, ::om_error_site{"component_storage::operator[]", nullptr, index, std::source_location::current()});
+            return fallback_set();
+        }
+        return *set;
     }
 
     [[nodiscard]] const single_class_set& operator[](size_t index) const noexcept
     {
-        return *sets_[index];
+        if (index >= sets_.size()) [[unlikely]]
+        {
+            (void)::report_error(om_err_out_of_range, ::om_error_site{"component_storage::operator[]", nullptr, index, std::source_location::current()});
+            return fallback_set();
+        }
+        const single_class_set* set = sets_[index];
+        if (set == nullptr) [[unlikely]]
+        {
+            (void)::report_error(om_err_null_pointer, ::om_error_site{"component_storage::operator[]", nullptr, index, std::source_location::current()});
+            return fallback_set();
+        }
+        return *set;
     }
 };
 
@@ -360,11 +407,14 @@ private:
 
     void ensure_type_exists(int type_id) noexcept
     {
+        if (type_id < 0) [[unlikely]] return;
         if (type_id >= static_cast<int>(components_c_.size())) [[unlikely]]
         {
-            for (int i = static_cast<int>(components_c_.size()); i <= type_id; ++i)
+            for (size_t i = components_c_.size(); i <= static_cast<size_t>(type_id); ++i)
             {
+                const size_t before = components_c_.size();
                 components_c_.emplace_back();
+                if (components_c_.size() == before) [[unlikely]] return;
                 single_class_set& new_set = components_c_.back();
                 new_set.track_changes_enabled_ = track_changes_enabled_default_;
                 if (default_component_capacity_ > 0)
@@ -376,9 +426,11 @@ private:
         }
         if (type_id >= static_cast<int>(component_metas_.size())) [[unlikely]]
         {
-            for (int i = static_cast<int>(component_metas_.size()); i <= type_id; ++i)
+            for (size_t i = component_metas_.size(); i <= static_cast<size_t>(type_id); ++i)
             {
+                const size_t before = component_metas_.size();
                 component_metas_.emplace_back();
+                if (component_metas_.size() == before) [[unlikely]] return;
             }
         }
     }
@@ -386,15 +438,16 @@ private:
     // 组件元数据填充 (size + 掩码块预留); 模板轨道 (sizeof(T)) 与 def 轨道 (type_def::size) 共用
     void fill_component_meta(int type_id, size_t comp_size) noexcept
     {
-        if (type_id < static_cast<int>(component_metas_.size()) &&
-            component_metas_[type_id].size != 0) [[likely]]
+        if (type_id >= 0 && type_id < static_cast<int>(component_metas_.size()) &&
+            component_metas_[static_cast<size_t>(type_id)].size != 0) [[likely]]
         {
             return;
         }
         ensure_type_exists(type_id);
-        if (component_metas_[type_id].size == 0) [[unlikely]]
+        if (type_id < 0 || type_id >= static_cast<int>(component_metas_.size())) [[unlikely]] return;
+        if (component_metas_[static_cast<size_t>(type_id)].size == 0) [[unlikely]]
         {
-            component_metas_[type_id].size = comp_size;
+            component_metas_[static_cast<size_t>(type_id)].size = comp_size;
             const uint32_t block = type_id::mask_block_of(type_id);
             if (block >= entity_manager_.num_mask_blocks())
                 entity_manager_.preallocate_mask_blocks(block + 1);
@@ -406,9 +459,10 @@ private:
     {
         const int tid = type_id::get_type_id<T>();
         fill_component_meta(tid, sizeof(T));
-        if (!component_metas_[tid].clone_component)
+        if (tid < 0 || tid >= static_cast<int>(component_metas_.size())) [[unlikely]] return;
+        if (!component_metas_[static_cast<size_t>(tid)].clone_component)
         {
-            component_metas_[tid].clone_component =
+            component_metas_[static_cast<size_t>(tid)].clone_component =
                 [](manager& m, int, entity src, entity dst) noexcept -> bool {
                     if constexpr (std::is_copy_constructible_v<T>)
                     {
@@ -421,9 +475,9 @@ private:
                     }
                 };
         }
-        if (!component_metas_[tid].transfer_component)
+        if (!component_metas_[static_cast<size_t>(tid)].transfer_component)
         {
-            component_metas_[tid].transfer_component =
+            component_metas_[static_cast<size_t>(tid)].transfer_component =
                 [](manager& src_mgr, manager& dst_mgr, int, entity src, entity dst) noexcept -> bool {
                     if constexpr (std::is_copy_constructible_v<T>)
                     {
@@ -448,16 +502,17 @@ private:
         const type_def* d = type_id::get_type_def(def_id);
         if (!d) [[unlikely]] return;
         fill_component_meta(def_id, d->size);
-        if (!component_metas_[def_id].clone_component)
+        if (def_id < 0 || def_id >= static_cast<int>(component_metas_.size())) [[unlikely]] return;
+        if (!component_metas_[static_cast<size_t>(def_id)].clone_component)
         {
-            component_metas_[def_id].clone_component =
+            component_metas_[static_cast<size_t>(def_id)].clone_component =
                 [](manager& m, int t, entity src, entity dst) noexcept -> bool {
                     return m.clone_def_component_(t, src, dst);
                 };
         }
-        if (!component_metas_[def_id].transfer_component)
+        if (!component_metas_[static_cast<size_t>(def_id)].transfer_component)
         {
-            component_metas_[def_id].transfer_component =
+            component_metas_[static_cast<size_t>(def_id)].transfer_component =
                 [](manager& src_mgr, manager& dst_mgr, int t, entity src, entity dst) noexcept -> bool {
                     single_class_set* set = src_mgr.get_single_class_set_by_id(t);
                     if (!set) [[unlikely]] return false;
@@ -546,7 +601,7 @@ private:
             }
             else
             {
-                commit_add(entitys, type_id, added.dense_index, components_c_[type_id]);
+                commit_add(entitys, type_id, added.dense_index, components_c_[static_cast<size_t>(type_id)]);
             }
         }
         return true;
@@ -584,7 +639,7 @@ private:
                     copied = false;
                     return;
                 }
-                const auto clone_fn = component_metas_[type].clone_component;
+                const auto clone_fn = component_metas_[static_cast<size_t>(type)].clone_component;
                 if (!clone_fn || !clone_fn(*this, type, source, dst))
                 {
                     copied = false;
@@ -612,7 +667,7 @@ private:
             [&](uint32_t block_idx, uint32_t bit_offset) {
                 const int type_id = type_id::mask_type_of(block_idx, bit_offset);
                 if (type_id >= static_cast<int>(components_c_.size())) [[unlikely]] return;
-                single_class_set& set = components_c_[type_id];
+                single_class_set& set = components_c_[static_cast<size_t>(type_id)];
                 if (!set.on_remove_)
                 {
                     push_comp_signal(1, entitys.index(), static_cast<uint32_t>(type_id));
@@ -727,7 +782,7 @@ public:
             return false;
         }
         add_result added{};
-        if (!components_c_[type_id].add_impl(entitys, std::forward<T>(component), error, &added))
+        if (!components_c_[static_cast<size_t>(type_id)].add_impl(entitys, std::forward<T>(component), error, &added))
         {
             return false;
         }
@@ -739,7 +794,7 @@ public:
             }
             else
             {
-                commit_add(entitys, type_id, added.dense_index, components_c_[type_id]);
+                commit_add(entitys, type_id, added.dense_index, components_c_[static_cast<size_t>(type_id)]);
             }
         }
         return true;
@@ -761,7 +816,7 @@ public:
         ensure_type_exists(type_id);
 
         // 迭代期逐项延迟 (批量 add 会 realloc 池→UAF); add_impl 自延迟并跳过 commit
-        if (components_c_[type_id].get_iteration_depth() > 0)
+        if (components_c_[static_cast<size_t>(type_id)].get_iteration_depth() > 0)
         {
             operating_message first_error;
             bool has_error = false;
@@ -797,11 +852,11 @@ public:
 
         if (all_alive)
         {
-            if (!components_c_[type_id].add_batch_impl(entities, components, error))
+            if (!components_c_[static_cast<size_t>(type_id)].add_batch_impl(entities, components, error))
             {
                 return false;
             }
-            single_class_set& set = components_c_[type_id];
+            single_class_set& set = components_c_[static_cast<size_t>(type_id)];
             for (const entity e : entities)
             {
                 commit_add(e, type_id, set.sparse_dense_at(e.index()), set);
@@ -1055,7 +1110,7 @@ public:
         {
             return nullptr;
         }
-        return &components_c_[type_id];
+        return &components_c_[static_cast<size_t>(type_id)];
     }
 
     template <typename T>
@@ -1064,7 +1119,7 @@ public:
         using DecayedT = std::decay_t<T>;
         int type_id = type_id::get_type_id<DecayedT>();
         if (type_id >= static_cast<int>(components_c_.size())) [[unlikely]] return nullptr;
-        return &components_c_[type_id];
+        return &components_c_[static_cast<size_t>(type_id)];
     }
 
     template <typename T>
@@ -1073,7 +1128,8 @@ public:
         using DecayedT = std::decay_t<T>;
         int type_id = type_id::get_type_id<DecayedT>();
         ensure_type_exists(type_id);
-        components_c_[type_id].increase_capacity(capacity);
+        if (type_id < 0 || type_id >= static_cast<int>(components_c_.size())) [[unlikely]] return;
+        components_c_[static_cast<size_t>(type_id)].increase_capacity(capacity);
     }
 
     template <typename T>
@@ -1303,7 +1359,7 @@ public:
     {
         if (type_id < 0 || type_id >= static_cast<int>(component_metas_.size())) [[unlikely]]
             return nullptr;
-        return &component_metas_[type_id];
+        return &component_metas_[static_cast<size_t>(type_id)];
     }
 
     template <typename T>
@@ -1532,7 +1588,7 @@ public:
         }
         if (tid < static_cast<int>(components_c_.size())) [[likely]]
         {
-            single_class_set& set = components_c_[tid];
+            single_class_set& set = components_c_[static_cast<size_t>(tid)];
             auto& indices = set.get_entity_indices();
             for (size_t i = 0; i < indices.size(); ++i)
             {
@@ -1700,7 +1756,7 @@ public:
         ensure_type_exists(type);
 
         // 迭代期逐项延迟 (批量 add 会 realloc 池→UAF); add_impl 自延迟并跳过 commit
-        if (components_c_[type].get_iteration_depth() > 0)
+        if (components_c_[static_cast<size_t>(type)].get_iteration_depth() > 0)
         {
             operating_message first_error;
             bool has_error = false;
@@ -1731,7 +1787,7 @@ public:
 
         if (all_alive)
         {
-            single_class_set& set = components_c_[type];
+            single_class_set& set = components_c_[static_cast<size_t>(type)];
             operating_message error;
             auto get_component = [&component](size_t) noexcept -> DecayedT {
                 return component;
@@ -2601,14 +2657,14 @@ public:
     {
         if (type_id < 0 || type_id >= static_cast<int>(components_c_.size())) [[unlikely]]
             return nullptr;
-        return &components_c_[type_id];
+        return &components_c_[static_cast<size_t>(type_id)];
     }
 
     [[nodiscard]] const single_class_set* get_single_class_set_by_id(int type_id) const noexcept
     {
         if (type_id < 0 || type_id >= static_cast<int>(components_c_.size())) [[unlikely]]
             return nullptr;
-        return &components_c_[type_id];
+        return &components_c_[static_cast<size_t>(type_id)];
     }
 
     // === 运行期 def 组件 (type_id::register_type_def 注册的类型) ===
@@ -2639,7 +2695,7 @@ public:
             return true;
         }
         register_def_component_meta(def_id);
-        single_class_set& set = components_c_[def_id];
+        single_class_set& set = components_c_[static_cast<size_t>(def_id)];
         const bool had_component = set.sparse_version_at(entitys.index()) == entitys.version();
         if (!set.add_def_impl(entitys, def_id, *d, data, error))
         {
@@ -3032,7 +3088,7 @@ public:
                         ok = false;
                         return;
                     }
-                    const auto transfer = other.component_metas_[type].transfer_component;
+                    const auto transfer = other.component_metas_[static_cast<size_t>(type)].transfer_component;
                     if (!transfer || !transfer(other, *this, type, src, dst))
                     {
                         ok = false;

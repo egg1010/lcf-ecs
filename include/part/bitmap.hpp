@@ -228,7 +228,16 @@ private:
         bit_count_ = other.bit_count_;
         if (other.data_ != nullptr)
         {
-            data_ = bitmap_detail::allocate_words<word_type>(other.capacity_words_);
+            word_type* fresh = bitmap_detail::allocate_words<word_type>(other.capacity_words_);
+            if (fresh == nullptr)
+            {
+                data_ = nullptr;
+                capacity_words_ = inline_capacity;
+                bit_count_ = 0;
+                inline_words_.fill(0);
+                return;
+            }
+            data_ = fresh;
             capacity_words_ = other.capacity_words_;
             bitmap_detail::copy_words(data_, other.data_, other.word_count());
         }
@@ -248,6 +257,10 @@ private:
         }
         const std::size_t old_words = word_count();
         word_type* fresh = bitmap_detail::allocate_words<word_type>(new_capacity_words);
+        if (fresh == nullptr)
+        {
+            return;
+        }
         bitmap_detail::copy_words(fresh, data_ptr(), old_words);
         if (data_ != nullptr)
         {
@@ -328,10 +341,19 @@ public:
     void resize(std::size_t new_bit_count) noexcept
     {
         const std::size_t old_words = word_count();
-        const std::size_t new_words = words_for_bits(new_bit_count);
+        std::size_t new_words = words_for_bits(new_bit_count);
         if (new_words > capacity_words_)
         {
             grow_to(new_words);
+            if (new_words > capacity_words_)
+            {
+                const std::size_t max_bits = capacity_words_ * bits_per_word;
+                if (new_bit_count > max_bits)
+                {
+                    new_bit_count = max_bits;
+                }
+                new_words = words_for_bits(new_bit_count);
+            }
         }
         if (new_words > old_words)
         {
@@ -369,6 +391,10 @@ public:
         if (need < capacity_words_)
         {
             word_type* fresh = bitmap_detail::allocate_words<word_type>(need);
+            if (fresh == nullptr)
+            {
+                return;
+            }
             bitmap_detail::copy_words(fresh, data_, need);
             bitmap_detail::free_words(data_);
             data_ = fresh;
@@ -1351,12 +1377,13 @@ inline Word* allocate_words(std::size_t count) noexcept
     {
         return nullptr;
     }
-    const std::size_t bytes = count * sizeof(Word);
-    void* raw = bitmap_allocator().acquire(bytes);
-    if (raw == nullptr)
-    {
-        memory::handle_oom(bytes, "bitmap::allocate");
-    }
+        const std::size_t bytes = count * sizeof(Word);
+        void* raw = bitmap_allocator().acquire(bytes);
+        if (raw == nullptr)
+        {
+            memory::handle_oom(bytes, "bitmap::allocate");
+            return nullptr;
+        }
     std::memset(raw, 0, bytes);
     return static_cast<Word*>(raw);
 }

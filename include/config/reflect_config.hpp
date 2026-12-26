@@ -1,11 +1,16 @@
 #pragma once
 
-// 反射模块配置
-// 用户可在包含反射头文件前覆盖这些宏
+// 聚合自动展开默认探测字段数 (可用 -DREFLECT_MAX_FIELDS=N 或在此覆盖, 允许 1..1024 任意整数)
+#ifndef REFLECT_MAX_FIELDS
+#define REFLECT_MAX_FIELDS 256
+#endif
 
-// === 聚合类型自动遍历字段数上限 ===
-// 仅影响 add_aggregate_type 的编译期字段探测与展开, 不限制显式注册字段总数
-// 必须是 16/32/64/128/256 之一
-#if !defined(REFLECT_MAX_FIELDS)
-#  define REFLECT_MAX_FIELDS 64
+// 聚合结构化绑定阶梯展开的硬上限 (与 REFLECT_MAX_FIELDS 解耦, 不得超过生成宏阶梯容量)
+#ifndef LCF_REFLECT_AGGREGATE_HARD_MAX
+#define LCF_REFLECT_AGGREGATE_HARD_MAX 1024
+#endif
+
+// 继承链递归查找字段/方法的最大深度保护
+#ifndef LCF_REFLECT_MAX_INHERITANCE_DEPTH
+#define LCF_REFLECT_MAX_INHERITANCE_DEPTH 128
 #endif

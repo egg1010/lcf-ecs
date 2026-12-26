@@ -20,7 +20,9 @@ Different macros take effect in different ways:
 | Macro | Default | File | How to set |
 |------|---------|------|------------|
 | `LCF_MINIMAL_STACK` | `0` | `config/ecs_config.hpp` | `#define` before including headers (or pass `-DLCF_MINIMAL_STACK=1`) |
-| `REFLECT_MAX_FIELDS` | `64` | `config/reflect_config.hpp` | `#define` before including reflection headers (or via compiler flags) |
+| `REFLECT_MAX_FIELDS` | `256` | `config/reflect_config.hpp` | `#define` before including reflection headers |
+| `LCF_REFLECT_AGGREGATE_HARD_MAX` | `1024` | `config/reflect_config.hpp` | `#define` before including reflection headers |
+| `LCF_REFLECT_MAX_INHERITANCE_DEPTH` | `128` | `config/reflect_config.hpp` | `#define` before including reflection headers |
 | `UTF8PP_USE_LAYERED_ALLOCATOR` | Defined | `config/utf8pp_config.hpp` | Edit the `#define` line in that config file (comment/uncomment) |
 | `VOID_ANY_ENABLE_SSO` | Defined | `config/void_any_config.hpp` | Edit the `#define` line in that config file (comment/uncomment) |
 | `VOID_ANY_USE_LAYERED_ALLOCATOR` | Defined | `config/void_any_config.hpp` | Edit the `#define` line in that config file (comment/uncomment) |
@@ -42,14 +44,26 @@ Goal: reduce stack usage as far as possible.
 #include "ecs/manager.hpp"
 ```
 
-## Reflection aggregate probe limit (REFLECT_MAX_FIELDS)
+## Reflection configuration (reflect_config.hpp)
 
-- Allowed values: `16`, `32`, `64`, `128`, `256` (default `64`).
-- Affects only automatic field-count probing in `add_aggregate_type<T>()`; explicit field registration (`add_field` / `add_fields`) is unlimited.
-- For aggregates with more than 256 fields, register fields explicitly instead of relying on automatic probing.
+Configuration file: `include/config/reflect_config.hpp`. All three macros have defaults; to override, `#define` the macro before including any reflection header.
+
+| Macro | Default | Allowed values | Scope |
+|------|--------|----------------|-------|
+| `REFLECT_MAX_FIELDS` | `256` | Any integer in `[1, 1024]` (need not be a power of two) | Only bounds the automatic field probe in `add_aggregate_type<T>` |
+| `LCF_REFLECT_AGGREGATE_HARD_MAX` | `1024` | Integer `<= 1024` | Declared hard ceiling of the structured-binding ladder (decoupled from `REFLECT_MAX_FIELDS`) |
+| `LCF_REFLECT_MAX_INHERITANCE_DEPTH` | `128` | Positive integer | Maximum upward recursion depth for inherited field/method lookup, overload resolution, and `inheritance_view` |
+
+Key points:
+
+- `REFLECT_MAX_FIELDS` accepts any integer from `1` to `1024` (for example `200`, `300`, `512`), no longer restricted to 16/32/64/128/256. Values outside `[1, 1024]` cause a `static_assert` failure.
+- `LCF_REFLECT_AGGREGATE_HARD_MAX` defaults to `1024` and must be `<= 1024` (`static_assert(LCF_REFLECT_AGGREGATE_HARD_MAX <= 1024)` in `aggregate.hpp`). Exceeding the macro ladder ceiling fails to compile.
+- Explicit registration (`add_field` / `add_fields` / `add_field_raw` / `add_private_offsets`) and all method registration are **not limited by `REFLECT_MAX_FIELDS`**; they are bounded only by available memory.
+- When an aggregate's member count exceeds `REFLECT_MAX_FIELDS`, or it has bit-fields, raw C array members, a base class with data members, reference members, or is not default-constructible, `add_aggregate_type<T>` does not cause a hard compile error and does not fail: it registers the basic type info with **0 automatic fields**. Register fields explicitly afterwards with `add_fields` / `add_field` (after `add_type<T>()` or `add_aggregate_type<T>()`). For large aggregates needing auto-expansion above 256 members, raise `REFLECT_MAX_FIELDS` (up to 1024) or use explicit registration for arbitrary counts.
 
 ```cpp
-#define REFLECT_MAX_FIELDS 128
+#define REFLECT_MAX_FIELDS 512
+#define LCF_REFLECT_MAX_INHERITANCE_DEPTH 128
 #include "reflection/manager.hpp"
 ```
 
@@ -76,4 +90,6 @@ File: `include/config/utf8pp_config.hpp`.
 |------|--------|----------------|
 | Defining a macro after including library headers | Has no effect for that translation unit | Define before includes or via compiler options |
 | Different macro values across translation units | Inconsistent behavior | Set via compiler options globally or use consistent config files |
-| `REFLECT_MAX_FIELDS` set to an unsupported value | `static_assert` failure | Use only 16 / 32 / 64 / 128 / 256 |
+| `REFLECT_MAX_FIELDS` set to 0, negative, or above 1024 | `static_assert` failure | Use any integer in `[1, 1024]` (default 256) |
+| `LCF_REFLECT_AGGREGATE_HARD_MAX` set above 1024 | `static_assert` failure | Keep `<= 1024` (default 1024) |
+| Looking up members deeper than `LCF_REFLECT_MAX_INHERITANCE_DEPTH` | Recursion stops at the depth limit and deeper bases are not found | Keep inheritance chains within the limit, or raise the macro (default 128) |

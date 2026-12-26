@@ -19,8 +19,8 @@ Template parameters `T` (element type) and `N` (capacity, rounded up to a power 
 
 | Interface | Description |
 |------|------|
-| `ring_buffer()` | Default constructor; on allocation failure an OOM diagnostic (error code `out_of_memory`) is printed and the program terminates |
-| `explicit ring_buffer(operating_message& error, std::source_location site = std::source_location::current())` | Recoverable construction: with an OOM hook registered, allocation failure writes `om_err_out_of_memory` (error level) and keeps an empty buffer; without a hook registered, allocation failure terminates just like the default constructor |
+| `ring_buffer()` | Default constructor; on allocation failure reports `om_err_out_of_memory` without terminating and leaves an empty buffer |
+| `explicit ring_buffer(operating_message& error, std::source_location site = std::source_location::current())` | Recoverable construction: on allocation failure writes `om_err_out_of_memory` (error level) into `error` (whether or not a hook is registered) and keeps an empty buffer |
 | `ring_buffer(ring_buffer&&)` / `operator=(ring_buffer&&)` | Move construction/assignment; the source object is empty after a move |
 | `try_push(const T&)` / `try_push(T&&)` | Enqueue, rejects when full (returns false, queue unchanged) |
 | `try_emplace(args...)` | Construct in place and enqueue, rejects when full (returns nullptr) |
@@ -99,4 +99,4 @@ uint64_t dropped = buf2.dropped_count();
 | Modifying this queue inside the `visit` handler | The traversal state is corrupted | Separate viewing from modification: `visit` first, then modify |
 | Relying on the `front()` pointer being valid after `pop` | `pop` advances the read position, invalidating the pointer | Copy first or move out with `try_pop` |
 | Copy-constructing a `ring_buffer` | Not copyable | Use a move or refill |
-| Using the default constructor when allocation failure must be recoverable | The default constructor terminates the program on allocation failure | Construct with `ring_buffer(om)` and check om (register an OOM hook first) |
+| Wanting an explicit status code on allocation failure | The default constructor leaves an empty buffer on allocation failure | Construct with `ring_buffer(om)` and check `om` (written with `om_err_out_of_memory` on failure without requiring a hook) |

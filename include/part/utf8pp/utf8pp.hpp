@@ -16,6 +16,7 @@
 #include <array>
 #include <vector>
 #include <span>
+#include <type_traits>
 #include <iterator>
 #include <iostream>
 #include <limits>
@@ -561,9 +562,12 @@ struct std::formatter<utf8pp>
         if (it != end && (*it >= '0' && *it <= '9'))
         {
             int w = 0;
+            constexpr int max_w = 2147483647;
             while (it != end && *it >= '0' && *it <= '9')
             {
-                w = w * 10 + (*it - '0');
+                const int digit = *it - '0';
+                if (w > (max_w - digit) / 10) { w = max_w; }
+                else { w = w * 10 + digit; }
                 ++it;
             }
             width_ = w;
@@ -576,7 +580,14 @@ struct std::formatter<utf8pp>
             else if (*it == 'T') title_ = true;
             else if (*it == 'C') disp_w_ = true;
             else if (*it == 's') { /* default */ }
-            else std::abort(); // 非法格式说明符, 编程错误
+            else
+            {
+                // 未知格式字符: 上报后忽略并继续解析 (++it 保证不死循环)
+                if (!std::is_constant_evaluated())
+                {
+                    (void)::report_error(om_err_invalid_argument, ::om_error_site{"utf8pp::formatter", "format_spec", static_cast<unsigned char>(*it), std::source_location::current()});
+                }
+            }
             ++it;
         }
         return it;

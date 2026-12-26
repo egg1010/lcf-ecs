@@ -133,7 +133,7 @@ int main()
         bool ok = true;
         for (int i = 0; i < 5; ++i)
         {
-            position* p = mgr.get_ptr<position>(ents[i]);
+            position* p = mgr.get_ptr<position>(ents[static_cast<size_t>(i)]);
             if (!p || p->x != static_cast<float>(i)) { ok = false; }
         }
         t_check("add_batch 数值正确", ok);

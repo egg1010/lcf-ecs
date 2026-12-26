@@ -6,6 +6,15 @@
 #include <iterator>
 #include <cstring>
 
+namespace
+{
+int g_err_hook_hits = 0;
+void count_err_hook(const operating_message&, const om_error_site&, void*) noexcept
+{
+    ++g_err_hook_hits;
+}
+}
+
 #if defined(_WIN32)
 namespace
 {
@@ -79,7 +88,7 @@ struct res_item
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
-    // 子进程模式: 空容器 front/back 应 LCF_TRAP, 预期非零退出
+    // 子进程模式: 空容器 front/back 上报并返回哑元, 预期退出码 0
     if (argc > 1)
     {
         dense<int> d;
@@ -437,16 +446,26 @@ int main(int argc, char** argv)
         t_check("trivial 间隙零初始化", z.size() == 7 && z[0] == 0 && z[2] == 0 && z[3] == 5 && z[6] == 5);
     }
 
-    t_section(16, "回归: 空 front/back 终止 (子进程, D1)");
+    t_section(16, "回归: 空 front/back 上报并返回兜底 (不终止, D1)");
     {
 #if defined(_WIN32)
-        t_check("空 front 子进程非零退出", run_probe("trap-front") != 0);
-        t_check("空 back 子进程非零退出", run_probe("trap-back") != 0);
-        t_check("空 const front 子进程非零退出", run_probe("trap-cfront") != 0);
-        t_check("空 const back 子进程非零退出", run_probe("trap-cback") != 0);
-#else
-        t_check("非 Windows 跳过子进程复现", true);
+        t_check("空 front 子进程安全退出码 0", run_probe("trap-front") == 0);
+        t_check("空 back 子进程安全退出码 0", run_probe("trap-back") == 0);
+        t_check("空 const front 子进程安全退出码 0", run_probe("trap-cfront") == 0);
+        t_check("空 const back 子进程安全退出码 0", run_probe("trap-cback") == 0);
 #endif
+        const auto prev_hook = ::get_om_error_hook();
+        g_err_hook_hits = 0;
+        ::set_om_error_hook(&count_err_hook, nullptr);
+        dense<int> ed;
+        const int v1 = ed.front();
+        const int v2 = ed.back();
+        const dense<int>& ced = ed;
+        const int v3 = ced.front();
+        const int v4 = ced.back();
+        ::set_om_error_hook(prev_hook, nullptr);
+        t_check("空 front/back 不终止且返回静态兜底 0", v1 == 0 && v2 == 0 && v3 == 0 && v4 == 0);
+        t_check("空 front/back 每次均触发上报钩子", g_err_hook_hits == 4);
         dense<int> d{3, 4};
         t_check("非空 front/back 正常", d.front() == 3 && d.back() == 4);
     }

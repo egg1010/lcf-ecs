@@ -30,9 +30,9 @@ header: "part/force_inline.hpp"
 |------|------|
 | `LCF_ASSUME(cond)` | 向编译器声明 `cond` 在此路径恒成立 |
 | `LCF_UNREACHABLE()` | 标记当前路径不可到达（仅编译器提示） |
-| `LCF_TRAP()` | 主动触发调试中断 / 终止陷阱（防御性检查用） |
+| `LCF_TRAP()` | 兼容保留的空操作宏（展开为 `((void)0)`，**不触发调试中断、不产生陷阱指令、不终止程序**）；全库错误统一走 `report_error` / `operating_message` 上报与安全兜底 |
 
-> `LCF_TRAP()` 会产生实际终止行为，而 `LCF_UNREACHABLE()` 只是提示，调用前请确认条件成立。
+> 全库不 `abort`、不执行陷阱指令、不直接终止进程：`LCF_TRAP()` 仅为源码兼容保留的空宏。`LCF_UNREACHABLE()` 是编译器不可达路径优化提示（库内部未在任何路径调用它），仅可在编译期保证绝不会执行到的分支使用，不可用于运行时错误分支。
 
 ## 架构、SIMD 与预取宏
 

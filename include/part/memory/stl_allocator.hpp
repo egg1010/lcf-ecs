@@ -49,10 +49,12 @@ public:
         if (n > static_cast<size_t>(-1) / sizeof(T)) [[unlikely]]
         {
             handle_oom(n, "stl_allocator::allocate(overflow)");
+            return nullptr;
         }
         if (!pool_) [[unlikely]]
         {
             handle_oom(n * sizeof(T), "stl_allocator::allocate(null pool)");
+            return nullptr;
         }
         size_t bytes = n * sizeof(T);
         void* p = nullptr;
@@ -67,6 +69,7 @@ public:
         if (!p) [[unlikely]]
         {
             handle_oom(bytes, "stl_allocator::allocate");
+            return nullptr;
         }
         return static_cast<T*>(p);
     }

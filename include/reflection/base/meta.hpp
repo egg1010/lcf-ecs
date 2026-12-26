@@ -1,51 +1,32 @@
 #pragma once
 
 #include <array>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <memory>
-#include <new>
-#include <optional>
-#include <source_location>
-#include <string_view>
 #include <type_traits>
-#include <utility>
 
 #include "config/reflect_config.hpp"
 #include "part/dense.hpp"
-#include "part/fnv1a.hpp"
-#include "part/force_inline.hpp"
 #include "part/stable_array.hpp"
-#include "part/operating_message.hpp"
 #include "part/type/type_id.hpp"
 #include "part/type/void_any.hpp"
+#include "reflection/base/foundation.hpp"
 #include "reflection/base/invoke.hpp"
 #include "reflection/base/type_ops.hpp"
 
 // meta.hpp - 字段 / 方法 / 类型 / 枚举元数据
 // 命名空间: reflect
-
-// ============================================================================
-
-// meta.hpp - 反射元数据结构定义
-// 命名空间: reflect
-// 包含: 字段/方法/类型/枚举/属性/继承/构造 元数据
-
+// 既有字段顺序保持不变, 新增字段一律追加在结构体尾部并带默认初始化器
 
 namespace reflect {
 
-// 前向声明
+class storage;
 struct type_meta;
 
-// === 字段属性/注解 (#4) ===
+// 字段属性/注解
 struct attr_entry
 {
-    uint64_t key_hash;      // FNV-1a(key)
+    uint64_t key_hash{0};   // FNV-1a(key)
     void_any value;         // 类型擦除值
 };
 
@@ -61,70 +42,108 @@ enum class type_state : uint8_t
     retired = 2
 };
 
+// 字段访问器回调 (用于位域/引用成员/计算属性等无单一对象内偏移字段):
+// read_fn(obj, dst_val): 把字段当前值拷入 dst_value (dst_value 指向 field 类型对象);
+// write_fn(obj, src_val): 把 src_value 的值写入字段 (只读访问器可为 nullptr)。
+using field_read_func = void (*)(const void* obj, void* dst_value) noexcept;
+using field_write_func = void (*)(void* obj, const void* src_value) noexcept;
+
 // 字段元数据
+// 非数组字段 offset 相对所属类型子对象起点; 数组字段 type_id 为元素类型 id
 struct field_meta
 {
-    const char* name;           // 字段名
-    uint32_t offset;            // 相对对象起始的偏移量
-    int type_id;                // 字段类型 id (数组时为元素类型 id)
-    uint8_t flags;              // field_flag_* 位标志
-    uint8_t array_rank;         // 数组维度 (0=标量, 1~4=数组)
-    uint16_t reserved;          // 对齐填充
-    uint32_t total_elements;    // 数组总元素数 (0=非数组)
-    std::array<uint32_t, 4> extents{};  // 每维元素数 (仅前 array_rank 个有效)
-    uint32_t element_stride;    // 元素步长 (字节)
-    bool trivially_copyable;    // 字段(数组为元素)是否可平凡复制
+    const char* name{nullptr};          // 字段名 (storage 字符串池驻留, 生命周期随 storage)
+    ptrdiff_t offset{0};                // 相对所属类型子对象起始的字节偏移 (accessor 字段不用 offset)
+    int type_id{-1};                    // 字段类型 id (数组时为元素类型 id)
+    uint8_t flags{0};                   // field_flag_* 位标志
+    uint8_t pad0{0};
+    uint16_t pad1{0};
+    uint32_t array_rank{0};             // 数组维数 (0=非数组, >=1 为数组维数, 支持任意维数)
+    size_t total_elements{0};           // 数组元素总数 (0=非数组)
+    std::array<size_t, 4> extents{0, 0, 0, 0}; // 前 4 维长度内联保存 (避免 <=4 维额外分配)
+    size_t element_stride{0};           // 元素字节步长
+    bool trivially_copyable{true};      // 字段(数组为元素)是否可平凡复制
 
-    // #4 属性/注解 (动态, 默认空)
-    dense<attr_entry> attrs;
+    dense<attr_entry> attrs;            // 属性列表 (默认空)
+    dense<size_t> ext_extents{};        // 超过 4 维时的第 5 维起长度 (维度 < 5 为空)
+
+    field_read_func read_accessor{nullptr};    // 非空表示走访问器读值 (如位域/引用成员), get_ptr 不返回其地址
+    field_write_func write_accessor{nullptr};  // 非空时支持写入; 为空且 read_accessor 非空表示只读
 
     [[nodiscard]] bool is_const() const noexcept { return (flags & field_flag_const) != 0; }
     [[nodiscard]] bool is_private() const noexcept { return (flags & field_flag_private) != 0; }
+    [[nodiscard]] bool has_accessor() const noexcept { return read_accessor != nullptr; }
+    [[nodiscard]] size_t extent_at(size_t dim) const noexcept
+    {
+        if (dim >= array_rank) { return 0; }
+        if (dim < 4) { return extents[dim]; }
+        const size_t ei = dim - 4;
+        return ei < ext_extents.size() ? ext_extents[ei] : 0;
+    }
 };
 
-// === 方法参数类型 id 静态存储 (#12) ===
-// arg_type_ids 指向静态数组, 生命周期安全
+// 方法返回值类别 (method_meta::return_kind)
+inline constexpr uint8_t method_return_void = 0;
+inline constexpr uint8_t method_return_value = 1;
+inline constexpr uint8_t method_return_ref = 2;
 
 // 方法元数据
+// invoker 约定: return_kind == method_return_ref 时向 result 写入返回对象地址 (一个 void* 大小的指针值)
 struct method_meta
 {
-    const char* name;               // 方法名
-    uint8_t arg_count;              // 参数数量
-    int return_type_id;             // 返回类型 id (void = -1)
-    invoker_func invoker;           // 类型擦除调用器
-    bool is_const;                  // const 方法
-    bool is_static;                 // 静态方法
-    const int* arg_type_ids;        // #12 参数类型 id 数组 (nullptr=未设置)
-    int vtable_offset;              // #6 虚函数 vtable 偏移 (-1=非虚)
-    uint8_t fn_size;                // 指针副本字节数 (0=未存)
-    std::array<std::byte, fn_storage_size> fn_storage{};  // 成员函数指针副本
+    const char* name{nullptr};          // 方法名
+    uint32_t arg_count{0};              // 参数数量 (无 255 上限)
+    int return_type_id{-1};             // 返回类型 id (void = -1, 引用返回为被引用类型 id)
+    invoker_func invoker{nullptr};      // 类型擦除调用器
+    bool is_const{false};               // const 方法
+    bool is_static{false};              // 静态方法
+    const int* arg_type_ids{nullptr};   // 参数类型 id 数组 (静态存储生命周期, nullptr=0 参数)
+    int vtable_offset{-1};              // 虚函数 vtable 偏移 (-1=非虚)
+    uint8_t fn_size{0};                 // 指针副本字节数 (0=未存)
+    std::array<std::byte, fn_storage_size> fn_storage{}; // 成员/静态函数指针副本
+
+    uint8_t return_kind{method_return_void}; // method_return_* (void/值/引用)
+    uint8_t ref_qual{0};                    // 引用限定 (0=无, 1=&, 2=&&)
+    bool is_noexcept{false};                // noexcept 限定
+    bool is_volatile{false};                // volatile 限定
+    bool return_is_const{false};               // 引用返回指向的对象是否 const
+    int32_t next_same_name{-1};              // 同名重载链下一项下标 (-1=链尾)
+    int declaring_type_id{-1};               // 声明该方法所属类型的 type_id (跨派生指针调用基类方法时换算 this)
 };
 
-// === 构造/销毁函数指针 (#1) ===
-using construct_func = void* (*)(void* result_buf) noexcept;  // result_buf=nullptr 时堆分配
+// 构造/销毁函数指针
+using construct_func = void* (*)(void* result_buf) noexcept; // result_buf=nullptr 时堆分配
 using destruct_func = void (*)(void* obj) noexcept;
 
-// === 继承关系条目 (#2) ===
+// 继承关系条目
 struct base_offset_entry
 {
-    int base_type_id;
-    ptrdiff_t offset;   // 派生类→基类指针调整量
-    void* (*adjust_fn)(void*) noexcept;   // 类型化调整 (优先于 offset)
+    int base_type_id{-1};
+    ptrdiff_t offset{0};                        // 派生类→基类指针调整量
+    void* (*adjust_fn)(void*) noexcept{nullptr}; // 类型化调整 (优先于 offset, 支持虚继承/多继承)
 };
 
-// === 类型转换条目 (#7) ===
+// 类型转换条目 (ctx_fn 非空时调用 ctx_fn(src, dst, ctx), 否则调用 convert_fn)
 struct convert_entry
 {
-    int target_type_id;
-    void (*convert_fn)(const void* src, void* dst) noexcept;
+    int target_type_id{-1};
+    void (*convert_fn)(const void* src, void* dst) noexcept{nullptr};
+    void (*ctx_fn)(const void* src, void* dst, void* ctx) noexcept{nullptr};
+    void* ctx{nullptr};
+
+    void invoke(const void* src, void* dst) const noexcept
+    {
+        if (ctx_fn != nullptr) { ctx_fn(src, dst, ctx); }
+        else if (convert_fn != nullptr) { convert_fn(src, dst); }
+    }
 };
 
-// === 枚举值条目 (#3) ===
+// 枚举值条目
 struct enum_value_entry
 {
-    uint64_t value;        // 枚举值 (用 underlying type 存储)
-    const char* name;      // 枚举名
-    uint64_t name_hash;    // FNV-1a(name)
+    uint64_t value{0};          // 枚举值 (按 underlying type 存储)
+    const char* name{nullptr};  // 枚举值名
+    uint64_t name_hash{0};      // FNV-1a(name)
 };
 
 // 枚举元数据
@@ -133,70 +152,130 @@ struct enum_meta
     const char* name{nullptr};
     int underlying_type_id{-1};
     int type_id{-1};
-    dense<enum_value_entry> values;     // value→name (按 value 排序可选)
+    dense<enum_value_entry> values;
     bool registered{false};
+};
+
+namespace detail
+{
+    struct flat_base_step
+    {
+        ptrdiff_t offset{0};
+        void* (*adjust)(void*) noexcept{nullptr};
+    };
+
+    struct flat_field_entry
+    {
+        const field_meta* meta{nullptr};
+        ptrdiff_t merged_offset{0};
+        dense<flat_base_step> steps{};   // 非空时逐步调整; 为空则直接加 merged_offset
+    };
+}
+
+// 含基类解析后的字段定位项 (由 find_field 返回): 命中后寻址无需再次查基类表
+struct resolved_field
+{
+    const field_meta* meta{nullptr};
+    ptrdiff_t merged_offset{0};
+    const detail::flat_base_step* steps{nullptr};
+    size_t step_count{0};
+
+    [[nodiscard]] bool valid() const noexcept { return meta != nullptr; }
+    [[nodiscard]] explicit operator bool() const noexcept { return meta != nullptr; }
+
+    [[nodiscard]] void* address(void* obj) const noexcept
+    {
+        if (meta == nullptr || obj == nullptr || meta->has_accessor()) { return nullptr; }
+        char* p = static_cast<char*>(obj);
+        if (steps != nullptr && step_count > 0)
+        {
+            for (size_t i = 0; i < step_count; ++i)
+            {
+                if (steps[i].adjust != nullptr) { p = static_cast<char*>(steps[i].adjust(p)); }
+                else { p += steps[i].offset; }
+                if (p == nullptr) { return nullptr; }
+            }
+        }
+        return p + merged_offset;
+    }
+
+    [[nodiscard]] const void* address(const void* obj) const noexcept
+    {
+        return address(const_cast<void*>(obj));
+    }
 };
 
 // 类型元数据
 // 字段与方法存储按需增长, 元素地址稳定; 数量仅受可用内存约束
 struct type_meta
 {
-    const char* name = nullptr;                         // 类型名
+    const char* name{nullptr};                          // 类型名
     uint8_t state{0};                                   // type_state
-    size_t field_count{0};                              // 字段数
-    size_t method_count{0};                             // 方法数
-    size_t size = 0;                                    // sizeof(T)
-    size_t align = 0;                                   // alignof(T)
-    int type_id = -1;                                   // type_id::get_type_id<T>()
+    size_t field_count{0};                              // 本类型直接声明的字段数
+    size_t method_count{0};                             // 本类型直接声明的方法数 (含重载)
+    size_t size{0};                                     // sizeof(T)
+    size_t align{0};                                    // alignof(T)
+    int type_id{-1};                                    // type_id::get_type_id<T>()
 
-    // 分块字段/方法存储
-    stable_array<field_meta> fields{};
-    stable_array<method_meta> methods{};
+    stable_array<field_meta> fields{};                  // 字段分块存储
+    stable_array<method_meta> methods{};                // 方法分块存储
 
-    // #1 构造/销毁
+    // 构造/销毁
     construct_func default_construct_{nullptr};
     destruct_func destruct_{nullptr};
-    void (*free_heap_)(void*) noexcept{nullptr};   // 与 create() 匹配的释放 (含对齐)
+    void (*free_heap_)(void*) noexcept{nullptr};        // 与 create() 匹配的释放 (含对齐)
     bool has_default_construct{false};
 
-    // #2 继承关系
-    dense<base_offset_entry> base_offsets;      // 直接基类
-    dense<int> derived_type_ids;                // 直接派生类
+    // 继承关系
+    dense<base_offset_entry> base_offsets;              // 直接基类
+    dense<int> derived_type_ids;                        // 直接派生类
 
-    // #7 类型转换
+    // 类型转换
     dense<convert_entry> converters;
 
-    // #5 容器特征 (指向统一操作表注册器中的容器表, 此处存指针避免拷贝)
+    // 容器特征
     const container_ops_table* container_ops{nullptr};
+
+    // === 以下为扩展元数据 (不改动前部既有字段偏移语义) ===
+    const storage* owner_storage{nullptr};              // 所属 storage 实例 (用于基类子对象解析)
+    mutable detail::name_index field_names{};          // 本类型字段名哈希索引: 值为 field_index + 1
+    mutable detail::name_index method_names{};         // 本类型方法名哈希索引: 值为首个同名 method_index + 1
+
+    // 继承展平后的按名 O(1) 字段索引缓存 (由 storage 代次号驱动按需懒重建; 不改动 fields/field_count 直接字段语义)
+    mutable stable_array<detail::flat_field_entry> flat_entries{}; // 长度存于前 flat_entry_count 项
+    mutable size_t flat_entry_count{0};
+    mutable detail::name_index flat_fields{};          // 名字 -> flat_entries 下标 + 1
+    mutable uint64_t flat_built_epoch{0};
 };
 
 namespace detail {
 
-// 单份字段遍历骨架的产出: 操作表 + 字段/元素基址 + 对侧基址 + 元素数 + 步长 + 平凡标记
+// 单份字段遍历骨架产出: 操作表 + 字段/元素基址 + 对侧基址 + 元素数 + 步长 + 平凡标记
 struct field_slot
 {
     const type_ops_table* ops;
     const char* base;
     const char* other;
-    uint32_t count;
-    uint32_t stride;
+    size_t count;
+    size_t stride;
     bool trivially_copyable;
 };
 
-// 遍历对象字段: 标量计 1 次, 数组按元素展开; f 返回 false 时提前结束并返回 false
+// 遍历本类型直接字段: 标量计 1 次, 数组按元素展开; f 返回 false 时提前结束并返回 false
 template<typename F>
 inline bool visit_field_slots(const void* lhs, const void* rhs,
                               const type_meta& meta, F&& f) noexcept
 {
-    size_t n = meta.field_count;
+    const size_t n = meta.field_count;
     for (size_t i = 0; i < n; ++i)
     {
         const field_meta& fm = meta.fields[i];
+        if (fm.has_accessor()) { continue; } // 访问器字段无连续对象内地址, 直接字段视图跳过
         const field_slot slot{
             global_ops().get(fm.type_id),
             static_cast<const char*>(lhs) + fm.offset,
             rhs ? static_cast<const char*>(rhs) + fm.offset : nullptr,
-            fm.array_rank > 0 ? fm.total_elements : 1u,
+            fm.array_rank > 0 ? fm.total_elements : size_t{1},
             fm.element_stride,
             fm.trivially_copyable
         };
@@ -209,7 +288,4 @@ inline bool visit_field_slots(const void* lhs, const void* rhs,
 }
 
 } // namespace detail
-
 } // namespace reflect
-
-// ============================================================================

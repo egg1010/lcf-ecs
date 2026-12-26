@@ -11,6 +11,15 @@
 
 namespace
 {
+int g_err_hook_hits = 0;
+void count_err_hook(const operating_message&, const om_error_site&, void*) noexcept
+{
+    ++g_err_hook_hits;
+}
+}
+
+namespace
+{
 struct entry
 {
     int id{0};
@@ -21,7 +30,7 @@ struct entry
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
-    // 子进程模式: 触发 at 越界 LCF_TRAP, 预期非零退出
+    // 子进程模式: 触发 at 越界上报并返回兜底, 预期退出码 0
     if (argc > 1 && std::strcmp(argv[1], "trap-at") == 0)
     {
         id_table<entry> table;
@@ -110,18 +119,23 @@ int main(int argc, char** argv)
         t_check("拒绝后表为空", big.empty());
     }
 
-    t_section(7, "at 越界终止 (子进程复现, B6)");
+    t_section(7, "at 越界上报并返回兜底 (不终止, B6)");
     {
 #if defined(_WIN32)
         char self[MAX_PATH] = {0};
         (void)GetModuleFileNameA(nullptr, self, MAX_PATH);
         const std::intptr_t rc = _spawnl(_P_WAIT, self, self, "trap-at", nullptr);
-        t_check("at 越界子进程非零退出", rc != 0);
-#else
-        t_check("非 Windows 跳过子进程复现", true);
+        t_check("at 越界子进程安全退出码 0", rc == 0);
 #endif
         id_table<entry> table;
         (void)table.ensure(1, entry{1, 10});
+        const auto prev_hook = ::get_om_error_hook();
+        g_err_hook_hits = 0;
+        ::set_om_error_hook(&count_err_hook, nullptr);
+        const int ov = table.at(999).value;
+        ::set_om_error_hook(prev_hook, nullptr);
+        t_check("at 越界不终止且返回兜底 0", ov == 0);
+        t_check("at 越界触发上报钩子", g_err_hook_hits >= 1);
         t_check("界内 at 正常", table.at(0).value == 10);
     }
 

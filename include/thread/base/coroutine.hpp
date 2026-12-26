@@ -148,7 +148,11 @@ public:
     template <typename P>
     bool await_suspend(std::coroutine_handle<P> handle) noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::cross_thread_wake));
+        if (!has_capability(detail::current_capabilities(), tag_capability::cross_thread_wake)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::suspend_on", "cross_thread_wake", 0, std::source_location::current()});
+            return false;
+        }
         detail::coroutine_slot* const slot = detail::slot_of(handle);
         if (slot == nullptr)
         {
@@ -184,14 +188,23 @@ struct cancelled
 {
     bool await_ready() noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::cancellable));
+        if (!has_capability(detail::current_capabilities(), tag_capability::cancellable)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::cancelled", "cancellable", 0, std::source_location::current()});
+            return false;
+        }
         return detail::current_cancelled();
     }
 
     template <typename P>
     void await_suspend(std::coroutine_handle<P> handle) noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::cancellable));
+        if (!has_capability(detail::current_capabilities(), tag_capability::cancellable)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::cancelled", "cancellable", 0, std::source_location::current()});
+            detail::coro_arm(handle, &detail::always_ready_check, nullptr, 0);
+            return;
+        }
         detail::coro_arm(handle, &detail::cancelled_check, nullptr, 0);
     }
 
@@ -202,14 +215,23 @@ struct admit
 {
     bool await_ready() noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::backpressure));
+        if (!has_capability(detail::current_capabilities(), tag_capability::backpressure)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::admit", "backpressure", 0, std::source_location::current()});
+            return detail::admit_room_current();
+        }
         return detail::admit_room_current();
     }
 
     template <typename P>
     void await_suspend(std::coroutine_handle<P> handle) noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::backpressure));
+        if (!has_capability(detail::current_capabilities(), tag_capability::backpressure)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::admit", "backpressure", 0, std::source_location::current()});
+            detail::coro_arm(handle, &detail::always_ready_check, nullptr, 0);
+            return;
+        }
         detail::coro_arm(handle, &detail::admit_check, nullptr, 0);
     }
 
@@ -249,7 +271,12 @@ public:
     template <typename P>
     void await_suspend(std::coroutine_handle<P> handle) noexcept
     {
-        assert(has_capability(detail::current_capabilities(), tag_capability::latch));
+        if (!has_capability(detail::current_capabilities(), tag_capability::latch)) [[unlikely]]
+        {
+            (void)::report_error(om_err_unsupported_operation, ::om_error_site{"coroutine::latch_wait", "latch", 0, std::source_location::current()});
+            detail::coro_arm(handle, &detail::always_ready_check, nullptr, 0);
+            return;
+        }
         detail::coro_arm(handle, &latch_wait::check, this, 0);
     }
 
@@ -279,7 +306,11 @@ public:
         std::suspend_always initial_suspend() noexcept { return {}; }
         std::suspend_always final_suspend() noexcept { return {}; }
         void return_void() noexcept {}
-        void unhandled_exception() noexcept { std::terminate(); }
+        void unhandled_exception() noexcept
+        {
+            // 上报协程体未处理异常后正常返回, 交由 final_suspend 管理生命周期 (禁止手动 destroy / rethrow)
+            (void)::report_error(om_err_task_body_faulted, ::om_error_site{"task::promise_type", "unhandled_exception", 0, std::source_location::current()});
+        }
 
         template <typename Awaiter>
         Awaiter&& await_transform(Awaiter&& awaiter) noexcept

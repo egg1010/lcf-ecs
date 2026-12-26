@@ -59,13 +59,29 @@ private:
 	static constexpr size_t SMALL_CAPACITY_THRESHOLD = 1024;
 	static constexpr size_t MEDIUM_CAPACITY_THRESHOLD = 65536;
 
+	// 空池或候选槽皆洞时的独立兜底哑元, 绝不返回已析构槽
+	[[nodiscard]] static T& fallback_dummy() noexcept {
+		if constexpr (std::is_default_constructible_v<T>) {
+			static T dummy{};
+			return dummy;
+		}
+		else {
+			alignas(T) static unsigned char buf[sizeof(T)]{};
+			return *reinterpret_cast<T*>(&buf);
+		}
+	}
+
 	[[nodiscard]] static constexpr size_t calculate_new_capacity(size_t current) noexcept {
 		if (current == 0) { return DEFAULT_CAPACITY; }
+		const size_t limit = static_cast<size_t>(PTRDIFF_MAX) / sizeof(T);
+		if (current > limit / 4) { return limit; }
 		return current * 4;
 	}
 
 	[[nodiscard]] static constexpr size_t calculate_growth_for_reserve(size_t required) noexcept {
 		if (required <= DEFAULT_CAPACITY) { return DEFAULT_CAPACITY; }
+		const size_t limit = static_cast<size_t>(PTRDIFF_MAX) / sizeof(T);
+		if (required > limit) { return limit; }
 		size_t capacity = DEFAULT_CAPACITY;
 		while (capacity < required) {
 			capacity = calculate_new_capacity(capacity);
@@ -90,8 +106,9 @@ private:
 		uint64_t* ptr = static_cast<uint64_t*>(
 			::operator new(bytes, std::align_val_t{bitmap_align}, std::nothrow));
 		if (ptr == nullptr) [[unlikely]] {
-			// 统一 OOM 漏斗: 调用方假定分配必成功（无失败通道）, 保持致命
+			// 统一 OOM 漏斗: 上报后返回空指针
 			memory::handle_oom(bytes, "class_pool::allocate_bitmap");
+			return nullptr;
 		}
 		std::memset(std::assume_aligned<bitmap_align>(ptr), 0, bytes);
 		return ptr;
@@ -171,15 +188,17 @@ private:
 	static constexpr size_t cache_line = 64;
 	[[nodiscard]] static T* allocate_data(size_t count) noexcept {
 		if (count == 0) { return nullptr; }
-		if (count > static_cast<size_t>(-1) / sizeof(T)) [[unlikely]] {
-			LCF_TRAP();   // count*sizeof(T) 字节溢出
+		if (count > static_cast<size_t>(PTRDIFF_MAX) / sizeof(T)) [[unlikely]] {
+			memory::handle_oom(static_cast<size_t>(-1), "class_pool::allocate_data");
+			return nullptr;
 		}
 		constexpr size_t align = alignof(T) > cache_line ? alignof(T) : cache_line;
 		T* ptr = static_cast<T*>(
 			::operator new(count * sizeof(T), std::align_val_t{align}, std::nothrow));
 		if (ptr == nullptr) [[unlikely]] {
-			// 统一 OOM 漏斗: 调用方假定分配必成功（无失败通道）, 保持致命
+			// 统一 OOM 漏斗: 上报后返回空指针
 			memory::handle_oom(count * sizeof(T), "class_pool::allocate_data");
+			return nullptr;
 		}
 		return std::assume_aligned<align>(ptr);
 	}
@@ -310,7 +329,7 @@ public:
 						uint64_t w = bits[word_idx + j];
 						if (w != 0)
 						{
-							return (word_idx + j) * BITS_PER_WORD + std::countr_zero(w);
+							return (word_idx + j) * BITS_PER_WORD + static_cast<size_t>(std::countr_zero(w));
 						}
 					}
 				}
@@ -321,7 +340,7 @@ public:
 				const uint64_t word = bits[word_idx];
 				if (word != 0)
 				{
-					return word_idx * BITS_PER_WORD + std::countr_zero(word);
+					return word_idx * BITS_PER_WORD + static_cast<size_t>(std::countr_zero(word));
 				}
 			}
 			return total;
@@ -339,7 +358,7 @@ public:
 			const uint64_t word = bits[word_idx] >> bit_in_word;
 			if (word != 0)
 			{
-				return word_idx * BITS_PER_WORD + bit_in_word + std::countr_zero(word);
+				return word_idx * BITS_PER_WORD + bit_in_word + static_cast<size_t>(std::countr_zero(word));
 			}
 
 			return scan_set_bit_words(bits, word_idx + 1, total);
@@ -474,27 +493,35 @@ public:
 		return bitmap_test(sparse_bits_, index) ? data_ptr_ + index : nullptr;
 	}
 
-	// 越界保护访问: index 越界或为洞时改访问 error_index, 再回落到已构造的 0 号槽; 皆不可用则终止
+	// 越界保护访问: index 越界或为洞时改访问 error_index, 再回落到已构造的 0 号槽; 皆不可用则上报并返回兜底哑元
 	[[nodiscard]] constexpr T& get(size_t index, size_t error_index) noexcept
 	{
 		if (index_ == 0) [[unlikely]] {
-			LCF_TRAP();   // 空容器无合法元素
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::get", nullptr, index, std::source_location::current()});
+			return fallback_dummy();
 		}
 		if (index < index_ && is_constructed_at(index)) { return data_ptr_[index]; }
 		if (error_index < index_ && is_constructed_at(error_index)) { return data_ptr_[error_index]; }
 		if (is_constructed_at(0)) { return data_ptr_[0]; }
-		LCF_TRAP();   // 候选槽皆为洞, 终止而非返回已析构槽
+		(void)::report_error(om_err_out_of_range,
+		                     ::om_error_site{"class_pool::get", "all_holes", index, std::source_location::current()});
+		return fallback_dummy();
 	}
 
 	[[nodiscard]] constexpr const T& get(size_t index, size_t error_index) const noexcept
 	{
 		if (index_ == 0) [[unlikely]] {
-			LCF_TRAP();
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::get", nullptr, index, std::source_location::current()});
+			return fallback_dummy();
 		}
 		if (index < index_ && is_constructed_at(index)) { return data_ptr_[index]; }
 		if (error_index < index_ && is_constructed_at(error_index)) { return data_ptr_[error_index]; }
 		if (is_constructed_at(0)) { return data_ptr_[0]; }
-		LCF_TRAP();
+		(void)::report_error(om_err_out_of_range,
+		                     ::om_error_site{"class_pool::get", "all_holes", index, std::source_location::current()});
+		return fallback_dummy();
 	}
 
 	[[nodiscard]] constexpr size_type capacity() const noexcept { return maximum_quantity_; }
@@ -521,22 +548,38 @@ public:
 	void reduce_capacity(size_t new_capacity, class_pool<T>& dst) noexcept;
 
 	[[nodiscard]] constexpr T& front() noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 空容器无合法元素
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::front", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return data_ptr_[0];
 	}
 
 	[[nodiscard]] constexpr const T& front() const noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::front", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return data_ptr_[0];
 	}
 
 	[[nodiscard]] constexpr T& back() noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }   // 防 index_-1 下溢越界
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::back", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return data_ptr_[index_ - 1];
 	}
 
 	[[nodiscard]] constexpr const T& back() const noexcept {
-		if (index_ == 0) [[unlikely]] { LCF_TRAP(); }
+		if (index_ == 0) [[unlikely]] {
+			(void)::report_error(om_err_out_of_range,
+			                     ::om_error_site{"class_pool::back", nullptr, 0, std::source_location::current()});
+			return fallback_dummy();
+		}
 		return data_ptr_[index_ - 1];
 	}
 	

@@ -30,7 +30,7 @@ Header: `part/force_inline.hpp`. Cross-compiler (MSVC / GCC / Clang) attribute a
 |------|-------------|
 | `LCF_ASSUME(cond)` | Declare that `cond` holds on this path |
 | `LCF_UNREACHABLE()` | Mark unreachable path (compiler hint) |
-| `LCF_TRAP()` | Trigger debug break / trap |
+| `LCF_TRAP()` | Compatibility no-op macro (expands to `((void)0)`; never breaks into a debugger, never traps, never terminates the process). All library errors go through `report_error` / `operating_message` reporting and safe fallback |
 | `LCF_HAS_X86_SIMD` | `1` on x86/x64 targets, `0` elsewhere |
 | `LCF_TARGET_AVX2` / `LCF_TARGET_SSE42` | Per-function target attribute (empty on MSVC) |
 | `LCF_CPU_HAS_AVX2()` / `LCF_CPU_HAS_SSE42()` | Runtime CPU feature check |

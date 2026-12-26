@@ -583,9 +583,9 @@ inline bool write_field_meta(archive_writer& w, const char* name, const char* ba
             elem_qv = reflect::query_view(reflect::global().get_type(fm.type_id));
         }
         bool ok = true;
-        w.begin_array(fm.total_elements);
+        w.begin_array(static_cast<uint32_t>(fm.total_elements));
         w.set_element_size(element_encode_size(fm.type_id));
-        for (uint32_t i = 0; i < fm.total_elements; ++i)
+        for (size_t i = 0; i < fm.total_elements; ++i)
         {
             const char* elem = field_ptr + i * fm.element_stride;
             if (is_elem_object && elem_qv.valid())

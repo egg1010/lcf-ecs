@@ -338,7 +338,7 @@ public:
             m.write_failure(om_err_out_of_memory.code, msg_level::warn, msg::here());
             return m;
         }
-        field_entries_[tid] = type_ops<T>::make_table();
+        field_entries_[static_cast<size_t>(tid)] = type_ops<T>::make_table();
         return operating_message{};
     }
 
@@ -351,7 +351,7 @@ public:
         {
             return;
         }
-        container_entries_[tid] = container_traits_impl<T>::make_table();
+        container_entries_[static_cast<size_t>(tid)] = container_traits_impl<T>::make_table();
     }
 
     [[nodiscard]] const type_ops_table* get(int tid) const noexcept
@@ -360,7 +360,7 @@ public:
         {
             return nullptr;
         }
-        const auto& ops = field_entries_[tid];
+        const auto& ops = field_entries_[static_cast<size_t>(tid)];
         return ops.equal_fn ? &ops : nullptr;
     }
 
@@ -370,8 +370,8 @@ public:
         {
             return nullptr;
         }
-        return container_entries_[tid].category != container_category::none
-            ? &container_entries_[tid] : nullptr;
+        return container_entries_[static_cast<size_t>(tid)].category != container_category::none
+            ? &container_entries_[static_cast<size_t>(tid)] : nullptr;
     }
 };
 

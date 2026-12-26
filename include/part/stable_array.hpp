@@ -24,20 +24,27 @@ public:
 	stable_array& operator=(stable_array&&) = delete;
 
 	// 保证前 count 项已构造; 已保证范围不变
-	//   count 超出可表示的分块上界时返回 false (不做任何分配)
-	//   单个分块内存不足返回 false; chunks_ 自身扩容失败按 dense 约定 terminate (禁异常)
+	//   count 超出可表示的分块上界或内存不足返回 false (不 terminate, 已分配分块保留可复用)
 	[[nodiscard]] bool ensure(size_t count) noexcept
 	{
 		if (count <= size_) { return true; }
 		if (count > static_cast<size_t>(-1) - (chunk_size - 1)) [[unlikely]] { return false; }
 		const size_t need_chunks = (count + chunk_size - 1) / chunk_size;
 		// 分块总字节数溢出时同样拒绝, 否则会一路分配到 OOM
-		if (need_chunks > static_cast<size_t>(-1) / (chunk_size * sizeof(T))) [[unlikely]] { return false; }
+		if (need_chunks > (static_cast<size_t>(-1) / sizeof(T)) / chunk_size) [[unlikely]] { return false; }
 		while (chunks_.size() < need_chunks)
 		{
 			T* chunk = allocate_chunk();
 			if (chunk == nullptr) { return false; }
+			const size_t before = chunks_.size();
 			chunks_.emplace_back(chunk);
+			if (chunks_.size() != before + 1) [[unlikely]]
+			{
+				// chunks_ 扩容失败: 释放刚分配的块, 保持容器自洽
+				for (size_t j = 0; j < chunk_size; ++j) { chunk[j].~T(); }
+				::operator delete(chunk);
+				return false;
+			}
 		}
 		size_ = count;
 		return true;
@@ -53,6 +60,16 @@ public:
 	[[nodiscard]] LCF_FORCE_INLINE const T& operator[](size_t index) const noexcept
 	{
 		return chunks_[index / chunk_size][index % chunk_size];
+	}
+
+	[[nodiscard]] LCF_FORCE_INLINE T* get(size_t index) noexcept
+	{
+		return index < size_ ? &(*this)[index] : nullptr;
+	}
+
+	[[nodiscard]] LCF_FORCE_INLINE const T* get(size_t index) const noexcept
+	{
+		return index < size_ ? &(*this)[index] : nullptr;
 	}
 
 	void clear() noexcept

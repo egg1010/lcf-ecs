@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 #include <source_location>
+#include <new>
 #include "fnv1a.hpp"
 #include "force_inline.hpp"
 
@@ -145,6 +146,11 @@ inline constexpr uint32_t om_user_pool_flag = 0x2000u;   // 错误码 bit13: 0 �
     return code.code >> 13;
 }
 
+[[nodiscard]] constexpr uint32_t om_pool_of(uint32_t code) noexcept
+{
+    return (code >> 13u) & 1u;
+}
+
 inline constexpr msg::code_tag om_err_none = msg::code_tag{0};
 
 // 库错误码唯一清单(标识符, 字符串名, 中文描述): 常量 / 查重表 / 目录都由它展开, 加减错误码只改这里
@@ -171,7 +177,18 @@ inline constexpr msg::code_tag om_err_none = msg::code_tag{0};
     LCF_OM_EXPAND_ERROR_ENTRY(checksum_failed,       "checksum_failed",          "校验失败")                             \
     LCF_OM_EXPAND_ERROR_ENTRY(spawn_failed,          "spawn_failed",             "执行体创建失败")                       \
     LCF_OM_EXPAND_ERROR_ENTRY(internal_invariant,    "internal_invariant",       "内部不变量破坏")                       \
-    LCF_OM_EXPAND_ERROR_ENTRY(task_body_faulted,     "thread_task_body_faulted", "任务体执行异常")
+    LCF_OM_EXPAND_ERROR_ENTRY(task_body_faulted,     "thread_task_body_faulted", "任务体执行异常")                       \
+    LCF_OM_EXPAND_ERROR_ENTRY(busy,                  "thread_busy",               "资源繁忙")                           \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_type_not_found,        "reflect_type_not_found",        "反射类型未找到")          \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_field_not_found,       "reflect_field_not_found",       "反射字段未找到")          \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_method_not_found,      "reflect_method_not_found",      "反射方法未找到")          \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_enum_not_found,        "reflect_enum_not_found",        "反射枚举未找到")          \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_duplicate,             "reflect_duplicate",             "反射定义重复")            \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_frozen,                "reflect_frozen",                "反射已冻结不可写")        \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_busy,                  "reflect_busy",                  "反射类型正在使用")        \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_limit,                 "reflect_limit",                 "反射数量超限")            \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_invalid_name,          "reflect_invalid_name",          "反射名称非法")            \
+    LCF_OM_EXPAND_ERROR_ENTRY(reflect_aggregate_unsupported, "reflect_aggregate_unsupported", "聚合类型含不支持自动反射的成员")
 
 #define LCF_OM_ERROR_ENTRY_DEFINE_CONSTANT(id, name, desc) inline constexpr msg::code_tag om_err_##id = msg::code_tag{om_error_code(name)};
 LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_DEFINE_CONSTANT)
@@ -416,54 +433,629 @@ static_assert(std::is_trivially_copyable_v<operating_message>,
 static_assert(sizeof(operating_message) == 2,
               "operating_message must stay 2 bytes");
 
+// === 库错误码目录 (编译期常量, 仅收录 bit13=0 的库码) ===
+struct om_error_entry
+{
+    uint32_t code;
+    std::string_view name;
+    std::string_view description;
+};
+
+#define LCF_OM_ERROR_ENTRY_CATALOG_ROW(id, name, desc) {om_err_##id.code, name, desc},
+inline constexpr om_error_entry om_error_catalog[] = {
+    LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_CATALOG_ROW)
+};
+#undef LCF_OM_ERROR_ENTRY_CATALOG_ROW
+
+inline constexpr size_t om_error_catalog_count =
+    sizeof(om_error_catalog) / sizeof(om_error_catalog[0]);
+
+[[nodiscard]] constexpr bool om_catalog_codes_unique() noexcept
+{
+    for (size_t i = 0; i < om_error_catalog_count; ++i)
+    {
+        for (size_t j = i + 1; j < om_error_catalog_count; ++j)
+        {
+            if (om_error_catalog[i].code == om_error_catalog[j].code)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] constexpr bool om_catalog_names_unique() noexcept
+{
+    for (size_t i = 0; i < om_error_catalog_count; ++i)
+    {
+        for (size_t j = i + 1; j < om_error_catalog_count; ++j)
+        {
+            if (om_error_catalog[i].name == om_error_catalog[j].name)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(om_catalog_codes_unique(), "duplicate error code in catalog");
+static_assert(om_catalog_names_unique(), "duplicate error name in catalog");
+
+// === 用户错误码独立表 (仅收 bit13=1 的用户码, 自持有字符串, 与库表物理分离) ===
+// 线程约定与项目一致: 模块自身不加锁; 注册/注销在单线程阶段进行, 运行期只读查询
+namespace om_detail
+{
+    [[nodiscard]] inline operating_message make_fail(msg::code_tag code, msg_level level = msg_level::error) noexcept
+    {
+        operating_message om;
+        om.write_failure(code.code, level);
+        return om;
+    }
+
+    struct user_entry
+    {
+        uint32_t code{0};
+        size_t name_len{0};
+        size_t desc_len{0};
+        char* name{nullptr};
+        char* desc{nullptr};
+    };
+
+    [[nodiscard]] inline char* dup_cstr(std::string_view sv) noexcept
+    {
+        if (sv.size() == static_cast<size_t>(-1)) [[unlikely]]
+        {
+            return nullptr;
+        }
+        char* p = new (std::nothrow) char[sv.size() + 1];
+        if (p == nullptr) [[unlikely]]
+        {
+            return nullptr;
+        }
+        if (!sv.empty())
+        {
+            std::memcpy(p, sv.data(), sv.size());
+        }
+        p[sv.size()] = '\0';
+        return p;
+    }
+
+    struct user_table
+    {
+        user_entry* items{nullptr};
+        size_t size{0};
+        size_t capacity{0};
+        uint32_t slots_[8192]{};  // low (1..8191) -> items 下标+1, 0 表示空, 按码 O(1) 直查
+
+        user_table() noexcept = default;
+        user_table(const user_table&) = delete;
+        user_table& operator=(const user_table&) = delete;
+
+        ~user_table() noexcept { clear_all(); }
+
+        void clear_all() noexcept
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                delete[] items[i].name;
+                delete[] items[i].desc;
+            }
+            delete[] items;
+            items = nullptr;
+            size = 0;
+            capacity = 0;
+            for (size_t i = 0; i < 8192; ++i) { slots_[i] = 0; }
+        }
+
+        [[nodiscard]] bool grow() noexcept
+        {
+            const size_t new_cap = capacity == 0 ? 16 : (capacity * 2 > capacity ? capacity * 2 : 0);
+            if (new_cap == 0) [[unlikely]]
+            {
+                return false;
+            }
+            user_entry* next = new (std::nothrow) user_entry[new_cap];
+            if (next == nullptr) [[unlikely]]
+            {
+                return false;
+            }
+            for (size_t i = 0; i < size; ++i)
+            {
+                next[i] = items[i];
+            }
+            delete[] items;
+            items = next;
+            capacity = new_cap;
+            return true;
+        }
+
+        [[nodiscard]] size_t find_by_code(uint32_t code) const noexcept
+        {
+            const uint32_t low = code & 0x1FFFu;
+            if (low == 0) [[unlikely]] { return size; }
+            const uint32_t p1 = slots_[low];
+            if (p1 == 0 || p1 > size) [[unlikely]] { return size; }
+            return (items[p1 - 1].code == code) ? static_cast<size_t>(p1 - 1) : size;
+        }
+
+        [[nodiscard]] size_t find_by_name(std::string_view name) const noexcept
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                if (items[i].name_len == name.size() &&
+                    (name.empty() || std::memcmp(items[i].name, name.data(), name.size()) == 0))
+                {
+                    return i;
+                }
+            }
+            return size;
+        }
+
+        [[nodiscard]] bool update_desc(user_entry& e, std::string_view desc) noexcept
+        {
+            char* nd = dup_cstr(desc);
+            if (nd == nullptr) [[unlikely]]
+            {
+                return false;
+            }
+            delete[] e.desc;
+            e.desc = nd;
+            e.desc_len = desc.size();
+            return true;
+        }
+    };
+
+    inline user_table& user_table_instance() noexcept
+    {
+        static user_table table{};
+        return table;
+    }
+
+    [[nodiscard]] inline uint32_t normalize_user_low(uint32_t hint) noexcept
+    {
+        const uint32_t low = hint & 0x1FFFu;
+        return low == 0u ? 1u : low;
+    }
+
+    // 分配不与任何用户码冲突的码位; 碰撞时线性探测消解, 绝不触碰库池
+    [[nodiscard]] inline operating_message store_user_entry(
+        uint32_t code_hint, std::string_view name, std::string_view desc,
+        bool dedupe_name, uint32_t& out_code, bool update_by_code) noexcept
+    {
+        user_table& tbl = user_table_instance();
+        if (dedupe_name)
+        {
+            const size_t by_name = tbl.find_by_name(name);
+            if (by_name != tbl.size)
+            {
+                if (!tbl.update_desc(tbl.items[by_name], desc)) [[unlikely]]
+                {
+                    return make_fail(om_err_out_of_memory);
+                }
+                out_code = tbl.items[by_name].code;
+                return operating_message{};
+            }
+        }
+        else
+        {
+            const uint32_t hinted = normalize_user_low(code_hint) | om_user_pool_flag;
+            const size_t by_code = tbl.find_by_code(hinted);
+            if (update_by_code && by_code != tbl.size)
+            {
+                if (!tbl.update_desc(tbl.items[by_code], desc)) [[unlikely]]
+                {
+                    return make_fail(om_err_out_of_memory);
+                }
+                out_code = tbl.items[by_code].code;
+                return operating_message{};
+            }
+        }
+
+        uint32_t low = normalize_user_low(code_hint);
+        uint32_t chosen = low | om_user_pool_flag;
+        bool found = false;
+        for (size_t probe = 0; probe < 0x1FFFu; ++probe)
+        {
+            if (tbl.find_by_code(chosen) == tbl.size)
+            {
+                found = true;
+                break;
+            }
+            ++low;
+            if (low > 0x1FFFu)
+            {
+                low = 1u;
+            }
+            chosen = low | om_user_pool_flag;
+        }
+        if (!found) [[unlikely]]
+        {
+            return make_fail(om_err_capacity_exceeded);
+        }
+
+        if (tbl.size >= tbl.capacity && !tbl.grow()) [[unlikely]]
+        {
+            return make_fail(om_err_out_of_memory);
+        }
+        char* owned_name = dup_cstr(name);
+        if (owned_name == nullptr) [[unlikely]]
+        {
+            return make_fail(om_err_out_of_memory);
+        }
+        char* owned_desc = dup_cstr(desc);
+        if (owned_desc == nullptr) [[unlikely]]
+        {
+            delete[] owned_name;
+            return make_fail(om_err_out_of_memory);
+        }
+
+        user_entry& dst = tbl.items[tbl.size++];
+        dst.code = chosen;
+        dst.name = owned_name;
+        dst.name_len = name.size();
+        dst.desc = owned_desc;
+        dst.desc_len = desc.size();
+        tbl.slots_[chosen & 0x1FFFu] = static_cast<uint32_t>(tbl.size);
+        out_code = chosen;
+        return operating_message{};
+    }
+}
+
+// 上报现场上下文 (字符串须长生命周期, 如静态类型名或字符串池指针, 不可指向临时缓冲)
+struct om_error_site
+{
+    const char* subject{nullptr};  // 上下文主体 (如类型名)
+    const char* item{nullptr};     // 上下文条目 (如字段名)
+    size_t index{0};               // 附加数值 (下标或请求字节数)
+    std::source_location loc{std::source_location::current()};
+};
+
+using om_error_hook = void (*)(const operating_message& om, const om_error_site& site, void* user) noexcept;
+
+namespace om_detail
+{
+    inline om_error_hook& hook_slot() noexcept
+    {
+        static om_error_hook hook = nullptr;
+        return hook;
+    }
+
+    inline void*& hook_user_slot() noexcept
+    {
+        static void* user = nullptr;
+        return user;
+    }
+}
+
+struct om_error_record
+{
+    operating_message om{};
+    om_error_site site{};
+};
+
+[[nodiscard]] inline om_error_record& om_last_error_slot() noexcept
+{
+    static om_error_record rec{};
+    return rec;
+}
+
+inline void set_om_error_hook(om_error_hook hook, void* user = nullptr) noexcept
+{
+    om_detail::hook_user_slot() = user;
+    om_detail::hook_slot() = hook;
+}
+
+[[nodiscard]] inline om_error_hook get_om_error_hook() noexcept
+{
+    return om_detail::hook_slot();
+}
+
+[[nodiscard]] inline const om_error_record& last_om_error() noexcept
+{
+    return om_last_error_slot();
+}
+
+// 统一上报入口: 只在失败路径调用; 不改动 operating_message 热路径
+inline operating_message report_error(msg::code_tag code, const om_error_site& site = {},
+                                      msg_level level = msg_level::error) noexcept
+{
+    operating_message om;
+    om.write_failure(code.code, level, site.loc);
+    om_last_error_slot() = om_error_record{om, site};
+    if (const om_error_hook hook = om_detail::hook_slot()) [[unlikely]]
+    {
+        hook(om, site, om_detail::hook_user_slot());
+    }
+    return om;
+}
+
+inline operating_message report_error(const operating_message& om,
+                                      const om_error_site& site = {}) noexcept
+{
+    if (om.ok())
+    {
+        return om;
+    }
+    om_last_error_slot() = om_error_record{om, site};
+    if (const om_error_hook hook = om_detail::hook_slot()) [[unlikely]]
+    {
+        hook(om, site, om_detail::hook_user_slot());
+    }
+    return om;
+}
+
+// === 用户码登记/查询接口 (均可选使用: 不登记也能正常创建与传递用户 om) ===
+
+[[nodiscard]] constexpr uint32_t om_pool_of(const operating_message& om) noexcept
+{
+    return (om.code() >> 13u) & 1u;
+}
+
+// 直接构造用户错误 om (不登记即可用): 强制置 bit13 落入用户池, 绝不与库码相等
+[[nodiscard]] inline operating_message make_user_error(
+    uint32_t code, msg_level level = msg_level::error) noexcept
+{
+    operating_message om;
+    om.write_failure((code | om_user_pool_flag) & 0x3FFFu, level);
+    return om;
+}
+
+namespace om_detail
+{
+    // 按指定用户码位登记/更新中文描述 (必要时同名顺延新码位)
+    [[nodiscard]] inline operating_message register_desc_for_code(
+        uint32_t raw_code, std::string_view description, uint32_t* out_code) noexcept
+    {
+        uint32_t final_code = (raw_code & 0x1FFFu);
+        if (final_code == 0u) { final_code = 1u; }
+        operating_message status = store_user_entry(
+            final_code, "user_error", description, false, final_code, true);
+        if (out_code != nullptr)
+        {
+            *out_code = final_code;
+        }
+        return status;
+    }
+}
+
+// 按已有错误码 om 补上中文描述 (只写用户表, 绝不改库码描述; 同码已登记则更新描述)
+[[nodiscard]] inline operating_message om_register_user_error(
+    const operating_message& om, std::string_view description, uint32_t* out_code = nullptr) noexcept
+{
+    return om_detail::register_desc_for_code(om.code(), description, out_code);
+}
+
+// 按数值码位补中文描述 (自动强制 bit13 入用户池)
+[[nodiscard]] inline operating_message om_register_user_error(
+    uint32_t code, std::string_view description, uint32_t* out_code = nullptr) noexcept
+{
+    return om_detail::register_desc_for_code(code, description, out_code);
+}
+
+// 按名称分配/复用一个不碰撞的用户码并登记中文描述 (适合模块初始化阶段注册)
+[[nodiscard]] inline operating_message om_register_user_error(
+    std::string_view name, std::string_view description, uint32_t* out_code) noexcept
+{
+    if (name.empty() || out_code == nullptr)
+    {
+        return om_detail::make_fail(om_err_invalid_argument);
+    }
+    const uint32_t hint = static_cast<uint32_t>(fnv1a_runtime(name.data(), name.size()) & 0x1FFFu);
+    uint32_t final_code = hint;
+    operating_message status = om_detail::store_user_entry(
+        hint, name, description, true, final_code, false);
+    *out_code = final_code;
+    return status;
+}
+
+// 一步分配并返回用户码 (失败返回 0)
+[[nodiscard]] inline uint32_t om_alloc_user_error_code(
+    std::string_view name, std::string_view description) noexcept
+{
+    uint32_t code = 0;
+    operating_message status = om_register_user_error(name, description, &code);
+    return status.ok() ? code : 0u;
+}
+
+[[nodiscard]] inline bool om_unregister_user_error(uint32_t code) noexcept
+{
+    if ((code & om_user_pool_flag) == 0u)
+    {
+        return false;
+    }
+    om_detail::user_table& tbl = om_detail::user_table_instance();
+    const size_t idx = tbl.find_by_code(code);
+    if (idx == tbl.size)
+    {
+        return false;
+    }
+    delete[] tbl.items[idx].name;
+    delete[] tbl.items[idx].desc;
+    --tbl.size;
+    if (idx != tbl.size)
+    {
+        tbl.items[idx] = tbl.items[tbl.size];
+        tbl.slots_[tbl.items[idx].code & 0x1FFFu] = static_cast<uint32_t>(idx + 1);
+    }
+    tbl.slots_[code & 0x1FFFu] = 0u;
+    tbl.items[tbl.size] = om_detail::user_entry{};
+    return true;
+}
+
+[[nodiscard]] inline bool om_is_user_error_registered(uint32_t code) noexcept
+{
+    if ((code & om_user_pool_flag) == 0u)
+    {
+        return false;
+    }
+    const om_detail::user_table& tbl = om_detail::user_table_instance();
+    return tbl.find_by_code(code) != tbl.size;
+}
+
+[[nodiscard]] inline size_t om_user_error_count() noexcept
+{
+    return om_detail::user_table_instance().size;
+}
+
+// === 中文描述与名称查询: 按 bit13 分流到库表或用户表, 互不跨池 ===
+
+#define LCF_OM_NAME_CASE(id, name, desc) case om_err_##id.code: return std::string_view(name);
+#define LCF_OM_DESC_CASE(id, name, desc) case om_err_##id.code: return std::string_view(desc);
+
+[[nodiscard]] inline std::string_view om_error_name(uint32_t code) noexcept
+{
+    if (code == 0u)
+    {
+        return "ok";
+    }
+    if ((code & om_user_pool_flag) != 0u)
+    {
+        const om_detail::user_table& tbl = om_detail::user_table_instance();
+        const size_t idx = tbl.find_by_code(code);
+        return idx != tbl.size ? std::string_view(tbl.items[idx].name, tbl.items[idx].name_len)
+                               : std::string_view("user_error");
+    }
+    switch (code)
+    {
+        LCF_OM_ERROR_LIST(LCF_OM_NAME_CASE)
+        default: break;
+    }
+    return "unknown";
+}
+
+[[nodiscard]] inline std::string_view om_error_desc(uint32_t code) noexcept
+{
+    if (code == 0u)
+    {
+        return "成功";
+    }
+    if ((code & om_user_pool_flag) != 0u)
+    {
+        const om_detail::user_table& tbl = om_detail::user_table_instance();
+        const size_t idx = tbl.find_by_code(code);
+        if (idx == tbl.size)
+        {
+            return "用户自定义错误";
+        }
+        return tbl.items[idx].desc_len != 0
+            ? std::string_view(tbl.items[idx].desc, tbl.items[idx].desc_len)
+            : std::string_view("用户自定义错误");
+    }
+    switch (code)
+    {
+        LCF_OM_ERROR_LIST(LCF_OM_DESC_CASE)
+        default: break;
+    }
+    return "未知错误";
+}
+
+#undef LCF_OM_NAME_CASE
+#undef LCF_OM_DESC_CASE
+
+[[nodiscard]] inline std::string_view om_error_name(const operating_message& om) noexcept
+{
+    return om.ok() ? std::string_view("ok") : om_error_name(om.code());
+}
+
+[[nodiscard]] inline std::string_view om_error_desc(const operating_message& om) noexcept
+{
+    return om.ok() ? std::string_view("成功") : om_error_desc(om.code());
+}
+
+[[nodiscard]] inline const char* om_error_name_cstr(uint32_t code) noexcept
+{
+    return om_error_name(code).data();
+}
+
+[[nodiscard]] inline const char* om_error_desc_cstr(uint32_t code) noexcept
+{
+    return om_error_desc(code).data();
+}
+
+[[nodiscard]] inline const char* om_error_desc_cstr(const operating_message& om) noexcept
+{
+    return om_error_desc(om).data();
+}
+
+// 可选挂载的中文打印钩子: set_om_error_hook(&om_print_chinese_hook)
+inline void om_print_chinese_hook(const operating_message& om,
+                                  const om_error_site& site, void*) noexcept
+{
+    if (om.ok())
+    {
+        return;
+    }
+    const std::string_view en = om_error_name(om);
+    const std::string_view cn = om_error_desc(om);
+    std::fprintf(stderr, "[OM] %.*s (%.*s, code=%u, level=%d",
+                 static_cast<int>(cn.size()), cn.data(),
+                 static_cast<int>(en.size()), en.data(),
+                 om.code(), static_cast<int>(om.level()));
+    if (site.subject != nullptr)
+    {
+        std::fprintf(stderr, ", subject=%s", site.subject);
+    }
+    if (site.item != nullptr)
+    {
+        std::fprintf(stderr, ", item=%s", site.item);
+    }
+    if (site.index != 0)
+    {
+        std::fprintf(stderr, ", index=%zu", site.index);
+    }
+    std::fprintf(stderr, ") %s:%u\n", site.loc.file_name(),
+                 static_cast<unsigned>(site.loc.line()));
+}
+
 namespace msg
 {
-    [[noreturn]] inline void fail_(std::string_view what,
+    // 不 abort: 断言失败转为错误上报, 返回 false 供调用方短路
+    inline void fail_(std::string_view what,
                                    std::source_location loc) noexcept
     {
-        // what 未必以 NUL 结尾: 用 %.*s 按长度打印, 避免 %s 越界读
-        const int len = static_cast<int>(
-            what.size() < 4096u ? what.size() : static_cast<size_t>(4096u));
-        std::fprintf(stderr, "FAIL: %s:%u %.*s\n",
-                     loc.file_name(), loc.line(), len, what.data());
-        std::abort();
+        (void)what;
+        report_error(om_err_internal_invariant, om_error_site{nullptr, nullptr, 0, loc});
     }
 
-    inline void expect_ok(const operating_message& om,
+    [[nodiscard]] inline bool expect_ok(const operating_message& om,
                           std::source_location loc = std::source_location::current()) noexcept
     {
-        if (!static_cast<bool>(om))
+        if (!static_cast<bool>(om)) [[unlikely]]
         {
-            fail_("expected success", loc);
+            report_error(om, om_error_site{"expect_ok", nullptr, 0, loc});
+            return false;
         }
+        return true;
     }
 
-    inline void expect_code(const operating_message& om, uint32_t expected,
+    [[nodiscard]] inline bool expect_code(const operating_message& om, uint32_t expected,
+                             std::source_location loc = std::source_location::current()) noexcept
+    {
+        if (!om.is_code(expected)) [[unlikely]]
+        {
+            report_error(om, om_error_site{"expect_code", nullptr, expected, loc});
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] inline bool expect_fail(const operating_message& om,
                             std::source_location loc = std::source_location::current()) noexcept
     {
-        if (!om.is_code(expected))
+        if (static_cast<bool>(om)) [[unlikely]]
         {
-            fail_("expected code mismatch", loc);
+            report_error(om_err_internal_invariant, om_error_site{"expect_fail", nullptr, 0, loc});
+            return false;
         }
+        return true;
     }
 
-    inline void expect_fail(const operating_message& om,
-                            std::source_location loc = std::source_location::current()) noexcept
+    // 全库不触发 trap / abort / 终止进程: 走统一上报钩子 (含用户断点回调) 后正常返回
+    LCF_FORCE_INLINE void debug_break() noexcept
     {
-        if (static_cast<bool>(om))
-        {
-            fail_("expected failure but succeeded", loc);
-        }
-    }
-
-    [[noreturn]] LCF_FORCE_INLINE void debug_break() noexcept
-    {
-#if defined(_MSC_VER)
-        __debugbreak();
-        __assume(0);   // __debugbreak 会返回: 声明后续不可达, 保持 noreturn 语义
-#else
-        LCF_TRAP();
-#endif
+        ::report_error(om_err_internal_invariant, om_error_site{"msg::debug_break", nullptr, 0, std::source_location::current()});
     }
 }
 

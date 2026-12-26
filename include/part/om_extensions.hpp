@@ -1,7 +1,7 @@
 #pragma once
 
-// om_extensions.hpp - 错误码目录 / 首错工具 / 用户自持的诊断辅助
-// 无全局状态: 目录为编译期常量, 历史与日志由用户持有实例
+// om_extensions.hpp - 首错工具 / 用户自持的诊断辅助
+// 错误码目录 (om_error_catalog) 与名称/中文查询 (om_error_name/om_error_desc) 位于 operating_message.hpp
 
 #include <cstddef>
 #include <cstdint>
@@ -11,80 +11,6 @@
 #include "operating_message.hpp"
 #include "ring_buffer.hpp"
 #include "time/timer.hpp"
-
-struct om_error_entry
-{
-    uint32_t code;
-    std::string_view name;
-    std::string_view description;
-};
-
-// 目录由 operating_message.hpp 的 LCF_OM_ERROR_LIST 展开, 与常量同源
-#define LCF_OM_ERROR_ENTRY_CATALOG_ROW(id, name, desc) {om_err_##id.code, name, desc},
-inline constexpr om_error_entry om_error_catalog[] = {
-    LCF_OM_ERROR_LIST(LCF_OM_ERROR_ENTRY_CATALOG_ROW)
-};
-#undef LCF_OM_ERROR_ENTRY_CATALOG_ROW
-
-inline constexpr size_t om_error_catalog_count =
-    sizeof(om_error_catalog) / sizeof(om_error_catalog[0]);
-
-[[nodiscard]] constexpr bool om_catalog_codes_unique() noexcept
-{
-    for (size_t i = 0; i < om_error_catalog_count; ++i)
-    {
-        for (size_t j = i + 1; j < om_error_catalog_count; ++j)
-        {
-            if (om_error_catalog[i].code == om_error_catalog[j].code)
-            {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-[[nodiscard]] constexpr bool om_catalog_names_unique() noexcept
-{
-    for (size_t i = 0; i < om_error_catalog_count; ++i)
-    {
-        for (size_t j = i + 1; j < om_error_catalog_count; ++j)
-        {
-            if (om_error_catalog[i].name == om_error_catalog[j].name)
-            {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static_assert(om_catalog_codes_unique(), "duplicate error code in catalog");
-static_assert(om_catalog_names_unique(), "duplicate error name in catalog");
-
-[[nodiscard]] constexpr std::string_view om_error_name(uint32_t code) noexcept
-{
-    for (const om_error_entry& entry : om_error_catalog)
-    {
-        if (entry.code == code)
-        {
-            return entry.name;
-        }
-    }
-    return (code & om_user_pool_flag) != 0u ? "user_error" : "unknown";
-}
-
-[[nodiscard]] constexpr std::string_view om_error_desc(uint32_t code) noexcept
-{
-    for (const om_error_entry& entry : om_error_catalog)
-    {
-        if (entry.code == code)
-        {
-            return entry.description;
-        }
-    }
-    return (code & om_user_pool_flag) != 0u ? "用户自定义错误" : "未知错误";
-}
 
 // === 首错工具 (仅失败路径调用) ===
 

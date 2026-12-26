@@ -1,9 +1,9 @@
 {
   "schema": "lcf-ecs-ai-code-index/1",
   "title": "lcf-ecs 代码文件索引（给 AI 看）",
-  "description": "按系列列出仓库全部代码文件的名字与大概作用，供 AI 快速定位。",
+  "description": "项目代码与文档文件索引：按系列列出文件路径与作用说明，供 AI 快速定位模块",
   "root": ".",
-  "file_count": 360,
+  "file_count": 364,
   "series": [
     {
       "id": "config",
@@ -15,7 +15,7 @@
         },
         {
           "path": "include/config/reflect_config.hpp",
-          "description": "反射模块的编译开关与默认配置宏"
+          "description": "反射配置宏：REFLECT_MAX_FIELDS（默认 256，可配 1..1024 任意整数，仅约束聚合自动展开）、LCF_REFLECT_AGGREGATE_HARD_MAX 与继承查找深度上限"
         },
         {
           "path": "include/config/utf8pp_config.hpp",
@@ -163,11 +163,11 @@
         },
         {
           "path": "include/part/om_extensions.hpp",
-          "description": "operating_message 扩展错误码"
+          "description": "operating_message 扩展：首错合并工具（om_write_first_failure/om_merge_first_failure）、环形历史 om_history 与消息记录器 om_logger（目录与字符串查询在 operating_message.hpp）"
         },
         {
           "path": "include/part/operating_message.hpp",
-          "description": "统一错误消息类型 operating_message"
+          "description": "统一 2 字节 operating_message：库/用户双错误码表（库码统一目录 LCF_OM_ERROR_LIST 含全部 reflect 码）、om_error_name/desc 中英文查询、report_error 钩子与 last_om_error、用户码注册与 O(1) 槽位查码，全路径不 abort"
         },
         {
           "path": "include/part/radix_sort_helper.hpp",
@@ -273,7 +273,7 @@
         },
         {
           "path": "include/part/memory/oom_handler.hpp",
-          "description": "OOM 统一钩子"
+          "description": "非致命 OOM 处理：统一上报 om_err_out_of_memory（兼容 oom_hook 通知 + report_error 钩子），handle_oom_recoverable 返回 false，不终止进程"
         },
         {
           "path": "include/part/memory/slab_allocator.hpp",
@@ -415,39 +415,39 @@
       "files": [
         {
           "path": "include/reflection/base/aggregate.hpp",
-          "description": "反射聚合类型支持"
+          "description": "聚合字段数探测与结构化绑定自动展开（REFLECT_MAX_FIELDS 1..1024；超限或特殊成员回退为 0 自动字段且不报错）"
         },
         {
           "path": "include/reflection/base/foundation.hpp",
-          "description": "反射基础定义与错误码"
+          "description": "反射基础定义：reflect_* 错误码与 error_name/error_desc 包装、字段/方法标志常量、offset_desc 与成员偏移计算工具"
         },
         {
           "path": "include/reflection/base/invoke.hpp",
-          "description": "反射调用 invoke"
+          "description": "方法调用包装器：支持全部 cv/ref/noexcept 成员函数形态、引用/void/值返回与 255 参数以上调用（arg_count 为 uint32_t）"
         },
         {
           "path": "include/reflection/base/meta.hpp",
-          "description": "反射元数据 meta"
+          "description": "反射元数据结构（field_meta 支持任意维数组宽度 size_t/ptrdiff_t、ext_extents、accessor 读写回调；method_meta uint32_t arg_count、return_kind/return_is_const/declaring_type_id；type_meta 含 field_names/method_names O(1) 索引与 resolved_field 扁平定位）"
         },
         {
           "path": "include/reflection/base/type_ops.hpp",
-          "description": "反射类型操作"
+          "description": "字段与容器类型操作表（相等、拷贝、析构、哈希及顺序容器接口）"
         },
         {
           "path": "include/reflection/core/query.hpp",
-          "description": "反射查询"
+          "description": "反射查询视图 query_view 与枚举视图 enum_view：继承可见与本地哈希 O(1) 查找、find_field/resolved_field 缓存寻址、访问器字段值读写、引用返回 const 正确调用、非 abort 上报与 try_* 软失败接口"
         },
         {
           "path": "include/reflection/core/storage.hpp",
-          "description": "反射存储"
+          "description": "反射底层存储 storage：字符串驻留池去重、字段/方法 O(1) 名称索引、事务性注册与回滚、任意维 span 数组与访问器字段注册、lambda 方法与自定义转换、枚举增量合并、无参数个数/显式字段数上限、全部写接口返回 om 上报"
         },
         {
           "path": "include/reflection/manager.hpp",
-          "description": "反射模块入口 manager"
+          "description": "反射高层门面 manager：类型/字段/数组/访问器/方法(lambda)/枚举(增量合并)/继承/转换注册与改删改冻、跨基类 this 偏移调整的方法调用与 invoke_method 直调、compare/hash/construct/convert/inheritance 等视图"
         },
         {
           "path": "include/reflection/ops/views.hpp",
-          "description": "反射操作视图"
+          "description": "反射扩展视图：属性（含继承按名）、比较/克隆、构造析构、转换、容器、哈希、继承链（继承深度保护）与虚表槽位视图（非 abort 兜底）"
         }
       ]
     },
@@ -507,7 +507,7 @@
         },
         {
           "path": "include/thread/base/error_codes.hpp",
-          "description": "thread 模块 operating_message 错误码定义与 ok_message / err_message 辅助"
+          "description": "thread 模块 operating_message 错误码常量（任务体异常、资源繁忙等）与 ok_message / err_message 辅助"
         },
         {
           "path": "include/thread/base/thread_types.hpp",
@@ -868,6 +868,10 @@
           "description": "test_perf_multi_block_bitmask.cpp：性能测试"
         },
         {
+          "path": "test/part/test_perf_om_unify.cpp",
+          "description": "test_perf_om_unify.cpp：统一 operating_message 状态判断、查码、report_error 钩子与用户码性能测试（百万次单位）"
+        },
+        {
           "path": "test/part/test_perf_part_generic.cpp",
           "description": "test_perf_part_generic.cpp：性能测试"
         },
@@ -908,6 +912,10 @@
           "description": "test_highlevel_reflection_manager.cpp：高层封装测试"
         },
         {
+          "path": "test/reflection/test_highlevel_reflection_unlimited.cpp",
+          "description": "test_highlevel_reflection_unlimited.cpp：反射高层无上限/完整反射（重载、私有成员、虚继承、引用返回、跨通道一致性）功能测试"
+        },
+        {
           "path": "test/reflection/test_module_aggregate_traverse.cpp",
           "description": "test_module_aggregate_traverse.cpp：模块功能测试"
         },
@@ -924,8 +932,16 @@
           "description": "test_module_reflection_ops_regression.cpp：模块功能测试"
         },
         {
+          "path": "test/reflection/test_module_reflection_unlimited.cpp",
+          "description": "test_module_reflection_unlimited.cpp：反射底层无上限字段/方法/参数、驻留名、继承可见与错误兜底功能测试"
+        },
+        {
           "path": "test/reflection/test_module_stable_array.cpp",
           "description": "test_module_stable_array.cpp：模块功能测试"
+        },
+        {
+          "path": "test/reflection/test_perf_reflection_unlimited.cpp",
+          "description": "test_perf_reflection_unlimited.cpp：反射无上限注册、按名/下标查找、字段读写与方法调用性能测试（百万次单位）"
         },
         {
           "path": "test/serialization/ser_crash_probe.cpp",
@@ -978,12 +994,12 @@
       "description": "工具脚本系列",
       "files": [
         {
-          "path": "tools/perf_gate.py",
-          "description": "性能门禁检查脚本"
-        },
-        {
           "path": "tools/docs_build.py",
           "description": "usage 文档构建与校验脚本"
+        },
+        {
+          "path": "tools/perf_gate.py",
+          "description": "性能门禁检查脚本"
         }
       ]
     },

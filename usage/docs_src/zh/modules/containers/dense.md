@@ -13,7 +13,7 @@ header: "part/dense.hpp"
 ---
 无命名空间。所有接口 `noexcept`。针对密集场景替代 `std::vector` 的通用容器，是 `class_pool` 密集模式的独立容器形式。
 
-> 注：分配/扩容失败时输出 OOM 诊断（错误码 `out_of_memory`）、通知已注册的 OOM 钩子后终止程序。
+> 注：分配/扩容失败不会终止程序、也不会打印诊断：模块统一上报错误码 `out_of_memory`，通知已注册的 OOM 钩子（`memory::set_oom_hook`）与全局错误钩子（`::set_om_error_hook`）并更新 `last_om_error()`；失败的插入/扩容操作不生效，原有有效数据保持可用。
 
 ## 构造与赋值
 

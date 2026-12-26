@@ -31,7 +31,11 @@ private:
 		uint64_t* p = static_cast<uint64_t*>(
 			::operator new(bytes, std::align_val_t{overflow_align}, std::nothrow));
 		// 统一 OOM 漏斗: 全部调用方立即解引用、无 nullptr 处理, 保持致命
-		if (p == nullptr) [[unlikely]] memory::handle_oom(bytes, "multi_block_bitmask::alloc_overflow");
+		if (p == nullptr) [[unlikely]]
+		{
+			memory::handle_oom(bytes, "multi_block_bitmask::alloc_overflow");
+			return nullptr;
+		}
 		std::memset(p, 0, bytes);
 		return p;
 	}
@@ -86,14 +90,18 @@ private:
 		{
 			overflows_.clear();
 			overflows_.resize_fill(o.overflows_.size(), nullptr);
-			for (size_t i = 0; i < o.overflows_.size(); ++i)
+			for (size_t i = 0; i < overflows_.size(); ++i)
 			{
 				if (o.overflows_[i] != nullptr)
 				{
-					overflows_[i] = alloc_overflow(overflow_block_count_);
-					std::memcpy(overflows_[i], o.overflows_[i],
-					            static_cast<size_t>(overflow_block_count_) * sizeof(uint64_t));
-					++overflow_entity_count_;
+					uint64_t* nb = alloc_overflow(overflow_block_count_);
+					overflows_[i] = nb;
+					if (nb != nullptr)
+					{
+						std::memcpy(nb, o.overflows_[i],
+						            static_cast<size_t>(overflow_block_count_) * sizeof(uint64_t));
+						++overflow_entity_count_;
+					}
 				}
 				else
 				{
@@ -186,6 +194,7 @@ public:
 			if (overflows_[i] != nullptr)
 			{
 				uint64_t* new_ovf = alloc_overflow(needed);
+				if (new_ovf == nullptr) [[unlikely]] return;
 				std::memcpy(new_ovf, overflows_[i],
 				            static_cast<size_t>(overflow_block_count_) * sizeof(uint64_t));
 				free_overflow(overflows_[i]);
@@ -286,6 +295,7 @@ public:
 		if (ovf == nullptr) [[unlikely]]
 		{
 			ovf = alloc_overflow(overflow_block_count_);
+			if (ovf == nullptr) [[unlikely]] return;
 			++overflow_entity_count_;
 		}
 		ovf[block_idx - 1] |= (1ULL << bit_offset);
@@ -321,6 +331,7 @@ public:
 		{
 			if (overflow_block_count_ == 0) [[unlikely]] return;
 			ovf = alloc_overflow(overflow_block_count_);
+			if (ovf == nullptr) [[unlikely]] return;
 			++overflow_entity_count_;
 		}
 		ovf[block_idx - 1] |= (1ULL << bit_offset);
@@ -369,6 +380,7 @@ public:
 		if (ovf == nullptr) [[unlikely]]
 		{
 			ovf = alloc_overflow(overflow_block_count_);
+			if (ovf == nullptr) [[unlikely]] return;
 			++overflow_entity_count_;
 		}
 		ovf[block_idx - 1] = value;
@@ -441,6 +453,7 @@ public:
 		if (ovf == nullptr) [[unlikely]]
 		{
 			ovf = alloc_overflow(overflow_block_count_);
+			if (ovf == nullptr) [[unlikely]] return;
 			++overflow_entity_count_;
 		}
 		ovf[block_idx - 1] |= mask;
@@ -507,6 +520,7 @@ public:
 			if (ovf == nullptr) [[unlikely]]
 			{
 				ovf = alloc_overflow(overflow_block_count_);
+				if (ovf == nullptr) [[unlikely]] return;
 				++overflow_entity_count_;
 			}
 			std::memcpy(ovf, data.data() + 1, static_cast<size_t>(copy_blocks) * sizeof(uint64_t));
@@ -858,14 +872,14 @@ public:
 		size_t total = 0;
 		for (size_t i = 0; i < inline_bits_.size(); ++i)
 		{
-			total += std::popcount(inline_bits_[i]);
+			total += static_cast<size_t>(std::popcount(inline_bits_[i]));
 			if (i < overflows_.size())
 			{
 				const uint64_t* ovf = overflows_[i];
 				if (ovf != nullptr)
 				{
 					for (uint32_t b = 0; b < overflow_block_count_; ++b)
-						total += std::popcount(ovf[b]);
+						total += static_cast<size_t>(std::popcount(ovf[b]));
 				}
 			}
 		}
@@ -954,6 +968,7 @@ public:
 			if (ovf == nullptr) [[unlikely]]
 			{
 				ovf = alloc_overflow(overflow_block_count_);
+				if (ovf == nullptr) [[unlikely]] return;
 				++overflow_entity_count_;
 			}
 			const uint64_t* o_ovf = o.overflows_[i];
@@ -979,6 +994,7 @@ public:
 			if (ovf == nullptr) [[unlikely]]
 			{
 				ovf = alloc_overflow(overflow_block_count_);
+				if (ovf == nullptr) [[unlikely]] return;
 				++overflow_entity_count_;
 			}
 			const uint64_t* o_ovf = o.overflows_[i];

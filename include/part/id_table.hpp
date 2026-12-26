@@ -77,10 +77,24 @@ public:
         return index < ids_.size() ? ids_[index] : -1;
     }
 
-    // 越界即终止 (LCF_TRAP), 与 dense 越界保护一致; 需调用方先用 size() 校验
+    // 越界上报 om_err_out_of_range 并返回独立兜底哑元; 调用方仍应先用 size() 校验
     const T& at(size_t index) const noexcept
     {
-        if (index >= values_.size()) [[unlikely]] LCF_TRAP();
+        if (index >= values_.size()) [[unlikely]]
+        {
+            (void)::report_error(om_err_out_of_range,
+                                 ::om_error_site{"id_table::at", nullptr, index, std::source_location::current()});
+            if constexpr (std::is_default_constructible_v<T>)
+            {
+                static T dummy{};
+                return dummy;
+            }
+            else
+            {
+                alignas(T) static unsigned char buf[sizeof(T)]{};
+                return *reinterpret_cast<const T*>(&buf);
+            }
+        }
         return values_[index];
     }
 

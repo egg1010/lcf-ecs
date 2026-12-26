@@ -11,7 +11,7 @@ order: 0
 icon: U
 header: "part/utf8pp/utf8pp.hpp"
 ---
-全局命名空间。核心接口 `noexcept`，修改操作亦为 `noexcept`（需扩容失败时经统一 OOM 处理：输出含错误码 `out_of_memory` 的诊断、通知已注册的 OOM 钩子后终止程序）。
+全局命名空间。核心接口 `noexcept`，修改操作亦为 `noexcept`（扩容分配失败时不会终止程序：统一上报 `out_of_memory`、通知已注册的 OOM 钩子与全局错误钩子并更新 `last_om_error()`，失败的修改操作保持原内容不变）。
 
 模块分三层：
 

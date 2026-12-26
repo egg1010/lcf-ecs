@@ -479,10 +479,9 @@ void remap_component_refs(T& comp, const detail::entity_remap& remap) noexcept
     for (size_t i = 0; i < fields->size(); ++i)
     {
         const auto& info = (*fields)[i];
-        const uint32_t count = info.total_elements != 0 ? info.total_elements : 1u;
-        const uint32_t stride = info.total_elements != 0 ? info.element_stride
-                                                         : static_cast<uint32_t>(sizeof(ecs::entity));
-        for (uint32_t k = 0; k < count; ++k)
+        const size_t count = info.total_elements != 0 ? info.total_elements : size_t{1};
+        const size_t stride = info.total_elements != 0 ? info.element_stride : sizeof(ecs::entity);
+        for (size_t k = 0; k < count; ++k)
         {
             ecs::entity* ref = reinterpret_cast<ecs::entity*>(base + info.offset + k * stride);
             if (!ref->is_valid())

@@ -231,6 +231,7 @@ void test_create_dispose()
     pool.dispose(obj);
     const memory_stats after = pool.stats();
     t_check_eq("dispose 只析构", counted_obj::dtor_count, 1);
+    t_check("dispose 后存活计数归零", counted_obj::live_count == 0);
     t_check_eq("dispose 不改变存活字节", after.live_bytes, before.live_bytes);
     t_check_eq("dispose 不改变删除计数", after.release_count, before.release_count);
     t_check("dispose 后内存仍存活", pool.owns(obj));

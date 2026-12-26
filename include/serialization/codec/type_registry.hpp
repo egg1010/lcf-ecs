@@ -229,9 +229,9 @@ namespace detail {
 struct entity_field_info {
     int         type_id;
     std::string field_name;
-    uint32_t    offset;
-    uint32_t    total_elements;   // 0 表示标量字段, >0 表示实体引用数组
-    uint32_t    element_stride;
+    ptrdiff_t   offset;
+    size_t      total_elements;   // 0 表示标量字段, >0 表示实体引用数组
+    size_t      element_stride;
 };
 
 inline id_table<dense<entity_field_info>>& entity_field_registry() noexcept
@@ -416,8 +416,8 @@ template<typename T>
         result.write_failure(om_err_invalid_argument.code, msg_level::warn, msg::here());
         return result;
     }
-    const uint32_t total_elements = is_array ? fm->total_elements : 0u;
-    const uint32_t element_stride = is_array ? fm->element_stride : static_cast<uint32_t>(sizeof(ecs::entity));
+    const size_t total_elements = is_array ? fm->total_elements : size_t{0};
+    const size_t element_stride = is_array ? fm->element_stride : sizeof(ecs::entity);
     int tid = type_id::get_type_id<T>();
     auto& reg = detail::entity_field_registry();
     dense<detail::entity_field_info>* fields = reg.find(tid);

@@ -443,7 +443,7 @@ inline void runtime_view::build_cached_hits() noexcept
         if (query_.has_or_)
         {
             for_each_hit_impl([&](entity e, size_t) {
-                cached_hits_.emplace_back(e, 0);
+                cached_hits_.emplace_back(e, uint32_t{0});
             });
         }
         cached_hits_valid_ = true;

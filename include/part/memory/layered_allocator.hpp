@@ -58,7 +58,9 @@ private:
             const size_t added = after - before;
             if (live_bytes_ > SIZE_MAX - added) [[unlikely]]
             {
-                LCF_TRAP();
+                (void)::report_error(om_err_capacity_exceeded,
+                                     ::om_error_site{"layered_allocator::account_live_delta", "overflow", added, std::source_location::current()});
+                return;
             }
             live_bytes_ += added;
             if (live_bytes_ > peak_live_bytes_) [[unlikely]]
@@ -71,7 +73,9 @@ private:
             const size_t removed = before - after;
             if (removed > live_bytes_) [[unlikely]]
             {
-                LCF_TRAP();
+                (void)::report_error(om_err_internal_invariant,
+                                     ::om_error_site{"layered_allocator::account_live_delta", "underflow", removed, std::source_location::current()});
+                return;
             }
             live_bytes_ -= removed;
         }

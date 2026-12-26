@@ -65,8 +65,8 @@ enum class log_overflow_policy : uint8_t {
 
 | 接口 | 说明 |
 |------|------|
-| `logger()` | 默认构造；分配失败输出 OOM 诊断（错误码 `out_of_memory`）、通知已注册的 OOM 钩子后终止程序 |
-| `explicit logger(operating_message& error, std::source_location site = std::source_location::current())` | 可恢复构造：已注册 OOM 钩子时，分配失败写入 `om_err_out_of_memory`（error 级）并保持空缓冲，对象仍可安全使用（写入返回 false，`flush` 返回 0）；未注册钩子时与默认构造一样终止 |
+| `logger()` | 默认构造；分配失败不终止程序，统一上报 `om_err_out_of_memory` 并通知已注册的钩子，构造出空缓冲的日志对象 |
+| `explicit logger(operating_message& error, std::source_location site = std::source_location::current())` | 可恢复构造：分配失败写入 `om_err_out_of_memory`（error 级）并保持空缓冲，对象仍可安全使用（写入返回 false，`flush` 返回 0），不终止程序；默认构造 `logger()` 同样只经统一漏斗上报 OOM 与全局钩子并保持缓冲为空，绝不终止 |
 | `~logger()` | 析构前自动 `flush()` 排空残留记录 |
 | 拷贝构造/赋值、移动构造/赋值 | 全部删除，禁止拷贝与移动 |
 
@@ -168,6 +168,6 @@ if (!om) { /* 分配失败，safe_lg 为空缓冲，写入返回 false */ }
 | sink 回调内向本 logger 回写记录 | 新记录会在本轮继续排空 | sink 内只做输出，不回写本 logger |
 | 拷贝或移动 logger | 已删除，编译错误 | 就地使用，或经指针/引用传递 |
 | 缓冲满后不检查 `status()`/`dropped_count()` | 丢日志无感知 | 周期检查，必要时改用 `overwrite_oldest` 或增大 `Capacity` |
-| 需要分配失败可恢复时用默认构造 | 默认构造分配失败会终止程序 | 用 `logger(om)` 构造并检查 om（需先注册 OOM 钩子） |
+| 想显式拿到分配失败结果 | 默认构造在分配失败时内部缓冲为空 | 用 `logger(om)` 构造并检查 `om`（失败写入 `om_err_out_of_memory`；缓冲不足时写入接口返回失败值、不终止） |
 | 依赖 `clear()` 计入丢弃统计 | `clear()` 是主动丢弃，不计数 | 统计丢弃看 `dropped_count()` |
 | sink ctx 指向的对象先于 logger 析构 | 悬空指针 | 保证 ctx 对象生命周期覆盖 logger（析构会排空） |

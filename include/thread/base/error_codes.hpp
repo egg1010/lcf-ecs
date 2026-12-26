@@ -13,7 +13,7 @@ namespace thread
 }
 
 
-inline constexpr msg::code_tag om_err_busy = msg::code_tag{om_error_code("thread_busy")};
+using ::om_err_busy;
 
 using ::om_err_not_found;
 using ::om_err_already_exists;

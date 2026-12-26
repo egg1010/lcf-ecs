@@ -7,6 +7,15 @@
 #include <type_traits>
 #include <utility>
 
+namespace
+{
+int g_err_hook_hits = 0;
+void count_err_hook(const operating_message&, const om_error_site&, void*) noexcept
+{
+    ++g_err_hook_hits;
+}
+}
+
 #if defined(_WIN32)
 namespace
 {
@@ -72,7 +81,7 @@ static_assert(!std::is_constructible_v<class_pool<int>, std::istream_iterator<in
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
-    // 子进程模式: 空 front/back 与 get(洞,洞) 应 LCF_TRAP, 预期非零退出
+    // 子进程模式: 空 front/back 与 get(洞,洞) 上报并返回兜底, 预期退出码 0
     if (argc > 1)
     {
         if (std::strcmp(argv[1], "trap-get-holes") == 0)
@@ -180,7 +189,7 @@ int main(int argc, char** argv)
         bool ok = p.size() == 100;
         for (int i = 0; i < 100 && ok; ++i)
         {
-            if (p[i] != i) { ok = false; }
+            if (p[static_cast<size_t>(i)] != i) { ok = false; }
         }
         t_check("append_bulk 跨 64 边界", ok && p.count() == 100);
 
@@ -261,7 +270,7 @@ int main(int argc, char** argv)
         p.fill_bulk(0, p.size(), 10);
         for (int i = 0; i < 10; ++i)
         {
-            p[i] = i;
+            p[static_cast<size_t>(i)] = i;
         }
         t_check("初始 dense", p.is_dense() && p.count() == 10);
 
@@ -365,7 +374,7 @@ int main(int argc, char** argv)
         a.fill_bulk(0, a.size(), 10);
         for (int i = 0; i < 10; ++i)
         {
-            a[i] = i;
+            a[static_cast<size_t>(i)] = i;
         }
         class_pool<int> b;
         a.reduce_capacity(4, b);
@@ -466,7 +475,7 @@ int main(int argc, char** argv)
         c.fill_bulk(0, c.size(), 5);
         for (int i = 0; i < 5; ++i)
         {
-            c[i] = i;
+            c[static_cast<size_t>(i)] = i;
         }
         c.soft_dense_delete(1, 2);
         c.soft_dense_delete(3, 4);
@@ -722,22 +731,40 @@ int main(int argc, char** argv)
         const class_pool<int>& cp = p;
         t_check("const get(洞, err) 返回 err", cp.get(2, 0) == 1);
 #if defined(_WIN32)
-        t_check("get(洞, 洞) 子进程非零退出", run_probe("trap-get-holes") != 0);
-#else
-        t_check("非 Windows 跳过子进程复现", true);
+        t_check("get(洞, 洞) 子进程安全退出码 0", run_probe("trap-get-holes") == 0);
 #endif
+        class_pool<int> hp{1, 2, 3};
+        hp.soft_dense_delete(0, 1);
+        hp.soft_dense_delete(2, 3);
+        const auto prev_hook = ::get_om_error_hook();
+        g_err_hook_hits = 0;
+        ::set_om_error_hook(&count_err_hook, nullptr);
+        const int hv = hp.get(2, 0);
+        ::set_om_error_hook(prev_hook, nullptr);
+        t_check("get(洞, 洞) 不终止且返回静态兜底 0", hv == 0);
+        t_check("get(洞, 洞) 触发上报钩子", g_err_hook_hits >= 1);
     }
 
-    t_section(15, "回归: 空 front/back 终止 (子进程, D6)");
+    t_section(15, "回归: 空 front/back 上报并返回兜底 (不终止, D6)");
     {
 #if defined(_WIN32)
-        t_check("空 front 子进程非零退出", run_probe("trap-front") != 0);
-        t_check("空 back 子进程非零退出", run_probe("trap-back") != 0);
-        t_check("空 const front 子进程非零退出", run_probe("trap-cfront") != 0);
-        t_check("空 const back 子进程非零退出", run_probe("trap-cback") != 0);
-#else
-        t_check("非 Windows 跳过子进程复现", true);
+        t_check("空 front 子进程安全退出码 0", run_probe("trap-front") == 0);
+        t_check("空 back 子进程安全退出码 0", run_probe("trap-back") == 0);
+        t_check("空 const front 子进程安全退出码 0", run_probe("trap-cfront") == 0);
+        t_check("空 const back 子进程安全退出码 0", run_probe("trap-cback") == 0);
 #endif
+        const auto prev_hook = ::get_om_error_hook();
+        g_err_hook_hits = 0;
+        ::set_om_error_hook(&count_err_hook, nullptr);
+        class_pool<int> ep;
+        const int ev1 = ep.front();
+        const int ev2 = ep.back();
+        const class_pool<int>& cep = ep;
+        const int ev3 = cep.front();
+        const int ev4 = cep.back();
+        ::set_om_error_hook(prev_hook, nullptr);
+        t_check("空 front/back 不终止且返回静态兜底 0", ev1 == 0 && ev2 == 0 && ev3 == 0 && ev4 == 0);
+        t_check("空 front/back 每次均触发上报钩子", g_err_hook_hits == 4);
         class_pool<int> p{3, 4};
         t_check("非空 front/back 正常", p.front() == 3 && p.back() == 4);
         class_pool<int> e;

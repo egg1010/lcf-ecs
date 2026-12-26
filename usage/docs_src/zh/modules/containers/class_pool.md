@@ -13,7 +13,7 @@ header: "part/class_pool.hpp"
 ---
 支持密集与稀疏两种存储模式的容器，针对稀疏场景（带空洞的元素管理）。密集场景请使用 `dense<T>`。
 
-> 注：分配/扩容失败时输出 OOM 诊断（错误码 `out_of_memory`）、通知已注册的 OOM 钩子后终止程序。
+> 注：分配/扩容失败不会终止程序、也不会打印诊断：模块统一上报错误码 `out_of_memory`，通知已注册的 OOM 钩子（`memory::set_oom_hook`）与全局错误钩子（`::set_om_error_hook`）并更新 `last_om_error()`；失败的插入/扩容操作不生效，原有有效数据保持可用。
 
 **两种模式：**
 

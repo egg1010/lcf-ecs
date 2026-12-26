@@ -216,7 +216,7 @@ void class_pool<T>::destroy_sparse_range(size_t first, size_t last) noexcept {
 		uint64_t mask = (end_bit == 0 ? 0ull : ((1ull << end_bit) - 1)) & ~((1ull << start_bit) - 1);
 		uint64_t word = live_bits_[start_word] & mask;
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			data_ptr_[start_word * BITS_PER_WORD + offset].~T();
 			word = clear_lowest_bit(word);
 		}
@@ -226,7 +226,7 @@ void class_pool<T>::destroy_sparse_range(size_t first, size_t last) noexcept {
 	if (start_bit != 0) {
 		uint64_t word = live_bits_[start_word] & ~((1ull << start_bit) - 1);
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			data_ptr_[start_word * BITS_PER_WORD + offset].~T();
 			word = clear_lowest_bit(word);
 		}
@@ -238,7 +238,7 @@ void class_pool<T>::destroy_sparse_range(size_t first, size_t last) noexcept {
 		}
 		uint64_t word = live_bits_[w];
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			data_ptr_[w * BITS_PER_WORD + offset].~T();
 			word = clear_lowest_bit(word);
 		}
@@ -247,7 +247,7 @@ void class_pool<T>::destroy_sparse_range(size_t first, size_t last) noexcept {
 	if (end_bit != 0) {
 		uint64_t word = live_bits_[end_word] & ((1ull << end_bit) - 1);
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			data_ptr_[end_word * BITS_PER_WORD + offset].~T();
 			word = clear_lowest_bit(word);
 		}
@@ -302,7 +302,7 @@ void class_pool<T>::relocate_sparse(T* dst, const T* src, const uint64_t* src_bi
 		}
 		uint64_t word = src_bits[w];
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			const size_t i = w * BITS_PER_WORD + offset;
 			if constexpr (MoveAndDestroy) {
 				new (&dst[i]) T(std::move(const_cast<T&>(src[i])));
@@ -318,7 +318,7 @@ void class_pool<T>::relocate_sparse(T* dst, const T* src, const uint64_t* src_bi
 	if (tail != 0) {
 		uint64_t word = src_bits[num_full_words] & ((1ull << tail) - 1);
 		while (word != 0) {
-			const size_t offset = std::countr_zero(word);
+			const size_t offset = static_cast<size_t>(std::countr_zero(word));
 			const size_t i = num_full_words * BITS_PER_WORD + offset;
 			if constexpr (MoveAndDestroy) {
 				new (&dst[i]) T(std::move(const_cast<T&>(src[i])));
@@ -410,6 +410,17 @@ void class_pool<T>::grow_data_and_bitmap(size_t new_capacity) noexcept {
 		inline_live_bits_ = saved_live;
 	}
 
+	if (new_data == nullptr || (new_capacity > INLINE_CAPACITY && (new_bits == nullptr || new_live == nullptr))) [[unlikely]] {
+		if (new_data != nullptr) {
+			deallocate_data(new_data, new_capacity);
+		}
+		if (new_capacity > INLINE_CAPACITY) {
+			if (new_bits != nullptr) { deallocate_bitmap(new_bits, new_capacity); }
+			if (new_live != nullptr) { deallocate_bitmap(new_live, new_capacity); }
+		}
+		return;
+	}
+
 	if (data_ptr_ != nullptr && index_ > 0) [[likely]] {
 		if constexpr (std::is_trivially_copyable_v<T>) {
 			copy_trivial_data(new_data, data_ptr_, index_);
@@ -455,6 +466,15 @@ class_pool<T>::class_pool(size_t capacity) noexcept
 		data_ptr_ = allocate_data(capacity);
 		sparse_bits_ = obtain_bitmap(capacity);
 		live_bits_ = obtain_live_bitmap(capacity);
+		if (data_ptr_ == nullptr || (capacity > INLINE_CAPACITY && (sparse_bits_ == nullptr || live_bits_ == nullptr))) [[unlikely]] {
+			if (sparse_bits_ != nullptr && capacity > INLINE_CAPACITY) { deallocate_bitmap(sparse_bits_, capacity); }
+			if (live_bits_ != nullptr && capacity > INLINE_CAPACITY) { deallocate_bitmap(live_bits_, capacity); }
+			if (data_ptr_ != nullptr) { deallocate_data(data_ptr_, capacity); }
+			data_ptr_ = nullptr;
+			sparse_bits_ = nullptr;
+			live_bits_ = nullptr;
+			maximum_quantity_ = 0;
+		}
 	}
 }
 
@@ -469,6 +489,18 @@ class_pool<T>::class_pool(size_t count, const T& value) noexcept
 		data_ptr_ = allocate_data(maximum_quantity_);
 		sparse_bits_ = obtain_bitmap(maximum_quantity_);
 		live_bits_ = obtain_live_bitmap(maximum_quantity_);
+		if (data_ptr_ == nullptr || (maximum_quantity_ > INLINE_CAPACITY && (sparse_bits_ == nullptr || live_bits_ == nullptr))) [[unlikely]] {
+			if (sparse_bits_ != nullptr && maximum_quantity_ > INLINE_CAPACITY) { deallocate_bitmap(sparse_bits_, maximum_quantity_); }
+			if (live_bits_ != nullptr && maximum_quantity_ > INLINE_CAPACITY) { deallocate_bitmap(live_bits_, maximum_quantity_); }
+			if (data_ptr_ != nullptr) { deallocate_data(data_ptr_, maximum_quantity_); }
+			data_ptr_ = nullptr;
+			sparse_bits_ = nullptr;
+			live_bits_ = nullptr;
+			maximum_quantity_ = 0;
+			index_ = 0;
+			count_cache_ = static_cast<size_t>(-1);
+			return;
+		}
 		for (size_t i = 0; i < count; ++i) {
 			new (&data_ptr_[i]) T(value);
 			bitmap_set(sparse_bits_, i);
@@ -493,6 +525,18 @@ class_pool<T>::class_pool(InputIt first, InputIt last) noexcept
 		data_ptr_ = allocate_data(maximum_quantity_);
 		sparse_bits_ = obtain_bitmap(maximum_quantity_);
 		live_bits_ = obtain_live_bitmap(maximum_quantity_);
+		if (data_ptr_ == nullptr || (maximum_quantity_ > INLINE_CAPACITY && (sparse_bits_ == nullptr || live_bits_ == nullptr))) [[unlikely]] {
+			if (sparse_bits_ != nullptr && maximum_quantity_ > INLINE_CAPACITY) { deallocate_bitmap(sparse_bits_, maximum_quantity_); }
+			if (live_bits_ != nullptr && maximum_quantity_ > INLINE_CAPACITY) { deallocate_bitmap(live_bits_, maximum_quantity_); }
+			if (data_ptr_ != nullptr) { deallocate_data(data_ptr_, maximum_quantity_); }
+			data_ptr_ = nullptr;
+			sparse_bits_ = nullptr;
+			live_bits_ = nullptr;
+			maximum_quantity_ = 0;
+			index_ = 0;
+			count_cache_ = static_cast<size_t>(-1);
+			return;
+		}
 		size_t i = 0;
 		for (auto it = first; it != last; ++it, ++i) {
 			new (&data_ptr_[i]) T(*it);
@@ -528,6 +572,24 @@ class_pool<T>::class_pool(const class_pool& other) noexcept
 		else {
 			sparse_bits_ = allocate_bitmap(maximum_quantity_);
 			live_bits_ = allocate_bitmap(maximum_quantity_);
+		}
+		if (data_ptr_ == nullptr || (sparse_bits_ == nullptr || live_bits_ == nullptr)) [[unlikely]] {
+			if (!other.is_inline_bitmap()) {
+				if (sparse_bits_ != nullptr) { deallocate_bitmap(sparse_bits_, maximum_quantity_); }
+				if (live_bits_ != nullptr) { deallocate_bitmap(live_bits_, maximum_quantity_); }
+			}
+			if (data_ptr_ != nullptr) { deallocate_data(data_ptr_, maximum_quantity_); }
+			data_ptr_ = nullptr;
+			sparse_bits_ = nullptr;
+			live_bits_ = nullptr;
+			maximum_quantity_ = 0;
+			index_ = 0;
+			is_dense_ = 1;
+			count_cache_ = static_cast<size_t>(-1);
+			hole_count_ = 0;
+			inline_bits_ = 0;
+			inline_live_bits_ = 0;
+			return;
 		}
 
 		if constexpr (std::is_trivially_copyable_v<T>) {
@@ -601,6 +663,24 @@ class_pool<T>& class_pool<T>::operator=(const class_pool& other) noexcept {
 		else {
 			sparse_bits_ = allocate_bitmap(maximum_quantity_);
 			live_bits_ = allocate_bitmap(maximum_quantity_);
+		}
+		if (data_ptr_ == nullptr || (sparse_bits_ == nullptr || live_bits_ == nullptr)) [[unlikely]] {
+			if (!other.is_inline_bitmap()) {
+				if (sparse_bits_ != nullptr) { deallocate_bitmap(sparse_bits_, maximum_quantity_); }
+				if (live_bits_ != nullptr) { deallocate_bitmap(live_bits_, maximum_quantity_); }
+			}
+			if (data_ptr_ != nullptr) { deallocate_data(data_ptr_, maximum_quantity_); }
+			data_ptr_ = nullptr;
+			sparse_bits_ = nullptr;
+			live_bits_ = nullptr;
+			maximum_quantity_ = 0;
+			index_ = 0;
+			is_dense_ = 1;
+			count_cache_ = static_cast<size_t>(-1);
+			hole_count_ = 0;
+			inline_bits_ = 0;
+			inline_live_bits_ = 0;
+			return *this;
 		}
 
 		if constexpr (std::is_trivially_copyable_v<T>) {
@@ -685,6 +765,10 @@ void class_pool<T>::emplace_back(Args&&... args) noexcept {
 	if (index_ >= maximum_quantity_) [[unlikely]] {
 		grow_data_and_bitmap(calculate_new_capacity(maximum_quantity_));
 	}
+	if (index_ >= maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		invalidate_count_cache();
+		return;
+	}
 	new (&data_ptr_[index_]) T(std::forward<Args>(args)...);
 	bitmap_set(sparse_bits_, index_);
 	bitmap_set(live_bits_, index_);
@@ -697,8 +781,10 @@ void class_pool<T>::emplace_back_unchecked(Args&&... args) noexcept {
 	if (count_cache_ != static_cast<size_t>(-1)) [[likely]] {
 		++count_cache_;
 	}
-	if constexpr (sizeof(T) > 128) {
-		if (index_ >= maximum_quantity_) { LCF_UNREACHABLE(); }
+	if (index_ >= maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		(void)::report_error(om_err_capacity_exceeded, ::om_error_site{"class_pool::emplace_back_unchecked", nullptr, index_, std::source_location::current()});
+		invalidate_count_cache();
+		return;
 	}
 	new (&data_ptr_[index_]) T(std::forward<Args>(args)...);
 	bitmap_set(sparse_bits_, index_);
@@ -765,12 +851,12 @@ typename class_pool<T>::size_type class_pool<T>::count() const noexcept {
 	}
 #endif
 	for (; i < full_words; ++i) {
-		total += std::popcount(sparse_bits_[i]);
+		total += static_cast<size_t>(std::popcount(sparse_bits_[i]));
 	}
 	const size_t tail = index_ % BITS_PER_WORD;
 	if (tail != 0) {
 		const uint64_t mask = (1ull << tail) - 1;
-		total += std::popcount(sparse_bits_[full_words] & mask);
+		total += static_cast<size_t>(std::popcount(sparse_bits_[full_words] & mask));
 	}
 	count_cache_ = total;
 	return total;
@@ -792,6 +878,9 @@ void class_pool<T>::resize_fill(size_t new_capacity, const T& value) noexcept {
 
 	if (new_capacity > maximum_quantity_) [[unlikely]] {
 		grow_data_and_bitmap(calculate_growth_for_reserve(new_capacity));
+	}
+	if (new_capacity > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 
 	const size_t count = new_capacity - index_;
@@ -894,6 +983,17 @@ void class_pool<T>::reduce_capacity(size_t new_capacity) noexcept {
 		inline_live_bits_ = saved_live;
 	}
 
+	if (new_data == nullptr || (new_capacity > INLINE_CAPACITY && (new_bits == nullptr || new_live == nullptr))) [[unlikely]] {
+		if (new_data != nullptr) {
+			deallocate_data(new_data, new_capacity);
+		}
+		if (new_capacity > INLINE_CAPACITY) {
+			if (new_bits != nullptr) { deallocate_bitmap(new_bits, new_capacity); }
+			if (new_live != nullptr) { deallocate_bitmap(new_live, new_capacity); }
+		}
+		return;
+	}
+
 	if constexpr (std::is_trivially_copyable_v<T>) {
 		const size_t bytes = index_ * sizeof(T);
 		if (bytes != 0) [[likely]] {
@@ -969,6 +1069,17 @@ void class_pool<T>::reduce_capacity(size_t new_capacity, class_pool<T>& dst) noe
 		if (was_inline) {
 			inline_bits_ = saved_inline;
 			inline_live_bits_ = saved_live;
+		}
+
+		if (new_data == nullptr || (new_capacity > INLINE_CAPACITY && (new_bits == nullptr || new_live == nullptr))) [[unlikely]] {
+			if (new_data != nullptr) {
+				deallocate_data(new_data, new_capacity);
+			}
+			if (new_capacity > INLINE_CAPACITY) {
+				if (new_bits != nullptr) { deallocate_bitmap(new_bits, new_capacity); }
+				if (new_live != nullptr) { deallocate_bitmap(new_live, new_capacity); }
+			}
+			return;
 		}
 
 		if constexpr (std::is_trivially_copyable_v<T>) {
@@ -1146,7 +1257,7 @@ typename class_pool<T>::iterator class_pool<T>::erase(const_iterator pos) noexce
 					src = next_word * BITS_PER_WORD;
 					continue;
 				}
-				size_t offset = std::countr_zero(word);
+				size_t offset = static_cast<size_t>(std::countr_zero(word));
 				src = word_idx * BITS_PER_WORD + bit_in_word + offset;
 				if (src >= index_) { break; }
 				if (dst != src) {
@@ -1342,7 +1453,7 @@ typename class_pool<T>::iterator class_pool<T>::erase(const_iterator first, cons
 					src = next_word * BITS_PER_WORD;
 					continue;
 				}
-				size_t offset = std::countr_zero(word);
+				size_t offset = static_cast<size_t>(std::countr_zero(word));
 				src = word_idx * BITS_PER_WORD + bit_in_word + offset;
 				if (src >= index_) { break; }
 				if (dst != src) {
@@ -1456,6 +1567,11 @@ T& class_pool<T>::emplace_at(size_t index, Args&&... args) noexcept {
 	if (index >= maximum_quantity_) [[unlikely]] {
 		grow_data_and_bitmap(calculate_growth_for_reserve(index + 1));
 	}
+	if (index >= maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		(void)::report_error(om_err_capacity_exceeded,
+		                     ::om_error_site{"class_pool::emplace_at", nullptr, index, std::source_location::current()});
+		return fallback_dummy();
+	}
 
 	const bool extended = (index >= index_);
 	const size_t old_usage = index_;
@@ -1549,7 +1665,7 @@ void class_pool<T>::soft_dense_delete(size_t start, size_t end) noexcept {
 		if (w == end_word) {
 			mask &= (end % BITS_PER_WORD == 0) ? ~0ull : ((1ull << (end % BITS_PER_WORD)) - 1);
 		}
-		cleared_total += std::popcount(sparse_bits_[w] & mask);
+		cleared_total += static_cast<size_t>(std::popcount(sparse_bits_[w] & mask));
 		sparse_bits_[w] &= ~mask;
 	}
 
@@ -1588,7 +1704,7 @@ size_t class_pool<T>::find_first_hole_() noexcept
 		if (word != ~0ull)
 		{
 			first_hole_hint_ = w;
-			return w * BITS_PER_WORD + std::countr_one(word);
+			return w * BITS_PER_WORD + static_cast<size_t>(std::countr_one(word));
 		}
 	}
 	for (size_t w = 0; w < first_hole_hint_ && w < full_words; ++w)
@@ -1597,7 +1713,7 @@ size_t class_pool<T>::find_first_hole_() noexcept
 		if (word != ~0ull)
 		{
 			first_hole_hint_ = w;
-			return w * BITS_PER_WORD + std::countr_one(word);
+			return w * BITS_PER_WORD + static_cast<size_t>(std::countr_one(word));
 		}
 	}
 	const size_t tail = index_ % BITS_PER_WORD;
@@ -1608,7 +1724,7 @@ size_t class_pool<T>::find_first_hole_() noexcept
 		if (valid != mask)
 		{
 			first_hole_hint_ = full_words;
-			return full_words * BITS_PER_WORD + std::countr_one(valid);
+			return full_words * BITS_PER_WORD + static_cast<size_t>(std::countr_one(valid));
 		}
 	}
 	return static_cast<size_t>(-1);
@@ -1631,7 +1747,7 @@ void class_pool<T>::recompute_is_dense() noexcept {
 			dense = false;
 			for (int j = 0; j < 8; ++j) {
 				if (!((cmp >> j) & 1)) {
-					holes += BITS_PER_WORD - std::popcount(sparse_bits_[i + j]);
+					holes += BITS_PER_WORD - static_cast<size_t>(std::popcount(sparse_bits_[i + static_cast<size_t>(j)]));
 				}
 			}
 		}
@@ -1647,7 +1763,7 @@ void class_pool<T>::recompute_is_dense() noexcept {
 			for (int j = 0; j < 4; ++j) {
 				int word_mask = (mask >> (j * 8)) & 0xFF;
 				if (word_mask != 0xFF) {
-					holes += BITS_PER_WORD - std::popcount(sparse_bits_[i + j]);
+					holes += BITS_PER_WORD - static_cast<size_t>(std::popcount(sparse_bits_[i + static_cast<size_t>(j)]));
 				}
 			}
 		}
@@ -1657,7 +1773,7 @@ void class_pool<T>::recompute_is_dense() noexcept {
 	for (; i < full_words; ++i) {
 		if (sparse_bits_[i] != ~0ull) {
 			dense = false;
-			holes += BITS_PER_WORD - std::popcount(sparse_bits_[i]);
+			holes += BITS_PER_WORD - static_cast<size_t>(std::popcount(sparse_bits_[i]));
 		}
 	}
 
@@ -1667,7 +1783,7 @@ void class_pool<T>::recompute_is_dense() noexcept {
 		const uint64_t word = sparse_bits_[full_words] & mask;
 		if (word != mask) {
 			dense = false;
-			holes += tail - std::popcount(word);
+			holes += tail - static_cast<size_t>(std::popcount(word));
 		}
 	}
 
@@ -1695,7 +1811,7 @@ void class_pool<T>::bulk_set_bits(size_t start, size_t end) noexcept {
 	live_bits_[ew] |= ~0ull >> (63 - last % BITS_PER_WORD);
 	if (ew > sw + 1) {
 #ifdef __AVX2__
-		const __m256i ones = _mm256_set1_epi64x(~0ull);
+		const __m256i ones = _mm256_set1_epi64x(static_cast<long long>(~0ull));
 		size_t w = sw + 1;
 		for (; w + 4 <= ew; w += 4) {
 			_mm256_storeu_si256(reinterpret_cast<__m256i*>(sparse_bits_ + w), ones);
@@ -1716,11 +1832,21 @@ template <bool Move>
 void class_pool<T>::append_bulk_impl(const T* src, size_t count) noexcept {
 	if (count == 0) { return; }
 	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
-		LCF_TRAP();   // index_+count 溢出
+		(void)::report_error(om_err_capacity_exceeded,
+		                     ::om_error_site{"class_pool::append_bulk", nullptr, count, std::source_location::current()});
+		return;
+	}
+	if (src == nullptr) [[unlikely]] {
+		(void)::report_error(om_err_null_pointer,
+		                     ::om_error_site{"class_pool::append_bulk", nullptr, 0, std::source_location::current()});
+		return;
 	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
+	}
+	if (index_ + count > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 	if constexpr (std::is_trivially_copyable_v<T>) {
 		std::memcpy(data_ptr_ + index_, src, count * sizeof(T));
@@ -1756,11 +1882,16 @@ template <typename F>
 void class_pool<T>::append_generated(size_t count, F&& generator) noexcept {
 	if (count == 0) { return; }
 	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
-		LCF_TRAP();   // index_+count 溢出
+		(void)::report_error(om_err_capacity_exceeded,
+		                     ::om_error_site{"class_pool::append_generated", nullptr, count, std::source_location::current()});
+		return;
 	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
+	}
+	if (index_ + count > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 	for (size_t i = 0; i < count; ++i) {
 		new (&data_ptr_[index_ + i]) T(generator());
@@ -1778,11 +1909,21 @@ void class_pool<T>::append_indices_from(const EntityLike* entities, size_t count
 		"append_indices_from requires trivially copyable T");
 	if (count == 0) { return; }
 	if (count > static_cast<size_t>(-1) - index_) [[unlikely]] {
-		LCF_TRAP();   // index_+count 溢出
+		(void)::report_error(om_err_capacity_exceeded,
+		                     ::om_error_site{"class_pool::append_indices_from", nullptr, count, std::source_location::current()});
+		return;
+	}
+	if (entities == nullptr) [[unlikely]] {
+		(void)::report_error(om_err_null_pointer,
+		                     ::om_error_site{"class_pool::append_indices_from", nullptr, 0, std::source_location::current()});
+		return;
 	}
 	invalidate_count_cache();
 	if (index_ + count > maximum_quantity_) [[unlikely]] {
 		increase_capacity(index_ + count);
+	}
+	if (index_ + count > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 	for (size_t i = 0; i < count; ++i) {
 		data_ptr_[index_ + i] = static_cast<T>(entities[i].index());
@@ -1797,12 +1938,17 @@ template <typename T>
 void class_pool<T>::fill_bulk(const T& value, size_t start, size_t count) noexcept {
 	if (count == 0) { return; }
 	if (count > static_cast<size_t>(-1) - start) [[unlikely]] {
-		LCF_TRAP();   // start+count 溢出
+		(void)::report_error(om_err_capacity_exceeded,
+		                     ::om_error_site{"class_pool::fill_bulk", nullptr, count, std::source_location::current()});
+		return;
 	}
 	invalidate_count_cache();
 	size_t end = start + count;
 	if (end > maximum_quantity_) [[unlikely]] {
 		increase_capacity(end);
+	}
+	if (end > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 	if (end > index_) {
 		for (size_t i = index_; i < start; ++i) {
@@ -1872,6 +2018,9 @@ void class_pool<T>::prepare_dense(size_t new_size) noexcept {
 	invalidate_count_cache();
 	if (new_size > maximum_quantity_) [[unlikely]] {
 		grow_data_and_bitmap(calculate_growth_for_reserve(new_size));
+	}
+	if (new_size > maximum_quantity_ || data_ptr_ == nullptr) [[unlikely]] {
+		return;
 	}
 	if (new_size > index_) {
 		for (size_t i = index_; i < new_size; ++i) {
