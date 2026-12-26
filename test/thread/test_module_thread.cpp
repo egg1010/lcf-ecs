@@ -362,7 +362,235 @@ bool cont_all_post_seen_once() noexcept
     }
     return true;
 }
+
+struct tag_rt_a
+{
+    static constexpr execution_mode mode = execution_mode::ordered;
+};
+
+struct tag_rt_b
+{
+    static constexpr execution_mode mode = execution_mode::ordered;
+};
+
+struct tag_rt_r
+{
+    static constexpr execution_mode mode = execution_mode::random;
+};
+
+struct tag_rt_obs_a
+{
+    static constexpr execution_mode mode = execution_mode::ordered;
+};
+
+struct tag_rt_obs_b
+{
+    static constexpr execution_mode mode = execution_mode::ordered;
+
+    struct observer
+    {
+        int* retagged_count;
+        void on_task_event(const task_event_record& rec) noexcept
+        {
+            if (rec.event == task_event::retagged)
+            {
+                ++*retagged_count;
+            }
+        }
+    };
+};
+
+std::atomic<int> g_rt_hits{0};
+std::atomic<int> g_rt_calls{0};
+std::atomic<int> g_rt_live_ticks{0};
+int g_rt_err_code = 0;
+
+void rt_fn_inc() noexcept { g_rt_hits.fetch_add(1, std::memory_order_relaxed); }
+
+void rt_fn_noop() noexcept {}
+
+void rt_fn_self_b()
+{
+    g_rt_calls.fetch_add(1, std::memory_order_relaxed);
+    (void)thread::retag_self<tag_rt_b>();
+}
+
+void rt_fn_self_b_obs()
+{
+    g_rt_calls.fetch_add(1, std::memory_order_relaxed);
+    (void)thread::retag_self<tag_rt_obs_b>();
+}
+
+void rt_fn_self_oor_self()
+{
+    g_rt_err_code = static_cast<int>(thread::retag_self<tag_rt_a>(99).code());
+}
+
+void rt_fn_live_tick() noexcept
+{
+    g_rt_live_ticks.fetch_add(1, std::memory_order_relaxed);
+}
 } // namespace
+
+void test_retag_regression()
+{
+    const std::size_t pass_before = t_stats::pass;
+    const std::size_t fail_before = t_stats::fail;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    t_section(32, "回归6: 改标签接口、实例定位、错误码与生命周期一致性");
+    {
+        manager m;
+        task_config cfg{};
+        for (std::uint32_t i = 0; i < 4u; ++i)
+        {
+            cfg.instance = i;
+            t_check("retag 测试 add_task 成功", m.add_task<tag_rt_a, &rt_fn_inc>(cfg).ok());
+        }
+        t_check("retag_task 迁移 instance=3 成功", m.retag_task<tag_rt_a, tag_rt_b, &rt_fn_inc>(0, 3).ok());
+        t_check("retag_task 后源标签剩 3 个", m.task_count<tag_rt_a>() == 3u);
+        t_check("retag_task 后目标标签为 1 个", m.task_count<tag_rt_b>() == 1u);
+        m.run_until_idle<tag_rt_b>();
+        t_check("新标签可独立驱动执行", g_rt_hits.load(std::memory_order_relaxed) == 1);
+        m.run_until_idle<tag_rt_a>();
+        t_check("源标签剩余任务随后执行完", g_rt_hits.load(std::memory_order_relaxed) == 4);
+
+        (void)m.add_task_runtime<&rt_fn_inc>("rt_reg_src", task_config{});
+        task_config cfg7{};
+        cfg7.instance = 7u;
+        (void)m.add_task_runtime<&rt_fn_inc>("rt_reg_src", cfg7);
+        t_check("retag_task_runtime 指定 instance=7 成功",
+                m.retag_task_runtime("rt_reg_src", function_id_of<&rt_fn_inc>(), "rt_reg_dst", 0, 7u).ok());
+        t_check("retag_task_runtime 后源剩 1 目标为 1",
+                m.task_count_runtime("rt_reg_src") == 1u && m.task_count_runtime("rt_reg_dst") == 1u);
+        t_check("retag_task_runtime 默认 instance=0 成功",
+                m.retag_task_runtime("rt_reg_src", function_id_of<&rt_fn_inc>(), "rt_reg_dst").ok());
+        t_check("retag_task_runtime 默认实例也迁走", m.task_count_runtime("rt_reg_src") == 0u);
+        t_check("run_runtime 驱动迁移结果", m.run_runtime("rt_reg_dst").ok() &&
+                                          g_rt_hits.load(std::memory_order_relaxed) == 6);
+
+        for (std::uint32_t i = 0; i < 3u; ++i)
+        {
+            cfg.instance = i;
+            (void)m.add_task<tag_rt_a, &rt_fn_inc>(cfg);
+        }
+        t_check("retag_task_to_runtime 迁移 instance=1 成功",
+                m.retag_task_to_runtime<tag_rt_a, &rt_fn_inc>("rt_cross_pool", 0, 1u).ok());
+        t_check("retag_task_to_runtime 计数正确",
+                m.task_count<tag_rt_a>() == 2u && m.task_count_runtime("rt_cross_pool") == 1u);
+        t_check("retag_task_from_runtime 迁回编译期标签成功",
+                m.retag_task_from_runtime<tag_rt_b, &rt_fn_inc>("rt_cross_pool", 0, 1u).ok());
+        t_check("retag_task_from_runtime 计数正确",
+                m.task_count<tag_rt_b>() == 1u && m.task_count_runtime("rt_cross_pool") == 0u);
+        t_check("retag_task_to_runtime 空目标标签 invalid_argument",
+                m.retag_task_to_runtime<tag_rt_a, &rt_fn_inc>("", 0, 0u).is_code(om_err_invalid_argument.code));
+        t_check("retag_task_from_runtime 不存在源标签 not_found",
+                m.retag_task_from_runtime<tag_rt_b, &rt_fn_inc>("rt_no_such_pool", 0, 0u).is_code(om_err_not_found.code));
+        t_check("retag_task_from_runtime 不存在实例 not_found",
+                m.retag_task_to_runtime<tag_rt_a, &rt_fn_inc>("rt_cross_pool", 0, 99u).is_code(om_err_not_found.code));
+
+        (void)m.add_task<tag_rt_b, &rt_fn_noop>(task_config{});
+        t_check("retag_task ordered 越界 out_of_range",
+                m.retag_task<tag_rt_a, tag_rt_b, &rt_fn_inc>(999, 0u).is_code(om_err_out_of_range.code));
+        (void)m.add_task<tag_rt_a, &rt_fn_noop>(task_config{});
+        t_check("retag_task 同键冲突优先 already_exists",
+                m.retag_task<tag_rt_a, tag_rt_b, &rt_fn_noop>(999, 0u).is_code(om_err_already_exists.code));
+        (void)m.add_task_runtime<&rt_fn_noop>("rt_reg_src", task_config{});
+        t_check("retag_task_runtime ordered 越界 out_of_range",
+                m.retag_task_runtime("rt_reg_src", function_id_of<&rt_fn_noop>(), "rt_reg_dst", 999).is_code(om_err_out_of_range.code));
+        (void)m.add_task<tag_rt_r, &rt_fn_noop>(task_config{});
+        t_check("random 同标签指定非 0 order unsupported",
+                m.retag_task<tag_rt_r, tag_rt_r, &rt_fn_noop>(3).is_code(om_err_unsupported_operation.code));
+        t_check("任务体外 retag_self unsupported",
+                thread::retag_self<tag_rt_b>().is_code(om_err_unsupported_operation.code));
+
+        g_rt_err_code = 0;
+        (void)m.add_task<tag_rt_a, &rt_fn_self_oor_self>(task_config{});
+        m.run_until_idle<tag_rt_a>();
+        t_check("任务体内 retag_self 同标签越界 out_of_range",
+                g_rt_err_code == static_cast<int>(om_err_out_of_range.code));
+
+        {
+            manager m2;
+            g_rt_calls.store(0, std::memory_order_relaxed);
+            task_config cfg3{};
+            cfg3.execution_count = 3u;
+            (void)m2.add_task<tag_rt_a, &rt_fn_self_b>(cfg3);
+            t_check("run_one 执行第 1 次并自迁", m2.run_one<tag_rt_a>());
+            t_check("第 1 次后源空目标 1",
+                    m2.task_count<tag_rt_a>() == 0u && m2.task_count<tag_rt_b>() == 1u);
+            m2.run_until_idle<tag_rt_b>();
+            t_check("剩余 2 次在新标签执行完", g_rt_calls.load(std::memory_order_relaxed) == 3);
+        }
+        m.shutdown();
+        t_check("shutdown 后 retag_task_to_runtime 返回 shutting_down",
+                m.retag_task_to_runtime<tag_rt_a, &rt_fn_inc>("rt_cross_pool").is_code(om_err_shutting_down.code));
+    }
+
+    {
+        manager m;
+        int retagged_on_b = 0;
+        tag_rt_obs_b::observer ob{&retagged_on_b};
+        m.set_observer<tag_rt_obs_b>(&ob);
+        g_rt_calls.store(0, std::memory_order_relaxed);
+        for (int i = 0; i < 20; ++i)
+        {
+            task_config cfg{};
+            cfg.instance = static_cast<std::uint32_t>(i);
+            (void)m.add_task<tag_rt_obs_a, &rt_fn_self_b_obs>(cfg);
+            m.run_until_idle<tag_rt_obs_a>();
+        }
+        t_check("默认 execution_count=1 跑完即移除", m.task_count<tag_rt_obs_a>() == 0u &&
+                                                       m.task_count<tag_rt_obs_b>() == 0u);
+        t_check("已移除任务不向目标发出 retagged 事件", retagged_on_b == 0);
+        t_check("20 次自迁调用均执行了任务体", g_rt_calls.load(std::memory_order_relaxed) == 20);
+        m.shutdown();
+        t_check("自迁回归后槽位全部回收", m.memory_usage().task_slots_used == 0u);
+    }
+
+    {
+        manager m;
+        for (int w = 0; w < 2; ++w)
+        {
+            std::string na = "rta-w" + std::to_string(w);
+            std::string nb = "rtb-w" + std::to_string(w);
+            auto wa = basic_thread::create<tag_rt_a>(na);
+            auto wb = basic_thread::create<tag_rt_b>(nb);
+            (void)m.add_thread<tag_rt_a>(na, std::move(wa));
+            (void)m.add_thread<tag_rt_b>(nb, std::move(wb));
+        }
+        task_config cfg{};
+        cfg.execution_count = 0;
+        for (std::uint32_t i = 0; i < 16u; ++i)
+        {
+            cfg.instance = i;
+            (void)m.add_task<tag_rt_a, &rt_fn_live_tick>(cfg);
+        }
+        bool codes_valid = true;
+        for (int round = 0; round < 100; ++round)
+        {
+            for (std::uint32_t i = 0; i < 8u; ++i)
+            {
+                auto om = (round % 2 == 0)
+                              ? m.retag_task<tag_rt_a, tag_rt_b, &rt_fn_live_tick>(0, i)
+                              : m.retag_task<tag_rt_b, tag_rt_a, &rt_fn_live_tick>(0, i);
+                codes_valid = codes_valid && (om.ok() || om.is_code(om_err_not_found.code));
+            }
+        }
+        t_check("并发运行中外部改标签错误码合法（无冲突/参数错误）", codes_valid);
+        t_check("并发工作线程持续执行迁移任务", g_rt_live_ticks.load(std::memory_order_relaxed) > 0);
+        (void)m.remove_task_all<tag_rt_a, &rt_fn_live_tick>();
+        (void)m.remove_task_all<tag_rt_b, &rt_fn_live_tick>();
+        t_check("并发改标签后 wait_idle_for 成功", m.wait_idle_for<tag_rt_a>(5000000000.0) &&
+                                                   m.wait_idle_for<tag_rt_b>(5000000000.0));
+        m.shutdown();
+        t_check("并发改标签回归后槽位全部回收", m.memory_usage().task_slots_used == 0u);
+    }
+
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("\n  [retag-regression] 改标签回归段汇总: 通过 %zu / 失败 %zu / 耗时 %.2f ms\n\n",
+                t_stats::pass - pass_before, t_stats::fail - fail_before, ms);
+}
 
 void test_concurrency_regression()
 {
@@ -1590,6 +1818,7 @@ int main()
     }
 
     test_concurrency_regression();
+    test_retag_regression();
 
     return t_end("test_module_thread");
 }

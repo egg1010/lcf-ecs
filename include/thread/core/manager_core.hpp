@@ -2129,7 +2129,16 @@ public:
     operating_message retag_task(std::uint32_t order = 0, std::uint32_t instance = 0) noexcept;
 
     operating_message retag_task_runtime(std::string_view from_tag_name, function_id function,
-                                         std::string_view to_tag_name, std::uint32_t order = 0) noexcept;
+                                         std::string_view to_tag_name, std::uint32_t order = 0,
+                                         std::uint32_t instance = 0) noexcept;
+
+    template <typename FromTag, auto Func>
+    operating_message retag_task_to_runtime(std::string_view to_tag_name, std::uint32_t order = 0,
+                                            std::uint32_t instance = 0) noexcept;
+
+    template <typename ToTag, auto Func>
+    operating_message retag_task_from_runtime(std::string_view from_tag_name, std::uint32_t order = 0,
+                                              std::uint32_t instance = 0) noexcept;
 
     template <typename Tag, typename F, typename... Args>
     operating_message add_sliced(const task_config& config, F&& fn, Args&&... args) noexcept;

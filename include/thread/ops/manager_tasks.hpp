@@ -619,24 +619,7 @@ inline operating_message retag_self(std::uint32_t order = 0) noexcept
     {
         return make_om(om_err_out_of_memory.code);
     }
-    if (!detail::request_retag_locked(*c, task, target, order))
-    {
-        if (detail::retag_conflict(*c, target, task))
-        {
-            return make_om(om_err_already_exists.code);
-        }
-        if (target == task->region)
-        {
-            return make_om(om_err_unsupported_operation.code);
-        }
-        if (target->mode == execution_mode::ordered && order != 0 &&
-            order > static_cast<std::uint32_t>(target->task_entries) + 1u)
-        {
-            return make_om(om_err_out_of_range.code);
-        }
-        return make_om(om_err_unsupported_operation.code);
-    }
-    return operating_message{};
+    return detail::retag_execute_locked(*c, task, target, order);
 }
 
 template <typename FromTag, typename ToTag, auto Func>
@@ -668,44 +651,37 @@ inline operating_message manager::retag_task(std::uint32_t order, std::uint32_t 
     {
         return make_om(om_err_out_of_memory.code);
     }
-    if (!detail::request_retag_locked(*c, task, target, order))
-    {
-        if (detail::retag_conflict(*c, target, task))
-        {
-            return make_om(om_err_already_exists.code);
-        }
-        return make_om(om_err_unsupported_operation.code);
-    }
-    return operating_message{};
+    return detail::retag_execute_locked(*c, task, target, order);
 }
 
 inline operating_message retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0) noexcept
 {
     detail::core* c = detail::current_core;
     detail::task_record* task = detail::current_task;
-    if (c == nullptr || task == nullptr || tag_name.empty())
+    if (c == nullptr || task == nullptr)
     {
         return make_om(om_err_unsupported_operation.code);
     }
+    if (tag_name.empty())
+    {
+        return make_om(om_err_invalid_argument.code);
+    }
     std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    if (detail::is_shutting_down(*c))
+    {
+        return make_om(om_err_shutting_down.code);
+    }
     detail::runtime_region* target = detail::ensure_runtime_tag(*c, tag_name, execution_mode::ordered, true);
     if (target == nullptr)
     {
         return make_om(om_err_out_of_memory.code);
     }
-    if (!detail::request_retag_locked(*c, task, target, order))
-    {
-        if (detail::retag_conflict(*c, target, task))
-        {
-            return make_om(om_err_already_exists.code);
-        }
-        return make_om(om_err_unsupported_operation.code);
-    }
-    return operating_message{};
+    return detail::retag_execute_locked(*c, task, target, order);
 }
 
 inline operating_message manager::retag_task_runtime(std::string_view from_tag_name, function_id function,
-                                                     std::string_view to_tag_name, std::uint32_t order) noexcept
+                                                     std::string_view to_tag_name, std::uint32_t order,
+                                                     std::uint32_t instance) noexcept
 {
     detail::core* c = this->core_ptr();
     if (c == nullptr || from_tag_name.empty() || to_tag_name.empty())
@@ -713,13 +689,17 @@ inline operating_message manager::retag_task_runtime(std::string_view from_tag_n
         return make_om(om_err_invalid_argument.code);
     }
     std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    if (detail::is_shutting_down(*c))
+    {
+        return make_om(om_err_shutting_down.code);
+    }
     const int from_id = detail::runtime_tag_id_global(from_tag_name, false);
     detail::runtime_region* from = from_id == 0 ? nullptr : detail::find_region(*c, from_id);
     if (from == nullptr)
     {
         return make_om(om_err_not_found.code);
     }
-    detail::task_record* task = detail::find_task(from, function, 0);
+    detail::task_record* task = detail::find_task(from, function, instance);
     if (task == nullptr)
     {
         return make_om(om_err_not_found.code);
@@ -729,15 +709,73 @@ inline operating_message manager::retag_task_runtime(std::string_view from_tag_n
     {
         return make_om(om_err_out_of_memory.code);
     }
-    if (!detail::request_retag_locked(*c, task, target, order))
+    return detail::retag_execute_locked(*c, task, target, order);
+}
+
+template <typename FromTag, auto Func>
+inline operating_message manager::retag_task_to_runtime(std::string_view to_tag_name, std::uint32_t order,
+                                                        std::uint32_t instance) noexcept
+{
+    detail::core* c = this->core_ptr();
+    if (c == nullptr || to_tag_name.empty())
     {
-        if (detail::retag_conflict(*c, target, task))
-        {
-            return make_om(om_err_already_exists.code);
-        }
-        return make_om(om_err_unsupported_operation.code);
+        return make_om(om_err_invalid_argument.code);
     }
-    return operating_message{};
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    if (detail::is_shutting_down(*c))
+    {
+        return make_om(om_err_shutting_down.code);
+    }
+    detail::runtime_region* from = detail::region_for_tag<FromTag>(*c, false);
+    if (from == nullptr)
+    {
+        return make_om(om_err_not_found.code);
+    }
+    detail::task_record* task = detail::find_task(from, detail::function_id_of<Func>(), instance);
+    if (task == nullptr)
+    {
+        return make_om(om_err_not_found.code);
+    }
+    detail::runtime_region* target = detail::ensure_runtime_tag(*c, to_tag_name, execution_mode::ordered, true);
+    if (target == nullptr)
+    {
+        return make_om(om_err_out_of_memory.code);
+    }
+    return detail::retag_execute_locked(*c, task, target, order);
+}
+
+template <typename ToTag, auto Func>
+inline operating_message manager::retag_task_from_runtime(std::string_view from_tag_name, std::uint32_t order,
+                                                          std::uint32_t instance) noexcept
+{
+    detail::core* c = this->core_ptr();
+    if (c == nullptr || from_tag_name.empty())
+    {
+        return make_om(om_err_invalid_argument.code);
+    }
+    std::lock_guard<std::recursive_mutex> lock(c->mutex);
+    if (detail::is_shutting_down(*c))
+    {
+        return make_om(om_err_shutting_down.code);
+    }
+    const int from_id = detail::runtime_tag_id_global(from_tag_name, false);
+    detail::runtime_region* from = from_id == 0 ? nullptr : detail::find_region(*c, from_id);
+    if (from == nullptr)
+    {
+        return make_om(om_err_not_found.code);
+    }
+    detail::task_record* task = detail::find_task(from, detail::function_id_of<Func>(), instance);
+    if (task == nullptr)
+    {
+        return make_om(om_err_not_found.code);
+    }
+    detail::note_tag_meta<ToTag>();
+    detail::runtime_region* target = detail::region_for_tag<ToTag>(*c, true);
+    if (target == nullptr)
+    {
+        return make_om(om_err_out_of_memory.code);
+    }
+    return detail::retag_execute_locked(*c, task, target, order);
 }
 
 namespace detail

@@ -373,10 +373,12 @@ inline void apply_retag(core& c, task_record* task) noexcept
     runtime_region* old = task->region;
     const std::uint32_t order = task->pending_order;
     const bool was_in = task->in_table && !task->removed;
-    if (target == nullptr)
+    if (target == nullptr || task->removed)
     {
         task->has_pending_retag = false;
         retag_pending_remove(c, task);
+        task->pending_tag_id = 0;
+        task->pending_order = 0;
         return;
     }
     if (was_in)
@@ -410,7 +412,12 @@ inline void apply_retag(core& c, task_record* task) noexcept
     task->pending_tag_id = 0;
     task->pending_order = 0;
     task->last_round = 0;
-    notify_all(c);
+    // 只唤醒源与目标标签的等待者，不打扰无关标签。
+    notify_region_work(c, target);
+    if (old != nullptr && old != target)
+    {
+        notify_region_work(c, old);
+    }
 }
 
 inline bool request_retag_locked(core& c, task_record* task, runtime_region* target, std::uint32_t order) noexcept
@@ -435,7 +442,8 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
             task->pending_tag_id = target->tag_id;
             task->pending_order = order;
             task->has_pending_retag = true;
-            retag_pending_add(c, task);
+            // 同标签重排本就在键索引内，无需占跨标签冲突登记表。
+            retag_pending_remove(c, task);
         }
         else
         {
@@ -486,6 +494,31 @@ inline bool request_retag_locked(core& c, task_record* task, runtime_region* tar
         apply_retag(c, task);
     }
     return true;
+}
+
+// 统一改标签落账与错误码转换；调用方需已持有 c.mutex。
+inline operating_message retag_execute_locked(core& c, task_record* task, runtime_region* target,
+                                              std::uint32_t order) noexcept
+{
+    if (task == nullptr || target == nullptr)
+    {
+        return make_om(om_err_invalid_argument.code);
+    }
+    if (request_retag_locked(c, task, target, order))
+    {
+        return operating_message{};
+    }
+    if (task->region != target && retag_conflict(c, target, task))
+    {
+        return make_om(om_err_already_exists.code);
+    }
+    if (target->mode == execution_mode::ordered && order != 0 &&
+        order > (target == task->region ? static_cast<std::uint32_t>(target->task_entries)
+                                        : static_cast<std::uint32_t>(target->task_entries) + 1u))
+    {
+        return make_om(om_err_out_of_range.code);
+    }
+    return make_om(om_err_unsupported_operation.code);
 }
 
 } // namespace detail

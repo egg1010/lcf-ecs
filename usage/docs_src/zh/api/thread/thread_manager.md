@@ -77,8 +77,8 @@ struct thread::tag_traits<io_tag> { using policy_type = io_policy; };
 | `order` | 0 | 1 起的显式顺序；0 为追加末尾（随机标签忽略） |
 | `instance` | 0 | 同函数不同绑定的实例号：键为 tag + function_id + instance |
 | `execution_count` | 1 | 执行次数；0 为不限次 |
-| `period_ns` | 0 | 周期任务的间隔；0 为不周期 |
-| `long_running` | false | 长效执行 |
+| `period_ns` | 0 | 周期任务的间隔（须同时设 `long_running = true`，否则 `add_task` 返回 `invalid_argument`）；0 为不周期 |
+| `long_running` | false | 允许周期任务与常驻执行：配合 `execution_count = 0` 常驻保留不自动移除（仅设 `long_running` 而 `execution_count` 为默认 1 时仍执行一次后移除） |
 | `after` / `after_count` | nullptr / 0 | 完成边的前驱函数列表 |
 
 其他类型：`task_key{function, instance}`、`thread_identity{tag_id, name}`、`thread_hooks{on_start, on_stop, context}`、
@@ -125,9 +125,20 @@ struct thread::tag_traits<io_tag> { using policy_type = io_policy; };
 - `remove_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message`
 - `remove_task_all<Tag, Func>() -> std::uint32_t`
 - `remove_task_runtime(std::string_view tag_name, function_id function)`；`remove_task_all_runtime(std::string_view tag_name, function_id function) -> std::uint32_t`
-- `retag_self<ToTag>(std::uint32_t order = 0) -> operating_message`
-- `retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-- `retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0)`；`retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0)`
+- 改标签接口一览（`Func` 为函数指针模板参数，`function_id_of<&Func>()` 可得对应的 `function_id`）：
+  - 编译期标签外部迁移：`m.retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - 编译期标签任务内自迁：`thread::retag_self<ToTag>(std::uint32_t order = 0) -> operating_message`（自由函数，只能在任务体内调用）
+  - 运行时字符串标签外部迁移：`m.retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - 运行时字符串标签任务内自迁：`thread::retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0) -> operating_message`（自由函数，只能在任务体内调用）
+  - 编译期标签迁往运行时字符串标签：`m.retag_task_to_runtime<FromTag, Func>(std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - 运行时字符串标签迁往编译期标签：`m.retag_task_from_runtime<ToTag, Func>(std::string_view from_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+- 参数与生命周期规则：
+  - `instance` 定位同一函数下的具体任务实例（默认 `0`）；`retag_task_to_runtime` 的目标标签名不存在时自动创建（`ordered` 模式），已存在则保持原模式。
+  - `order` 从 `1` 起指定目标位置，`0` 表示排到末尾；跨标签迁入 `random` 标签时 `order` 不参与排序，同一 `random` 标签内指定非 `0` 的 `order` 改序返回 `unsupported_operation`。
+  - 迁移只改变任务所属标签，不迁移工作线程；迁移后由目标标签已订阅的 worker 执行，或调用 `run<Tag>` / `run_until_idle<Tag>`（运行时字符串标签用 `run_runtime("name")` / `run_one_runtime("name")`）驱动。
+  - `execution_count` 为任务可执行的总次数预算，跨标签迁移不清零已执行次数；默认 `execution_count = 1` 时任务执行一次即结束生命周期（即使调用了自迁也不会在新标签再次执行），希望在新标签继续执行时请设置足够的 `execution_count` 或设为 `0`（常驻）。
+  - 任务正在运行或区间任务正在执行当前块时，外部改标签返回 `ok` 并在当前轮/块边界落账；已完成生命周期被移除的任务不再触发迁移与 `retagged` 事件。
+- 错误码（`operating_message`）：空标签名或无效句柄 → `invalid_argument`；源标签或指定 `instance` 不存在 → `not_found`；目标标签已存在同 `function_id` 且同 `instance` 的任务 → `already_exists`（优先于位置越界检查）；目标为 `ordered` 且 `order` 超出可插入位置 → `out_of_range`；任务体外调用 `retag_self` 系列、同 `random` 标签非零 `order` 改序等不支持场景 → `unsupported_operation`；`shutdown` 后 → `shutting_down`。
 - `add_after<Tag>(function_id target, std::span<const function_id> predecessors) -> operating_message`
 - `add_after_runtime(std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
 - `pending_predecessors<Tag>(function_id id) -> std::uint32_t`；`pending_predecessors_runtime(...)`

@@ -77,8 +77,8 @@ Queries: `tag_mode<Tag>()`, `tag_parallel_units<Tag>()`, `tag_slice_ns<Tag>()`, 
 | `order` | 0 | 1-based explicit order; 0 appends to the end (ignored by random tags) |
 | `instance` | 0 | instance number for the same function: the key is tag + function_id + instance |
 | `execution_count` | 1 | number of executions; 0 = unlimited |
-| `period_ns` | 0 | period task interval; 0 = no period |
-| `long_running` | false | long-running execution |
+| `period_ns` | 0 | period task interval (requires `long_running = true`, otherwise `add_task` returns `invalid_argument`); 0 = no period |
+| `long_running` | false | allows periodic and persistent execution: with `execution_count = 0` the task stays in the table without automatic removal (setting `long_running` alone while `execution_count` stays at default 1 still runs once and is removed) |
 | `after` / `after_count` | nullptr / 0 | predecessor function list of a completion edge |
 
 Other types: `task_key{function, instance}`, `thread_identity{tag_id, name}`, `thread_hooks{on_start, on_stop, context}`,
@@ -125,9 +125,20 @@ Runtime forms: `basic_thread::create_runtime(tag_name, thread_name, enable_corou
 - `remove_task<Tag, Func>(std::uint32_t instance = 0) -> operating_message`
 - `remove_task_all<Tag, Func>() -> std::uint32_t`
 - `remove_task_runtime(std::string_view tag_name, function_id function)`; `remove_task_all_runtime(std::string_view tag_name, function_id function) -> std::uint32_t`
-- `retag_self<ToTag>(std::uint32_t order = 0) -> operating_message`
-- `retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
-- `retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0)`; `retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0)`
+- Retag interfaces at a glance (`Func` is a function pointer passed as a template argument; use `function_id_of<&Func>()` for its `function_id`):
+  - External, compile-time tags: `m.retag_task<FromTag, ToTag, Func>(std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - Self-migration inside a task with compile-time target: `thread::retag_self<ToTag>(std::uint32_t order = 0) -> operating_message` (free function, callable only inside a task body)
+  - External, runtime string tags: `m.retag_task_runtime(std::string_view from_tag_name, function_id function, std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - Self-migration inside a task to a runtime string tag: `thread::retag_self_runtime(std::string_view tag_name, std::uint32_t order = 0) -> operating_message` (free function, callable only inside a task body)
+  - Compile-time tag to runtime string tag: `m.retag_task_to_runtime<FromTag, Func>(std::string_view to_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+  - Runtime string tag to compile-time tag: `m.retag_task_from_runtime<ToTag, Func>(std::string_view from_tag_name, std::uint32_t order = 0, std::uint32_t instance = 0) -> operating_message`
+- Parameter and lifetime rules:
+  - `instance` selects the specific task instance of the same function (default `0`). The target name passed to `retag_task_to_runtime` may be new (created in `ordered` mode) or existing (its mode is preserved).
+  - `order` starts at `1` to insert at a position and `0` appends to the tail. When moving into a `random` tag `order` does not order tasks; passing a non-zero `order` for a reorder within the same `random` tag returns `unsupported_operation`.
+  - Retagging changes only the tag a task belongs to; worker threads are not moved. After migration the task runs on workers subscribed to the target tag, or you can drive it with `run<Tag>` / `run_until_idle<Tag>` (for runtime string tags use `run_runtime("name")` / `run_one_runtime("name")`).
+  - `execution_count` is the total execution budget of the task and completed runs carry over across retags. With the default `execution_count = 1` a task is removed after one run (a self-retag inside that run will not run it again on the new tag); give it a larger `execution_count` or `0` (persistent) if you want it to continue on the new tag.
+  - If a task is currently running (or an interval task is inside its current chunk), an external retag returns `ok` and takes effect at the end of the current run/chunk. Tasks whose lifetime already ended and were removed are not migrated and emit no `retagged` event.
+- Error codes (`operating_message`): empty tag name or invalid handle -> `invalid_argument`; missing source tag or missing `instance` -> `not_found`; target already holds a task with the same `function_id` and `instance` -> `already_exists` (checked before position bounds); target is `ordered` and `order` is out of range -> `out_of_range`; calling `retag_self*` outside a task body or non-zero `order` reorder inside the same `random` tag -> `unsupported_operation`; after `shutdown` -> `shutting_down`.
 - `add_after<Tag>(function_id target, std::span<const function_id> predecessors) -> operating_message`
 - `add_after_runtime(std::string_view tag_name, function_id target, std::span<const function_id> predecessors)`
 - `pending_predecessors<Tag>(function_id id) -> std::uint32_t`; `pending_predecessors_runtime(...)`
