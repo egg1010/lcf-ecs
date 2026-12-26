@@ -31,6 +31,8 @@
 
 namespace thread
 {
+class task;
+
 using function_id = std::uint32_t;
 using task_id = std::uint32_t;
 inline constexpr std::size_t safety_limits = 100000;
@@ -237,6 +239,10 @@ class resume_token;
 namespace detail
 {
 struct core;
+struct coro_task_state
+{
+    std::atomic<bool> cancelled{false};
+};
 struct runtime_region;
 
 struct runtime_region
@@ -264,6 +270,17 @@ struct coroutine_slot
     std::atomic<std::uint32_t> worker_owner{0xFFFFFFFFu};
 };
 
+inline bool slot_cancelled(const void* task) noexcept
+{
+    return task != nullptr && static_cast<const coro_task_state*>(task)->cancelled.load(std::memory_order_acquire);
+}
+
+inline bool admit_room_for(void* region) noexcept
+{
+    const auto* r = static_cast<const runtime_region*>(region);
+    return r == nullptr || r->limit == 0 || r->in_flight.load(std::memory_order_acquire) < r->limit;
+}
+
 using coro_check_fn = bool (*)(const void* state, coroutine_slot* slot) noexcept;
 
 inline std::uint64_t now_ns() noexcept
@@ -276,8 +293,6 @@ inline bool admit_room_current() noexcept;
 inline bool current_cancelled() noexcept;
 inline tag_capability current_capabilities() noexcept;
 inline coroutine_slot* current_slot() noexcept;
-inline bool slot_cancelled(const void* task) noexcept;
-inline bool admit_room_for(void* region) noexcept;
 
 template <typename P>
 inline coroutine_slot* slot_of(std::coroutine_handle<P> h) noexcept
@@ -331,6 +346,7 @@ concept task_awaiter = requires(Awaiter a, std::coroutine_handle<> handle)
 } // namespace thread
 
 #if LCF_THREAD_COROUTINE
+#include "coroutine_hooks.hpp"
 #include "coroutine.hpp"
 #endif
 

@@ -79,41 +79,47 @@ struct func_tramp
 {
     using sig = func_sig<decltype(func)>;
 
+    // 静态无捕获转发，避免捕获默认引用捕获非类型模板参数 func（规避 MSVC NTTP 捕获触发 C2102）
+    template <typename... Args>
+    static void invoke_one(void* ctx_ptr, Args&&... xs) noexcept
+    {
+        call_context* ctx = static_cast<call_context*>(ctx_ptr);
+        using R = std::invoke_result_t<decltype(func), Args...>;
+        if constexpr (is_thread_task_v<std::remove_cvref_t<R>>)
+        {
+#if LCF_THREAD_COROUTINE
+            ::thread::task t = func(std::forward<Args>(xs)...);
+            if (ctx != nullptr)
+            {
+                ctx->coro_handle = t.release();
+                ctx->is_coroutine = static_cast<bool>(ctx->coro_handle);
+            }
+#else
+            (void)ctx;
+#endif
+        }
+        else if constexpr (std::is_same_v<R, void>)
+        {
+            func(std::forward<Args>(xs)...);
+        }
+        else if constexpr (std::is_same_v<std::remove_cvref_t<R>, bool>)
+        {
+            const bool r = func(std::forward<Args>(xs)...);
+            if (ctx != nullptr)
+            {
+                ctx->bool_result = r;
+                ctx->has_bool_result = true;
+            }
+        }
+        else
+        {
+            (void)func(std::forward<Args>(xs)...);
+        }
+    }
+
     static void run(void* args_ptr, std::uint64_t b, std::uint64_t e, void* ctx_ptr) noexcept
     {
         call_context* ctx = static_cast<call_context*>(ctx_ptr);
-        auto invoke_with = [&](auto&&... xs) {
-            using R = std::invoke_result_t<decltype(func), decltype(xs)...>;
-            if constexpr (is_thread_task_v<std::remove_cvref_t<R>>)
-            {
-#if LCF_THREAD_COROUTINE
-                ::thread::task t = func(std::forward<decltype(xs)>(xs)...);
-                if (ctx != nullptr)
-                {
-                    ctx->coro_handle = t.release();
-                    ctx->is_coroutine = static_cast<bool>(ctx->coro_handle);
-                }
-#endif
-            }
-            else if constexpr (std::is_same_v<R, void>)
-            {
-                func(std::forward<decltype(xs)>(xs)...);
-            }
-            else if constexpr (std::is_same_v<std::remove_cvref_t<R>, bool>)
-            {
-                const bool r = func(std::forward<decltype(xs)>(xs)...);
-                if (ctx != nullptr)
-                {
-                    ctx->bool_result = r;
-                    ctx->has_bool_result = true;
-                }
-            }
-            else
-            {
-                (void)func(std::forward<decltype(xs)>(xs)...);
-            }
-        };
-
         if constexpr (sig::is_range)
         {
             if (ctx != nullptr && ctx->dynamic_range != nullptr)
@@ -122,7 +128,7 @@ struct func_tramp
             }
             else
             {
-                invoke_with(b, e);
+                invoke_one(ctx_ptr, b, e);
             }
         }
         else
@@ -131,11 +137,11 @@ struct func_tramp
             if (args_ptr != nullptr)
             {
                 auto* blk = static_cast<bound_arg_block<tuple_t>*>(args_ptr);
-                std::apply([&](const auto&... items) { invoke_with(items...); }, blk->values);
+                std::apply([ctx_ptr](const auto&... items) { invoke_one(ctx_ptr, items...); }, blk->values);
             }
             else if constexpr (std::tuple_size_v<tuple_t> == 0)
             {
-                invoke_with();
+                invoke_one(ctx_ptr);
             }
         }
     }

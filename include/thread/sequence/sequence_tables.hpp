@@ -11,10 +11,6 @@
 #include "../task/task_store.hpp"
 
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
-
-
 
 namespace thread
 {
@@ -65,12 +61,6 @@ struct sequence_entry
 
     void reset_fields() noexcept
     {
-#if defined(LCF_LIST_DBG_HOOK)
-        if (in_table)
-        {
-            lcf_list_dbg_bt("sequence_entry::reset_fields on in_table=true", self_index);
-        }
-#endif
 
         self_index = 0;
         owner_table = 0;
@@ -166,8 +156,6 @@ struct sequence_table
         name[len] = '\0';
     }
 };
-
-
 
 class sequence_tables
 {

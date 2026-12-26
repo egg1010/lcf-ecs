@@ -28,11 +28,6 @@ struct posted_call
 
 struct sequence_entry;
 
-struct coro_task_state
-{
-    std::atomic<bool> cancelled{false};
-};
-
 struct call_context
 {
     void (*dynamic_range)(std::uint64_t, std::uint64_t) noexcept = nullptr;

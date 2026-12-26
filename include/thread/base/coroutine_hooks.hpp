@@ -96,12 +96,6 @@ inline void coro_wake_raw(void* slot_ptr) noexcept
     }
 }
 
-inline bool slot_cancelled(const void* task) noexcept
-{
-    const coro_task_state* anchor = static_cast<const coro_task_state*>(task);
-    return anchor != nullptr && anchor->cancelled.load(std::memory_order_acquire);
-}
-
 inline bool current_cancelled() noexcept
 {
     return tls_coro_ctx.cancel_anchor != nullptr && slot_cancelled(tls_coro_ctx.cancel_anchor);
@@ -115,16 +109,6 @@ inline tag_capability current_capabilities() noexcept
 inline coroutine_slot* current_slot() noexcept
 {
     return tls_coro_ctx.slot;
-}
-
-inline bool admit_room_for(void* region_ptr) noexcept
-{
-    runtime_region* r = static_cast<runtime_region*>(region_ptr);
-    if (r == nullptr || r->limit == 0)
-    {
-        return true;
-    }
-    return r->in_flight.load(std::memory_order_acquire) < r->limit;
 }
 
 inline bool admit_room_current() noexcept

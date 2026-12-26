@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 // 定时服务：提供单调时钟与下次到期的建议睡眠窗口（与周期任务、协程睡眠共用）。
 
 #include <chrono>

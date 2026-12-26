@@ -2,6 +2,7 @@
 // thread 模块引擎扩展：区间、投递、观察者与异步结果槽。
 
 #include "thread_types.hpp"
+#include "error_codes.hpp"
 
 #include <thread>
 
@@ -10,6 +11,11 @@ namespace thread
 #if LCF_THREAD_COROUTINE
 template <typename T>
 class timeout_awaiter;
+namespace detail
+{
+struct coroutine_slot;
+inline bool toggle_ready(const void* state, coroutine_slot* slot) noexcept;
+} // namespace detail
 #endif
 
 enum class async_state : std::uint8_t
@@ -49,12 +55,6 @@ class async_slot_base;
 
 template <typename T> class async_slot;
 
-inline operating_message make_om(std::uint32_t code, msg_level level = msg_level::error) noexcept
-{
-    operating_message message;
-    message.write_failure(code, level);
-    return message;
-}
 
 namespace detail
 {
