@@ -89,15 +89,15 @@ int main()
     thread::table_handle wait_seq = m.create_sequence_table(wcfg);
     thread::table_handle prod_seq = m.create_sequence_table(pcfg);
     thread::basic_thread w1 = m.create_worker("coro-w");
-    (void)m.subscribe_worker(w1, wait_seq);
+    m.subscribe_worker(w1, wait_seq);
     thread::basic_thread w2 = m.create_worker("prod-w");
-    (void)m.subscribe_worker(w2, prod_seq);
+    m.subscribe_worker(w2, prod_seq);
 
     // 2. 协程在 wait_seq 上挂起等待槽位；另一个顺序流上的普通任务写入结果唤醒它
     thread::task_handle consumer_h = m.create_task<&async_consumer>();
-    (void)m.bind_to_sequence(wait_seq, consumer_h, 0, 1);
+    m.bind_to_sequence(wait_seq, consumer_h, 0, 1);
     thread::task_handle fill_h = m.create_task<&fill_slots_task>(&g_slot_a, &g_slot_b);
-    (void)m.bind_to_sequence(prod_seq, fill_h, 0, 1);
+    m.bind_to_sequence(prod_seq, fill_h, 0, 1);
 
     // latch 记录消费者协程到达，主线程用 wait_sequence_idle 等待两张表执行完成后核对结果
     check(m.wait_sequence_idle(wait_seq, 2s).ok(), "wait_seq idle");

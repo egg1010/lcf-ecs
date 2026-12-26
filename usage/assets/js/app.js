@@ -229,8 +229,8 @@ int main()
 {
     ecs::manager mgr;
     ecs::entity e = mgr.create_entity();
-    (void)mgr.add(e, Position{1.0f, 2.0f});
-    (void)mgr.add(e, Velocity{3.0f, 4.0f});
+    mgr.add(e, Position{1.0f, 2.0f});
+    mgr.add(e, Velocity{3.0f, 4.0f});
 
     mgr.view<Position, Velocity>().for_each(
         [](Position& p, const Velocity& v)
@@ -268,9 +268,9 @@ int main()
     cfg.mode = thread::execution_mode::ordered;
     thread::sequence_stream s = m.create_ordered_stream("worker-0", cfg);
 
-    (void)m.post<&work>(s.table);
-    (void)m.post<&work>(s.table);
-    (void)m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
+    m.post<&work>(s.table);
+    m.post<&work>(s.table);
+    m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
 
     std::printf("count = %d\\n", g_count.load());
     m.shutdown();
@@ -293,8 +293,8 @@ struct Vec3
 int main()
 {
     reflect::manager m;
-    (void)m.add_type_as<Vec3>("Vec3");
-    (void)m.add_fields<Vec3>(std::tuple{
+    m.add_type_as<Vec3>("Vec3");
+    m.add_fields<Vec3>(std::tuple{
         std::pair{"x", &Vec3::x},
         std::pair{"y", &Vec3::y},
         std::pair{"z", &Vec3::z}
@@ -329,10 +329,10 @@ int main()
     ser.set_format(serialize::archive_format::json);
 
     std::string out;
-    (void)ser.save_object(out, item{7, 1.5f});
+    ser.save_object(out, item{7, 1.5f});
 
     item back{};
-    (void)ser.load_object(out, back);
+    ser.load_object(out, back);
 
     std::printf("id = %d\\n", back.id);
     return (back.id == 7) ? 0 : 1;

@@ -77,11 +77,11 @@ int main()
     rcfg.mode = thread::execution_mode::random;
     thread::table_handle rseq = m.create_sequence_table(rcfg);
     thread::basic_thread rw = m.create_worker("range-worker");
-    (void)m.subscribe_worker(rw, rseq);
+    m.subscribe_worker(rw, rseq);
 
     thread::task_handle range_task = m.create_range_task<&square_range>(0, 1000, 100);
     check(range_task.valid(), "create_range_task");
-    (void)m.bind_to_sequence(rseq, range_task, 0, 1);
+    m.bind_to_sequence(rseq, range_task, 0, 1);
     check(m.wait_sequence_idle(rseq, std::chrono::seconds(2)).ok(), "range task idle");
 
     std::uint64_t sum = 0;

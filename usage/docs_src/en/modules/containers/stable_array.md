@@ -30,7 +30,9 @@ if (!arr.ensure(100)) {
 int* first_ptr = &arr[0];
 arr[50] = 123;
 
-(void)arr.ensure(500); // earlier pointers remain valid
+if (!arr.ensure(500)) {
+    return 1;
+} // earlier pointers remain valid
 if (*first_ptr == 123) { /* true */ }
 
 arr.clear();

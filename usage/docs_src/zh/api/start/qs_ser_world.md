@@ -73,9 +73,9 @@ int main()
     ecs::entity e1 = src_world.create_entity();
     ecs::entity e2 = src_world.create_entity();
 
-    (void)src_world.add(e1, world_position{10.0f, 20.0f});
-    (void)src_world.add(e1, world_health{100});
-    (void)src_world.add(e2, world_position{30.0f, 40.0f});
+    src_world.add(e1, world_position{10.0f, 20.0f});
+    src_world.add(e1, world_health{100});
+    src_world.add(e2, world_position{30.0f, 40.0f});
 
     // 3. 保存整个世界，附带元数据与校验
     serialize::manager saver(src_world);

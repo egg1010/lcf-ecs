@@ -30,7 +30,9 @@ if (!arr.ensure(100)) {
 int* first_ptr = &arr[0];
 arr[50] = 123;
 
-(void)arr.ensure(500); // 扩容后之前的指针依然有效
+if (!arr.ensure(500)) {
+    return 1;
+} // 扩容后之前的指针依然有效
 if (*first_ptr == 123) { /* 成立 */ }
 
 arr.clear();          // 销毁全部元素并释放分块

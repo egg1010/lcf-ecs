@@ -48,8 +48,8 @@ int main()
     mgr.preallocate_entities(256);
 
     ecs::entity hero = mgr.create_entity();
-    (void)mgr.add(hero, Position{10.0f, 20.0f});
-    (void)mgr.add(hero, Velocity{2.0f, 3.0f});
+    mgr.add(hero, Position{10.0f, 20.0f});
+    mgr.add(hero, Velocity{2.0f, 3.0f});
 
     mgr.view<Position, Velocity>().for_each(
         [](Position& p, const Velocity& v)
@@ -64,7 +64,7 @@ int main()
         std::printf("pos = (%.1f, %.1f)\n", p->x, p->y);
     }
 
-    (void)mgr.delete_entity(hero);
+    mgr.delete_entity(hero);
     return (p != nullptr) ? 0 : 1;
 }
 ```
@@ -94,8 +94,8 @@ struct Vec3
 int main()
 {
     reflect::manager m;
-    (void)m.add_type_as<Vec3>("Vec3");
-    (void)m.add_fields<Vec3>(std::tuple{
+    m.add_type_as<Vec3>("Vec3");
+    m.add_fields<Vec3>(std::tuple{
         std::pair{"x", &Vec3::x},
         std::pair{"y", &Vec3::y},
         std::pair{"z", &Vec3::z}
@@ -194,10 +194,10 @@ int main()
     cfg.mode = thread::execution_mode::ordered;
     thread::sequence_stream s = m.create_ordered_stream("worker-0", cfg);
 
-    (void)m.post<&work>(s.table);
-    (void)m.post<&work>(s.table);
+    m.post<&work>(s.table);
+    m.post<&work>(s.table);
 
-    (void)m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
+    m.run_sequence_until_idle(s.table, std::chrono::seconds(2));
     std::printf("count = %d\n", g_count.load());
 
     m.shutdown();
@@ -212,4 +212,3 @@ int main()
 - 用 `run_sequence_until_idle(table, timeout)` 手动驱动到空闲，或用 `wait_sequence_idle` 等工作线程跑完；结束时调用 `shutdown()`。
 
 更多用法：[任务调度与映射](qs_th_task)、[区间并行与投递](qs_th_range)、[异步结果槽与协程](qs_th_async)。
-

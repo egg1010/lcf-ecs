@@ -26,8 +26,8 @@ reflect::manager m;
 
 struct Vec3 { float x, y, z; };
 
-(void)m.add_type<Vec3>();
-(void)m.add_fields<Vec3>(std::tuple{
+m.add_type<Vec3>();
+m.add_fields<Vec3>(std::tuple{
     std::pair{"x", &Vec3::x},
     std::pair{"y", &Vec3::y},
     std::pair{"z", &Vec3::z},
@@ -43,12 +43,12 @@ q.get_by_name<float>(&v, "y") = 20.0f;      // 按名读写字段
 ```cpp
 struct Calc { int base; int add(int a, int b) { return a + b + base; } };
 
-(void)m.add_type<Calc>();
-(void)m.add_method<&Calc::add>("add");
+m.add_type<Calc>();
+m.add_method<&Calc::add>("add");
 
 Calc c{10};
 int sum = 0;
-(void)m.invoke(sum, c, "add", 1, 2);         // sum == 13
+m.invoke(sum, c, "add", 1, 2);         // sum == 13
 ```
 
 ## 按任务查接口
@@ -293,14 +293,14 @@ reflect::manager m;
 
 struct Vec3 { float x, y, z; };
 
-(void)m.add_type<Vec3>();
-(void)m.add_field<Vec3>("x", &Vec3::x);
-(void)m.add_field<Vec3>("y", &Vec3::y);
-(void)m.add_field<Vec3>("z", &Vec3::z);
+m.add_type<Vec3>();
+m.add_field<Vec3>("x", &Vec3::x);
+m.add_field<Vec3>("y", &Vec3::y);
+m.add_field<Vec3>("z", &Vec3::z);
 
 Vec3 v{1.0f, 2.0f, 3.0f};
 auto q = m.get<Vec3>();
-q.get_by_name<float>(&v, "y");          // 2.0
+std::cout << q.get_by_name<float>(&v, "y") << "\n";   // 输出 2.0
 q.get_by_name<float>(&v, "y") = 20.0f;  // 修改字段
 
 for (const reflect::field_meta& fm : m.get_fields<Vec3>()) {
@@ -312,9 +312,9 @@ struct Calc {
     int add(int a, int b) { return a + b + base; }
 };
 
-(void)m.add_type<Calc>();
-(void)m.add_field<Calc>("base", &Calc::base);
-(void)m.add_method<&Calc::add>("add");
+m.add_type<Calc>();
+m.add_field<Calc>("base", &Calc::base);
+m.add_method<&Calc::add>("add");
 
 Calc c{10};
 int sum = 0;
@@ -344,26 +344,26 @@ struct reflect_access<Account> {
 };
 }
 
-(void)m.add_type<Account>();
-(void)m.add_accessed_members<Account>();
+m.add_type<Account>();
+m.add_accessed_members<Account>();
 
 Account acc;
-(void)m.invoke_void(acc, "deposit", 50);      // acc.balance() == 50
+m.invoke_void(acc, "deposit", 50);      // acc.balance() == 50
 
 // 枚举
 enum class Color { Red = 1, Green = 2 };
-(void)m.add_enum<Color>("Color", {{Color::Red, "Red"}, {Color::Green, "Green"}});
+m.add_enum<Color>("Color", {{Color::Red, "Red"}, {Color::Green, "Green"}});
 auto ev = m.get_enum<Color>();
-ev.value_to_name(Color::Green);                // "Green"
+std::cout << ev.value_to_name(Color::Green) << "\n";  // 输出 Green
 
 // 继承
 struct Base { int a; };
 struct Derived : Base { int b; };
-(void)m.add_type<Base>();
-(void)m.add_field<Base>("a", &Base::a);
-(void)m.add_type<Derived>();
-(void)m.add_field<Derived>("b", &Derived::b);
-(void)m.add_base<Derived, Base>();
+m.add_type<Base>();
+m.add_field<Base>("a", &Base::a);
+m.add_type<Derived>();
+m.add_field<Derived>("b", &Derived::b);
+m.add_base<Derived, Base>();
 
 Derived d{};
 Base* base = m.get_inheritance<Derived>().upcast<Base>(&d);
@@ -388,8 +388,8 @@ struct Wide {
     // 其余字段按同一形态继续列出
 };
 
-(void)m.add_type<Wide>();                       // 只建类型, 不自动遍历字段
-(void)m.add_fields<Wide>(std::tuple{
+m.add_type<Wide>();                       // 只建类型, 不自动遍历字段
+m.add_fields<Wide>(std::tuple{
     std::pair{"a", &Wide::a},
     std::pair{"b", &Wide::b},
     // 与上方成员一一对应

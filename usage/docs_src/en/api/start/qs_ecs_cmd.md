@@ -68,17 +68,17 @@ int main()
     ecs::entity b = mgr.create_entity();
     ecs::entity dead = mgr.create_entity();
 
-    (void)mgr.add(a, position{1.0f, 1.0f});
-    (void)mgr.add(b, position{2.0f, 2.0f});
-    (void)mgr.add(b, health{10});
-    (void)mgr.add(dead, position{3.0f, 3.0f});
-    (void)mgr.add(dead, health{0});
+    mgr.add(a, position{1.0f, 1.0f});
+    mgr.add(b, position{2.0f, 2.0f});
+    mgr.add(b, health{10});
+    mgr.add(dead, position{3.0f, 3.0f});
+    mgr.add(dead, health{0});
 
     // Command buffer: queue changes first and apply them together on flush
     ecs::command_buffer cb = mgr.create_command_buffer();
-    (void)cb.add_component<velocity>(a, velocity{4.0f, 5.0f});
-    (void)cb.remove_component<health>(b);
-    (void)cb.delete_entity(dead);
+    cb.add_component<velocity>(a, velocity{4.0f, 5.0f});
+    cb.remove_component<health>(b);
+    cb.delete_entity(dead);
     check(cb.size() == 3, "command buffer records 3 commands");
     check(!mgr.has_component<velocity>(a), "component not added before flush");
 
@@ -88,12 +88,12 @@ int main()
     check(!mgr.is_entity_valid(dead), "dead is destroyed after flush");
 
     // Structural changes inside view iteration are deferred to the end of iteration
-    (void)mgr.add(b, health{0});
+    mgr.add(b, health{0});
     mgr.view<health>().for_each([&](ecs::entity e, health& h)
     {
         if (h.hp <= 0)
         {
-            (void)mgr.hard_remove<health>(e);
+            mgr.hard_remove<health>(e);
         }
     });
     check(!mgr.has_component<health>(b), "hard_remove inside iteration takes effect");

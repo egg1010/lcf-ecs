@@ -347,10 +347,11 @@ void codec_demo()
 
     archive_reader* r = pc.create_reader(data);
     if (r->enter_object()) {
+        std::string decoded;
         std::string_view k;
         while (!(k = r->next_key()).empty()) {
-            if (k == "f1") { (void)r->read_u32(); }
-            else if (k == "f2") { (void)r->read_string_view(); }
+            if (k == "f1") { decoded += std::to_string(r->read_u32()); }
+            else if (k == "f2") { decoded.append(r->read_string_view()); }
             else { r->skip_value(); }
         }
     }
@@ -412,7 +413,7 @@ void world_demo()
 
     serialize::manager saver(mgr);
     saver.world()->register_components<Position, Velocity>();
-    (void)saver.set_world_metadata("author", "dev");
+    saver.set_world_metadata("author", "dev");
     saver.set_checksum(false).set_format(serialize::archive_format::protobuf);
 
     std::string data;

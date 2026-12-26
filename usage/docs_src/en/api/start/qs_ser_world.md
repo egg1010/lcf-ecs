@@ -73,9 +73,9 @@ int main()
     ecs::entity e1 = src_world.create_entity();
     ecs::entity e2 = src_world.create_entity();
 
-    (void)src_world.add(e1, world_position{10.0f, 20.0f});
-    (void)src_world.add(e1, world_health{100});
-    (void)src_world.add(e2, world_position{30.0f, 40.0f});
+    src_world.add(e1, world_position{10.0f, 20.0f});
+    src_world.add(e1, world_health{100});
+    src_world.add(e2, world_position{30.0f, 40.0f});
 
     // 3. Save the whole world with metadata and checksums
     serialize::manager saver(src_world);

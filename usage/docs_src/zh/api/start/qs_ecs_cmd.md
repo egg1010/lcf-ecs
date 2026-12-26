@@ -68,17 +68,17 @@ int main()
     ecs::entity b = mgr.create_entity();
     ecs::entity dead = mgr.create_entity();
 
-    (void)mgr.add(a, position{1.0f, 1.0f});
-    (void)mgr.add(b, position{2.0f, 2.0f});
-    (void)mgr.add(b, health{10});
-    (void)mgr.add(dead, position{3.0f, 3.0f});
-    (void)mgr.add(dead, health{0});
+    mgr.add(a, position{1.0f, 1.0f});
+    mgr.add(b, position{2.0f, 2.0f});
+    mgr.add(b, health{10});
+    mgr.add(dead, position{3.0f, 3.0f});
+    mgr.add(dead, health{0});
 
     // 延迟命令：先排队记录，flush 时统一生效
     ecs::command_buffer cb = mgr.create_command_buffer();
-    (void)cb.add_component<velocity>(a, velocity{4.0f, 5.0f});
-    (void)cb.remove_component<health>(b);
-    (void)cb.delete_entity(dead);
+    cb.add_component<velocity>(a, velocity{4.0f, 5.0f});
+    cb.remove_component<health>(b);
+    cb.delete_entity(dead);
     check(cb.size() == 3, "命令缓冲区记录了 3 条命令");
     check(!mgr.has_component<velocity>(a), "flush 前组件尚未添加");
 
@@ -88,12 +88,12 @@ int main()
     check(!mgr.is_entity_valid(dead), "flush 后 dead 已被销毁");
 
     // 视图遍历内做结构性变更：删除/移除组件延迟到本次迭代结束统一生效
-    (void)mgr.add(b, health{0});
+    mgr.add(b, health{0});
     mgr.view<health>().for_each([&](ecs::entity e, health& h)
     {
         if (h.hp <= 0)
         {
-            (void)mgr.hard_remove<health>(e);
+            mgr.hard_remove<health>(e);
         }
     });
     check(!mgr.has_component<health>(b), "遍历中硬删除 b 的 health 生效");

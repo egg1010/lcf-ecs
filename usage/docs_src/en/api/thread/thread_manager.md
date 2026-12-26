@@ -163,8 +163,8 @@ int main()
     // 向函数目录登记函数并创建两个独立任务句柄（不指定函数参数时也可直接给初始值）
     thread::task_handle t1 = m.create_task<&add_value>(10);
     thread::task_handle t2 = m.create_task<&add_value>(20);
-    (void)m.bind_to_sequence(stream.table, t1, 0, 1);
-    (void)m.bind_to_sequence(stream.table, t2, 0, 1);
+    m.bind_to_sequence(stream.table, t1, 0, 1);
+    m.bind_to_sequence(stream.table, t2, 0, 1);
 
     // 驱动整张顺序表直到空闲（主线程也会参与认领执行）
     if (!m.run_sequence_until_idle(stream.table, std::chrono::seconds(2)).ok())
@@ -214,20 +214,20 @@ int main()
     thread::task_handle t_d = m.create_task<&mark>(4);
 
     // 表 A 顺序：a -> b -> c；表 B 顺序：d -> b -> a（b 排在 a 前面）
-    (void)m.bind_to_sequence(seq_a, t_a, 0, 1);
-    (void)m.bind_to_sequence(seq_a, t_b, 0, 1);
-    (void)m.bind_to_sequence(seq_a, t_c, 0, 1);
+    m.bind_to_sequence(seq_a, t_a, 0, 1);
+    m.bind_to_sequence(seq_a, t_b, 0, 1);
+    m.bind_to_sequence(seq_a, t_c, 0, 1);
 
-    (void)m.bind_to_sequence(seq_b, t_d, 0, 1);
-    (void)m.bind_to_sequence(seq_b, t_b, 0, 1);
-    (void)m.bind_to_sequence(seq_b, t_a, 0, 1);
+    m.bind_to_sequence(seq_b, t_d, 0, 1);
+    m.bind_to_sequence(seq_b, t_b, 0, 1);
+    m.bind_to_sequence(seq_b, t_a, 0, 1);
 
     std::printf("seq_a size=%zu pos(b)=%u\n", m.task_count(seq_a), m.sequence_position(seq_a, t_b));
     std::printf("seq_b size=%zu pos(b)=%u\n", m.task_count(seq_b), m.sequence_position(seq_b, t_b));
 
-    (void)m.run_sequence_until_idle(seq_a);
+    m.run_sequence_until_idle(seq_a);
     const int after_a = g_len;
-    (void)m.run_sequence_until_idle(seq_b);
+    m.run_sequence_until_idle(seq_b);
 
     std::printf("trace:");
     for (int i = 0; i < g_len; ++i)
@@ -271,27 +271,27 @@ int main()
     thread::task_handle h_old = m.create_task<&old_work>(3);
     thread::entry_create_result er = m.bind_to_sequence(seq, h_old, 0, 1);
 
-    (void)m.soft_delete_task(h_old);
+    m.soft_delete_task(h_old);
     std::printf("after soft_delete task_valid=%d\n", (int)m.task_valid(h_old));
 
     // 软删后映射不执行；用新函数与新参数覆盖同一个槽位
-    (void)m.run_sequence_one(seq);
+    m.run_sequence_one(seq);
     thread::task_handle h_new = m.overwrite_task<&new_work>(h_old, 7);
     std::printf("overwrite same index=%d new_gen=%d\n",
                 (int)(h_new.index == h_old.index), (int)(h_new.generation != h_old.generation));
 
     // 映射条目同样支持软删除与新值覆盖
-    (void)m.soft_delete_entry(er.entry);
+    m.soft_delete_entry(er.entry);
     thread::entry_handle e_new = m.overwrite_entry(er.entry, h_new, 0, 1);
-    (void)m.run_sequence_until_idle(seq, std::chrono::seconds(2));
+    m.run_sequence_until_idle(seq, std::chrono::seconds(2));
 
     // 顺序表软删除只逻辑隐藏，恢复后映射与顺序都在；硬删除则彻底回收
     thread::table_handle soft_t = m.create_sequence_table();
-    (void)m.soft_delete_sequence(soft_t);
+    m.soft_delete_sequence(soft_t);
     const bool hidden_ok = !m.sequence_valid(soft_t);
-    (void)m.restore_soft_sequence(soft_t);
+    m.restore_soft_sequence(soft_t);
 
-    (void)m.hard_delete_task(h_new);
+    m.hard_delete_task(h_new);
     std::printf("overwrite_entry valid=%d pos=%u\n", (int)e_new.valid(), m.sequence_position(seq, h_new));
     std::printf("sequence_valid after soft=%d after restore=%d\n", (int)hidden_ok, (int)m.sequence_valid(soft_t));
     std::printf("task_valid after hard=%d value=%d\n", (int)m.task_valid(h_new), g_value);
@@ -354,8 +354,8 @@ int main()
 
     thread::task_handle c1 = m.create_task<&consumer_coro>();
     thread::task_handle c2 = m.create_task<&producer_coro>();
-    (void)m.bind_to_sequence(seq, c1, 0, 1);
-    (void)m.bind_to_sequence(seq, c2, 0, 1);
+    m.bind_to_sequence(seq, c1, 0, 1);
+    m.bind_to_sequence(seq, c2, 0, 1);
 
     // 有序顺序流中 consumer_coro 先运行并挂起等待槽位，随后 producer_coro 延时 10ms 写入结果
     check_result(m.wait_sequence_idle(seq, 2s).ok());

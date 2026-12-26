@@ -38,7 +38,7 @@ mgr.view<Position, Velocity>().for_each([](Position& pos, Velocity& vel) {
     pos.y += vel.dy;
 });
 
-(void)mgr.delete_entity(e);
+mgr.delete_entity(e);
 ```
 
 ## 按任务查接口

@@ -80,9 +80,9 @@ int main()
     thread::task_handle t_begin = m.create_task<&step_begin>();
     thread::task_handle t_middle = m.create_task<&step_middle>();
     thread::task_handle t_finish = m.create_task<&step_finish>();
-    (void)m.bind_to_sequence(seq, t_begin, 0, 1);
-    (void)m.bind_to_sequence(seq, t_middle, 0, 1);
-    (void)m.bind_to_sequence(seq, t_finish, 0, 1);
+    m.bind_to_sequence(seq, t_begin, 0, 1);
+    m.bind_to_sequence(seq, t_middle, 0, 1);
+    m.bind_to_sequence(seq, t_finish, 0, 1);
     check(m.task_count(seq) == 3, "sequence has 3 tasks");
 
     // 把 finish 调到位置 1（位置从 1 开始计数）
@@ -104,7 +104,7 @@ int main()
     for (int v = 1; v <= 10; ++v)
     {
         thread::task_handle th = m.create_task<&accumulate>(&g_parallel_sum, v);
-        (void)m.bind_to_sequence(pseq, th, 0, 1);
+        m.bind_to_sequence(pseq, th, 0, 1);
     }
     check(m.task_count(pseq) == 10, "10 task handles created");
 

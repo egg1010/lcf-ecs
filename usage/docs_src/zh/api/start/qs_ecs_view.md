@@ -71,15 +71,15 @@ int main()
     ecs::entity e2 = mgr.create_entity();
     ecs::entity e3 = mgr.create_entity();
 
-    (void)mgr.add(e1, position{0.0f, 0.0f});
-    (void)mgr.add(e1, velocity{1.0f, 1.0f});
-    (void)mgr.add(e1, health{100});
+    mgr.add(e1, position{0.0f, 0.0f});
+    mgr.add(e1, velocity{1.0f, 1.0f});
+    mgr.add(e1, health{100});
 
-    (void)mgr.add(e2, position{5.0f, 5.0f});
-    (void)mgr.add(e2, velocity{2.0f, 2.0f});
+    mgr.add(e2, position{5.0f, 5.0f});
+    mgr.add(e2, velocity{2.0f, 2.0f});
 
-    (void)mgr.add(e3, position{8.0f, 8.0f});
-    (void)mgr.add(e3, static_body{});
+    mgr.add(e3, position{8.0f, 8.0f});
+    mgr.add(e3, static_body{});
 
     // 多组件视图：只遍历同时拥有两个组件的实体
     auto movers = mgr.view<position, velocity>();
@@ -124,7 +124,7 @@ int main()
     // Group 缓存匹配实体集，增删组件后 rebuild 刷新
     auto group = mgr.group<position, velocity>();
     check(group.size() == 2, "group 初始包含 2 个实体");
-    (void)mgr.add(e3, velocity{3.0f, 3.0f});
+    mgr.add(e3, velocity{3.0f, 3.0f});
     group.rebuild();
     check(group.size() == 3, "rebuild 后 group 包含 3 个实体");
 
