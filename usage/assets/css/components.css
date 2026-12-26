@@ -1180,6 +1180,7 @@
 .tk-cmt { color: var(--code-comment); font-style: italic; }
 .tk-pre { color: var(--code-pre); }
 .tk-fn { color: var(--code-fn); }
+.tk-attr { color: var(--code-pre); }
 
 /* Blockquotes */
 .md-body blockquote {

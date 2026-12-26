@@ -19,27 +19,9 @@ A C++20 header-only library offering four modules — ECS, reflection, serializa
 
 ## 使用 / Usage
 
-```cpp
-#include "ecs/manager.hpp"
+详细操作直接看文档：[usage/index.html](usage/index.html)（离线可用，按模块分章）。
 
-struct position { float x, y, z; };
-struct velocity { float x, y, z; };
-
-int main()
-{
-    ecs::manager mgr;
-
-    auto e = mgr.create_entity();
-    mgr.add(e, position{1.0f, 2.0f, 3.0f});
-    mgr.add(e, velocity{0.5f, 0.0f, 0.0f});
-
-    mgr.view<position, velocity>().for_each([](position& p, velocity& v) {
-        p.x += v.x;
-    });
-
-    mgr.delete_entity(e);
-}
-```
+For detailed usage, see the documentation directly: [usage/index.html](usage/index.html) (works offline and is organized by module).
 
 ## 接入 / Integration
 

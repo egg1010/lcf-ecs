@@ -24,10 +24,69 @@
 
   const TYPE_WORDS = new Set([
     "size_t", "ptrdiff_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t",
-    "int32_t", "int64_t", "uintptr_t", "intptr_t", "FILE", "std"
+    "int32_t", "int64_t", "uintptr_t", "intptr_t", "max_align_t", "nullptr_t", "byte",
+    "FILE", "string", "wstring", "u8string", "string_view", "wstring_view", "vector", "array",
+    "span", "tuple", "pair", "optional", "variant", "unique_ptr", "shared_ptr", "weak_ptr",
+    "atomic", "atomic_bool", "atomic_int", "mutex", "recursive_mutex", "lock_guard", "unique_lock",
+    "condition_variable", "thread", "jthread", "function", "map", "unordered_map", "set",
+    "unordered_set", "deque", "list", "queue", "priority_queue", "stack", "bitset", "initializer_list",
+    "type_info", "type_index", "source_location", "coroutine_handle", "allocator", "type_traits",
+    "ratio", "chrono", "duration", "time_point", "memory_order", "strong_ordering", "span"
   ]);
 
-  const TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(^[ \t]*#[^\n]*)|\b(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[uUlLfF]*|0[xX][0-9a-fA-F]+[uUlL]*)\b|([A-Za-z_][A-Za-z0-9_:]*)/gm;
+  const KNOWN_NAMESPACES = new Set(["std", "ecs", "reflect", "thread", "serialize", "msg", "part"]);
+
+  const TOKEN_RE = new RegExp([
+    "(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)",
+    "((?:u8|u|U|L)?R\"([A-Za-z0-9_]{0,16})\\([\\s\\S]*?\\)\\3\")",
+    "((?:u8|u|U|L)?\"(?:\\\\.|[^\"\\\\\\n])*\"|(?:u8|u|U|L)?'(?:\\\\.|[^'\\\\\\n])')",
+    "(^[ \\t]*#[^\\n]*(?:\\\\\\n[^\\n]*)*)",
+    "(\\[\\[[\\s\\S]*?\\]\\])",
+    "(?<![A-Za-z0-9_])((?:0[xX][0-9a-fA-F]+(?:\\.[0-9a-fA-F]*)?(?:[pP][+-]?\\d+)?|0[bB][01]+|(?:\\d[\\d']*)(?:\\.[\\d']*)?(?:[eE][+-]?\\d+)?)(?:ull|llu|ul|lu|ll|u|l|f|z|uz|sz|i64)?)(?![A-Za-z0-9_'])",
+    "\\b([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)"
+  ].join("|"), "gm");
+
+  function isKnownType(bare) {
+    if (TYPE_WORDS.has(bare) || TYPE_WORDS.has(bare.replace(/^u/, "i"))) {
+      return true;
+    }
+    return /^(?:u?int(?:8|16|32|64)_t|size_t|ptrdiff_t)$/.test(bare);
+  }
+
+  function highlightWord(word, after, prevChunk) {
+    if (KEYWORDS.has(word)) {
+      return '<span class="tk-kw">' + escapeHtml(word) + "</span>";
+    }
+    const bare = word.split("::").pop();
+    if (isKnownType(bare) || word.startsWith("std::")) {
+      return '<span class="tk-type">' + escapeHtml(word) + "</span>";
+    }
+
+    const trimAfter = after.trimStart();
+    const trimmedPrev = prevChunk.trimEnd();
+    const prev = trimmedPrev.slice(-1);
+    const prevWm = trimmedPrev.match(/([A-Za-z_]\w*)$/);
+    const prevW = prevWm ? prevWm[1] : "";
+    const afterMember = prev === "." || prev === ">" || prev === ":" || prev === "&" && /->$/.test(trimmedPrev.slice(-3));
+
+    const badPrevWord = prevW === "return" || prevW === "co_return" || prevW === "case" || prevW === "throw" || prevW === "goto" || prevW === "delete";
+    const declMatch = !afterMember && !badPrevWord &&
+      /^\s*(?:(?:const|volatile)\s*)?[&*]*\s*[A-Za-z_]\w*\s*(?:[=;{(),\[:]|$)/.test(after) &&
+      !/^(?:if|for|while|switch|catch|return)$/.test(bare);
+    const bracedType = trimAfter.startsWith("{") && prev !== ">" && prev !== "*" && prev !== "&" && prev !== ")" && prev !== "]" && prevW !== "return" &&
+      !/^[a-z]{1,2}$/.test(bare);
+    const templType = trimAfter.startsWith("<") && (word.includes("::") || isKnownType(bare) || /^[A-Z]/.test(bare));
+    const pascalType = !afterMember && /^[A-Z][A-Za-z0-9_]*$/.test(bare);
+
+    if (declMatch || templType || bracedType || pascalType) {
+      return '<span class="tk-type">' + escapeHtml(word) + "</span>";
+    }
+    const memberTemplateCall = trimAfter.startsWith("<") && prev === "." && /^<[^;\n]*>\s*\(/.test(after);
+    if ((trimAfter.startsWith("(") || memberTemplateCall) && !/^[a-z]{1,2}$/.test(bare)) {
+      return '<span class="tk-fn">' + escapeHtml(word) + "</span>";
+    }
+    return escapeHtml(word);
+  }
 
   function highlightCpp(code) {
     let out = "";
@@ -40,25 +99,16 @@
         out += '<span class="tk-cmt">' + escapeHtml(m[1]) + "</span>";
       } else if (m[2]) {
         out += '<span class="tk-str">' + escapeHtml(m[2]) + "</span>";
-      } else if (m[3]) {
-        out += '<span class="tk-pre">' + escapeHtml(m[3]) + "</span>";
       } else if (m[4]) {
-        out += '<span class="tk-num">' + escapeHtml(m[4]) + "</span>";
+        out += '<span class="tk-str">' + escapeHtml(m[4]) + "</span>";
       } else if (m[5]) {
-        const word = m[5];
-        const bare = word.split("::").pop();
-        if (KEYWORDS.has(word)) {
-          out += '<span class="tk-kw">' + escapeHtml(word) + "</span>";
-        } else if (TYPE_WORDS.has(word) || TYPE_WORDS.has(bare)) {
-          out += '<span class="tk-type">' + escapeHtml(word) + "</span>";
-        } else {
-          const after = code.slice(TOKEN_RE.lastIndex, TOKEN_RE.lastIndex + 8);
-          if (/^\s*\(/.test(after) && /^[A-Za-z_]/.test(word) && !/^[a-z]{1,2}$/.test(word)) {
-            out += '<span class="tk-fn">' + escapeHtml(word) + "</span>";
-          } else {
-            out += escapeHtml(word);
-          }
-        }
+        out += '<span class="tk-pre">' + escapeHtml(m[5]) + "</span>";
+      } else if (m[6]) {
+        out += '<span class="tk-attr">' + escapeHtml(m[6]) + "</span>";
+      } else if (m[7]) {
+        out += '<span class="tk-num">' + escapeHtml(m[7]) + "</span>";
+      } else if (m[8]) {
+        out += highlightWord(m[8], code.slice(TOKEN_RE.lastIndex, TOKEN_RE.lastIndex + 64), code.slice(last, m.index));
       }
       last = TOKEN_RE.lastIndex;
     }
@@ -246,7 +296,7 @@
       }
 
       // Fenced code block
-      const fence = /^\s*```(\w*)\s*$/.exec(line);
+      const fence = /^\s*```([^\s`]*)\s*$/.exec(line);
       if (fence) {
         const flang = fence[1] || "cpp";
         const buf = [];

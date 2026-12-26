@@ -3,7 +3,17 @@ name: ci
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - '**.md'
+      - 'usage/**'
+      - '临时/**'
+      - 'AI_CODE_INDEX.json'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'usage/**'
+      - '临时/**'
+      - 'AI_CODE_INDEX.json'
 
 permissions:
   contents: read
