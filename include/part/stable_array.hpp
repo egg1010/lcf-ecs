@@ -25,29 +25,17 @@ public:
 
 	// 保证前 count 项已构造; 已保证范围不变
 	//   count 超出可表示的分块上界或内存不足返回 false (不 terminate, 已分配分块保留可复用)
+	// 预留底层分块容量 (不改 size()); 内部走倍增减少分块分配次数
+	[[nodiscard]] bool reserve(size_t count) noexcept
+	{
+		return reserve_chunks_(count, false);
+	}
+
+	// 保证前 count 项已构造; 已保证范围不变
+	//   分块表按倍增批量预分配以减少小块 operator new 次数; size() 仍返回精确 count
 	[[nodiscard]] bool ensure(size_t count) noexcept
 	{
-		if (count <= size_) { return true; }
-		if (count > static_cast<size_t>(-1) - (chunk_size - 1)) [[unlikely]] { return false; }
-		const size_t need_chunks = (count + chunk_size - 1) / chunk_size;
-		// 分块总字节数溢出时同样拒绝, 否则会一路分配到 OOM
-		if (need_chunks > (static_cast<size_t>(-1) / sizeof(T)) / chunk_size) [[unlikely]] { return false; }
-		while (chunks_.size() < need_chunks)
-		{
-			T* chunk = allocate_chunk();
-			if (chunk == nullptr) { return false; }
-			const size_t before = chunks_.size();
-			chunks_.emplace_back(chunk);
-			if (chunks_.size() != before + 1) [[unlikely]]
-			{
-				// chunks_ 扩容失败: 释放刚分配的块, 保持容器自洽
-				for (size_t j = 0; j < chunk_size; ++j) { chunk[j].~T(); }
-				::operator delete(chunk);
-				return false;
-			}
-		}
-		size_ = count;
-		return true;
+		return reserve_chunks_(count, true);
 	}
 
 	[[nodiscard]] size_t size() const noexcept { return size_; }
@@ -95,6 +83,38 @@ public:
 	}
 
 private:
+	[[nodiscard]] bool reserve_chunks_(size_t count, bool grow_size) noexcept
+	{
+		if (count <= size_) { return true; }
+		if (count > static_cast<size_t>(-1) - (chunk_size - 1)) { return false; }
+		const size_t need_chunks = (count + chunk_size - 1) / chunk_size;
+		if (need_chunks > (static_cast<size_t>(-1) / sizeof(T)) / chunk_size) { return false; }
+		if (need_chunks <= chunks_.size())
+		{
+			if (grow_size) { size_ = count; }
+			return true;
+		}
+		size_t target_chunks = (chunks_.size() == 0) ? need_chunks : chunks_.size() * 2;
+		if (target_chunks < need_chunks) { target_chunks = need_chunks; }
+		if (target_chunks > (static_cast<size_t>(-1) / sizeof(T)) / chunk_size) { target_chunks = need_chunks; }
+		while (chunks_.size() < target_chunks)
+		{
+			T* chunk = allocate_chunk();
+			if (chunk == nullptr) { return false; }
+			const size_t before = chunks_.size();
+			chunks_.emplace_back(chunk);
+			if (chunks_.size() != before + 1)
+			{
+				for (size_t j = 0; j < chunk_size; ++j) { chunk[j].~T(); }
+				if constexpr (alignof(T) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) { ::operator delete(chunk); }
+				else { ::operator delete(chunk, std::align_val_t{alignof(T)}); }
+				return false;
+			}
+		}
+		if (grow_size) { size_ = count; }
+		return true;
+	}
+
 	static T* allocate_chunk() noexcept
 	{
 		void* raw = nullptr;

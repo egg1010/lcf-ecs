@@ -1,6 +1,6 @@
 #include <limits>
 // test_highlevel_reflection_core_regression.cpp - 核心层修复回归
-// 崩溃类修复用子进程探针验证: 期望清晰 abort (退出码 3 / 0xC0000409), 拒绝访问违例/栈溢出
+// 崩溃类修复用子进程探针验证: 期望非致命兜底退出码0 (退出码 3 / 0xC0000409), 拒绝访问违例/栈溢出
 #include "test_common.hpp"
 #include "include/reflection/manager.hpp"
 
@@ -296,15 +296,6 @@ probe_result launch_probe(const wchar_t* exe, const char* name)
     return r;
 }
 
-bool clean_abort(DWORD code)
-{
-    return code == 3u || code == 0xC0000409u;
-}
-
-bool is_crash(DWORD code)
-{
-    return code == 0xC0000005u || code == 0xC00000FDu;
-}
 #endif
 
 } // namespace
@@ -402,17 +393,19 @@ int main(int argc, char** argv)
     }
 
     // ==== [5] field_view/method_view operator[] 守卫 (探针) ====
-    t_section(5, "视图 operator[] 清晰 abort (子进程)");
+    t_check("fv_empty 进程内非致命", run_probe("fv_empty") == 0);
+    t_check("fv_oob 进程内非致命", run_probe("fv_oob") == 0);
+    t_check("mv_empty 进程内非致命", run_probe("mv_empty") == 0);
+    t_section(5, "视图 operator[] 非致命兜底 (进程内 + 子进程)");
 #if defined(_WIN32)
     if (have_exe)
     {
         probe_result r1 = launch_probe(exe, "fv_empty");
-        t_check("fv_empty 清晰 abort", r1.launched && !r1.timed_out && clean_abort(r1.code));
-        t_check("fv_empty 非崩溃码", !is_crash(r1.code));
+        t_check("fv_empty 非致命兜底退出码0", r1.launched && !r1.timed_out && (r1.code == 0));
         probe_result r2 = launch_probe(exe, "fv_oob");
-        t_check("fv_oob 清晰 abort", r2.launched && !r2.timed_out && clean_abort(r2.code));
+        t_check("fv_oob 非致命兜底退出码0", r2.launched && !r2.timed_out && (r2.code == 0));
         probe_result r3 = launch_probe(exe, "mv_empty");
-        t_check("mv_empty 清晰 abort", r3.launched && !r3.timed_out && clean_abort(r3.code));
+        t_check("mv_empty 非致命兜底退出码0", r3.launched && !r3.timed_out && (r3.code == 0));
     }
     else
     {
@@ -443,10 +436,11 @@ int main(int argc, char** argv)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "enum_null_value");
-        t_check("storage 空值名清晰 abort (子进程)", r.launched && !r.timed_out && clean_abort(r.code));
+        t_check("storage 空值名非致命兜底退出码0 (子进程)", r.launched && !r.timed_out && (r.code == 0));
     }
 #endif
 
+    t_check("enum_null_value 进程内非致命", run_probe("enum_null_value") == 0);
     // ==== [7] 偏移截断守卫 ====
     t_section(7, "uint32 偏移截断守卫");
     {
@@ -485,11 +479,12 @@ int main(int argc, char** argv)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "retired_append");
-        t_check("storage retired register_base 清晰 abort (子进程)",
-                r.launched && !r.timed_out && clean_abort(r.code));
+        t_check("storage retired register_base 非致命兜底退出码0 (子进程)",
+                r.launched && !r.timed_out && (r.code == 0));
     }
 #endif
 
+    t_check("retired_append 进程内非致命", run_probe("retired_append") == 0);
     // ==== [9] purge_type frozen 守卫 ====
     t_section(9, "purge_type frozen 拒绝");
     {
@@ -656,8 +651,9 @@ int main(int argc, char** argv)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "name_conflict");
-        t_check("storage 名字冲突清晰 abort (子进程)",
-                r.launched && !r.timed_out && clean_abort(r.code));
+        t_check("name_conflict 进程内非致命", run_probe("name_conflict") == 0);
+        t_check("storage 名字冲突非致命兜底退出码0 (子进程)",
+                r.launched && !r.timed_out && (r.code == 0));
     }
 #endif
 
@@ -707,8 +703,9 @@ int main(int argc, char** argv)
     if (have_exe)
     {
         probe_result r = launch_probe(exe, "invoke_null_obj");
-        t_check("invoke 空对象非静态清晰 abort (子进程)",
-                r.launched && !r.timed_out && clean_abort(r.code));
+        t_check("invoke_null_obj 进程内非致命", run_probe("invoke_null_obj") == 0);
+        t_check("invoke 空对象非静态非致命兜底退出码0 (子进程)",
+                r.launched && !r.timed_out && (r.code == 0));
     }
 #endif
 

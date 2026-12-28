@@ -24,30 +24,39 @@ header: "reflection/manager.hpp reflection/base/foundation.hpp reflection/base/m
 获取入口：
 - `q.field_ptr(i)` / `fv.at(i)`：返回 `const field_meta*`，越界或无效返回 `nullptr`，不上报（只看本类型直接字段）。
 - `q.field(i)` / `fv[i]`：返回 `const field_meta&`，越界上报 `om_err_out_of_range` 并返回静态兜底记录引用。
-- `q.field_by_name(name)` / `m.field<T>(name)`：返回 `const field_meta*`（含基类字段查找），未找到返回 `nullptr`，不上报。
+- `q.field_by_name(name)` / `m.field<T>(name)`：返回 `const field_meta*`（含基类字段查找，派生类同名字段优先），未找到、名为空或视图无效返回 `nullptr`，不上报。**只返回元数据指针，不给字段地址**。
+- `q.local_field_by_name(name)`：返回 `const field_meta*`（**只查本类型直接声明的字段，不查基类**），未找到、名为空或视图无效返回 `nullptr`，不上报；同样只返回元数据指针。
+- `q.find_field(name)` / `q.get_ptr(obj, field_name)`：需要直接拿对象内字段地址时使用（两者都含基类字段查找）。`q.get_ptr` 返回 `void*`（`const` 重载返回 `const void*`）；`q.find_field` 返回 `resolved_field`（含 `meta` 成员与 `address(obj)` 方法）。访问器字段没有可暴露的地址，上述指针/`address` 均返回 `nullptr`，请用 `read_field` / `write_field` 读写。用法细节见 [reflection — 接口与用法](reflection_usage.md) 3.1 节。
 
 | 公开字段 / 方法 | 类型 | 说明 |
 |-----------------|------|------|
 | `name` | `const char*` | 字段名（字符串池驻留） |
 | `offset` | `ptrdiff_t` | 相对所属类型子对象起点的字节偏移（从基类查到的字段记录相对基类子对象；访问器字段不用 offset）。继承体系下拿对象内准确地址请用 `get_ptr` / `try_get_by_name` / `resolved_field::address` |
 | `type_id` | `int` | 字段类型（数组为元素类型）的 `type_id` |
-| `flags` | `uint8_t` | `field_flag_const`（`1u << 0`）、`field_flag_private`（`1u << 1`） |
+| `flags` | `uint8_t` | `field_flag_const`（`1u << 0`）、`field_flag_private`（`1u << 1`）、`field_flag_accessor`（`1u << 2`，访问器标志，查询用 `has_accessor()`） |
 | `array_rank` | `uint32_t` | 数组维数：`0` 非数组；`>= 1` 支持任意维（无 4 维上限） |
 | `total_elements` | `size_t` | 数组元素总数（非数组为 `0`） |
-| `extents` | `std::array<size_t, 4>` | 前 4 维长度内联存储（`extents[0..3]`） |
-| `ext_extents` | `dense<size_t>` | 第 5 维起（`dim >= 4`）的长度表；维数 `<= 4` 时为空 |
-| `extent_at(dim)` | `size_t` | 第 `dim` 维（从 `0` 起）长度，`dim >= array_rank` 返回 `0` |
+| `extent_at(dim)` | `size_t` | 第 `dim` 维（从 `0` 起，支持任意维数）长度；`dim >= array_rank` 或字段为非数组时返回 `0` |
 | `element_stride` | `size_t` | 单元素字节步长（数组有效） |
 | `trivially_copyable` | `bool` | 字段（数组为元素）是否可平凡拷贝 |
-| `read_accessor` / `write_accessor` | `field_read_func` / `field_write_func` | 访问器回调（`read_accessor != nullptr` 即访问器字段；`write_accessor` 为空表示只读） |
+| `read_accessor()` / `write_accessor()` | `field_read_func` / `field_write_func` | 访问器回调查询方法（返回 `nullptr` 表示非访问器；`write_accessor()` 为空表示只读）。日常读写直接用 `read_field` / `write_field` |
+| `attrs()` | `const dense<attr_entry>&` | 该字段当前属性列表（只读引用；无属性时 `size()` 为 `0`；设置属性用 `set_field_attr`） |
+| `cold` | `field_cold_meta*` | 扩展元数据块指针（普通标量字段为 `nullptr`；`field_meta` 本身是 56 字节平凡可复制记录，维度/属性/访问器通过上述方法查询） |
 | `has_accessor()` | `bool` | 是否为访问器字段（用 `read_field`/`try_get_value` 读、`write_field`/`try_set_value` 写） |
 | `is_const()` / `is_private()` | `bool` | 标志位查询 |
 
-字段属性的读写在 `attribute_view`（见 `reflection_usage`）中进行。
+字段属性的读写通过 `set_field_attr` 与 `attribute_view`（见 [reflection — 接口与用法](reflection_usage.md)）进行；只读查看已存属性也可用 `fm.attrs()`（每项 `attr_entry` 含 `key_hash` 与 `value` `void_any`）。
 
 ## method_meta（方法元数据）
 
-获取入口：`q.method_ptr(i)`（越界 `nullptr`，不上报）、`q.method(i)`（越界上报并给兜底引用）、`q.method_by_name(name)` / `m.method<T>(name)`（含基类查找，未命中 `nullptr`）、`q.find_overload(name, given_ids, n_args)`（按参数类型 id 精确匹配重载）。
+获取入口：
+
+- `q.method_ptr(i)`（或 `mv.at(i)`）→ `const method_meta*`：只看本类型直接方法；越界或视图无效返回 `nullptr`，不上报。
+- `q.method(i)` → `const method_meta&`：越界上报 `om_err_out_of_range` 并返回静态兜底引用。
+- `q.method_by_name(name)` / `m.method<T>(name)` → `const method_meta*`：含基类查找（先本类型再基类）；存在同名重载时**返回首个注册的同名方法**，不按实参类型挑选重载；未命中、名为空或视图无效返回 `nullptr`，不上报。
+- `q.find_overload(name, given_ids, n_args)` → `const method_meta*`：按参数类型 `type_id` 列表（去 cv、去引用后）精确匹配重载（含基类），未命中返回 `nullptr`，不上报。
+
+拿到 `const method_meta*` 后可以直接发起调用，省去每次按名查找与匹配重载：`q.invoke_method_into<R>(out, obj_ptr, m_ptr, args...)` / `m.invoke_method(out, obj, m_ptr, args...)`（`R` 为非引用值类型，写入 `out`）、`invoke_method_void`（忽略返回值）、`try_invoke_method<R>`（软失败不上报）。注意按记录调用**不校验实参个数与类型**，调用方须保证实参与该记录签名一致；参数、返回值与错误码细节见 [reflection — 接口与用法](reflection_usage.md) 第 5 节。
 
 | 公开查询字段 | 类型 | 说明 |
 |--------------|------|------|
@@ -88,6 +97,7 @@ header: "reflection/manager.hpp reflection/base/foundation.hpp reflection/base/m
 |------|------|
 | 显式注册字段数量（`add_field` / `add_fields` / `add_field_raw` / `add_private_offsets`） | 不设固定上限，仅受可用内存约束 |
 | 方法数量与同名重载数量 | 不设固定上限，仅受可用内存约束 |
+| 字段/方法容量预留（`reserve_fields<T>(count)` / `reserve_methods<T>(count)`） | 在 `manager` 或其 `store()` 返回的 `storage` 上调用，为 `T` 预留至少 `count` 个字段/方法的容量；**不改变 `field_count()`/`method_count()`**，`T` 未登记时会先建立其类型记录。冻结返回 `om_err_reflect_frozen`，分配失败返回 `om_err_out_of_memory`（详见 [reflection — 接口与用法](reflection_usage.md) 第 2 节） |
 | 方法参数个数 | `arg_count` 为 `uint32_t`，无 255 上限；参数类型 id 表在注册时创建，内存不足返回 `om_err_out_of_memory` |
 | `REFLECT_MAX_FIELDS` | 默认 `256`，可取 `1..1024` 任意整数（不要求 2 的幂），超出触发 `static_assert`；只约束 `add_aggregate_type<T>` 自动展开字段数，不影响显式注册 |
 | `LCF_REFLECT_MAX_INHERITANCE_DEPTH` | 默认 `128`（正整数）：继承链按名查找、方法匹配与继承视图递归查找的深度保护上限 |
@@ -100,7 +110,7 @@ header: "reflection/manager.hpp reflection/base/foundation.hpp reflection/base/m
 | 字段 | 类型 | 含义 |
 |------|------|------|
 | `name` | `const char*` | 字段名 |
-| `offset` | `size_t` | 字节偏移（无符号 `size_t` 入参，超过 `PTRDIFF_MAX`（`detail::max_field_offset`）拒绝；内部存为 `ptrdiff_t`，超过 4 GiB 不截断） |
+| `offset` | `size_t` | 字节偏移（无符号 `size_t` 入参，超过 `PTRDIFF_MAX` 时拒绝并返回 `om_err_invalid_argument`；记录中存为 `ptrdiff_t`，超过 4 GiB 不截断） |
 | `type_id` | `int` | 字段类型 id（须 `> 0`） |
 | `size` | `uint32_t` | 字段字节大小（记入 `element_stride`） |
 | `trivially_copyable` | `bool` | 是否可平凡拷贝 |

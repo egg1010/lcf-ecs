@@ -182,7 +182,7 @@ public:
             return std::apply([this](auto&&... pair)
             {
                 operating_message result;
-                (void)((result += this->add_field<T>(field_pair_name(pair), field_pair_ptr(pair))), ...);
+                const int fold_seq_[] = {0, ((this->add_field<T>(field_pair_name(pair), field_pair_ptr(pair))), 0)...}; (void)fold_seq_;
                 return result;
             }, std::forward<Tuple>(fields));
         }
@@ -284,7 +284,7 @@ public:
             return std::apply([this](auto&&... pair)
             {
                 operating_message result;
-                (void)((result += this->add_method(field_pair_name(pair), field_pair_ptr(pair))), ...);
+                const int fold_seq_[] = {0, ((this->add_method(field_pair_name(pair), field_pair_ptr(pair))), 0)...}; (void)fold_seq_;
                 return result;
             }, std::forward<Tuple>(pairs));
         }
@@ -302,7 +302,7 @@ public:
             return std::apply([this](auto&&... pair)
             {
                 operating_message result;
-                (void)((result += this->add_static_method<C>(field_pair_name(pair), field_pair_ptr(pair))), ...);
+                const int fold_seq_[] = {0, ((this->add_static_method<C>(field_pair_name(pair), field_pair_ptr(pair))), 0)...}; (void)fold_seq_;
                 return result;
             }, std::forward<Tuple>(pairs));
         }
@@ -657,6 +657,13 @@ public:
     [[nodiscard]] enum_view get_enum() noexcept { return enum_view(store_.find_enum<E>()); }
 
     [[nodiscard]] size_t type_count() const noexcept { return store_.type_count(); }
+
+    // 批量预留指定类型字段/方法的底层存储与哈希索引容量
+    template<typename T>
+    operating_message reserve_fields(size_t count) noexcept { return store_.reserve_fields<T>(count); }
+
+    template<typename T>
+    operating_message reserve_methods(size_t count) noexcept { return store_.reserve_methods<T>(count); }
 
 private:
     storage store_;

@@ -28,9 +28,9 @@ header: "reflection/manager.hpp reflection/ops/views.hpp part/operating_message.
 `manager` 上判断/获取类型的常用接口：
 
 - `m.has<T>()` → `bool`；`m.type_count()` → `size_t`（已登记类型条目数）。
-- `m.get<T>()` → `query_view`（**纯查询**，按 `type_id` 查 `store_`；未注册时返回 `valid() == false` 的视图，**不会自动登记类型**，也不上报错误）。
+- `m.get<T>()` → `query_view`（**纯查询**，按 `type_id` 查本管理器的存储；未注册时返回 `valid() == false` 的视图，**不会自动登记类型**，也不上报错误）。
 - `m.find(const char* type_name)` → `query_view`（**纯查询**，按注册名查，未找到返回 `valid() == false` 的视图，不上报错误）。
-- `m.field<T>(name)` / `m.method<T>(name)` → `const field_meta*` / `const method_meta*`（支持查基类成员；未命中返回 `nullptr`，不上报）。
+- `m.field<T>(name)` / `m.method<T>(name)` → `const field_meta*` / `const method_meta*`（支持查基类成员；只返回元数据指针，不给字段地址；未命中、名为空或 `T` 未注册时返回 `nullptr`，不上报）。
 - 其他调用级便利接口：`m.invoke<R>(out, obj, name, args...)` / `m.invoke_void(obj, name, args...)`（均返回 `operating_message`，`obj` 为非 const 左值引用）、`m.try_invoke<R>(obj, name, args...)`（软失败不上报，`obj` 为 `T&`，`R = T&` 引用时返回 `T*`）。
 
 ## 2. 类型注册与“无上限”的精确边界
@@ -65,6 +65,58 @@ header: "reflection/manager.hpp reflection/ops/views.hpp part/operating_message.
 - **非聚合类型，或不可默认构造的聚合**：与 `add_type<T>()` 一致，只登记类型基本信息（`field_count == 0`）并成功返回 `ok`，不报错。
 
 自动展开得到的 `field_0` 等名字**不对应成员变量原名**；凡依赖业务字段名（如 `field_by_name("hp")`）的场景，都应使用 `add_field` / `add_fields` / `reflect_fields` 显式命名注册。
+
+### 字段与方法容量预留（`reserve_fields` / `reserve_methods`）
+
+两个接口签名为：
+
+```cpp
+template<typename T> operating_message reserve_fields(size_t count) noexcept;
+template<typename T> operating_message reserve_methods(size_t count) noexcept;
+```
+
+它们既可直接在 `reflect::manager` 上调用（`m.reserve_fields<T>(count)` / `m.reserve_methods<T>(count)`），也可在 `reflect::storage` 上同名调用（如 `m.store().reserve_fields<T>(count)` 或 `reflect::global().reserve_methods<T>(count)`；`m.store()` 返回该 `manager` 持有的 `storage&`）。
+
+| 项目 | `reserve_fields<T>(count)` | `reserve_methods<T>(count)` |
+|------|----------------------------|-----------------------------|
+| 预留内容 | 为类型 `T` 预留至少 `count` 个字段的存储与索引容量 | 为类型 `T` 预留至少 `count` 个方法的存储与索引容量 |
+| `count` 的含义 | 期望容纳的字段总数容量（不是“在现有基础上额外增加 `count` 个”）。已有容量不少于 `count` 时不会缩小已有容量 | 期望容纳的方法总数容量（同名重载的每个方法各占一项）；同理不会缩小已有容量 |
+| 对数量的影响 | **不改变当前 `field_count()`**，不注册任何字段，`field(i)` 的下标遍历范围不变 | **不改变当前 `method_count()`**，不注册任何方法，`method(i)` 的下标遍历范围不变 |
+| `T` 尚未登记时 | 确保 `T` 的类型记录已建立（仅类型骨架，`field_count()` 仍为 `0`，此后 `m.has<T>()` 为 `true`），随后可直接调用要求类型已登记的 `add_field<T>` 等接口 | 确保 `T` 的类型记录已建立（`method_count()` 仍为 `0`），随后可直接注册方法 |
+| 后续注册 | 后续注册字段总数未超过预留容量时，可减少因容量不足导致的重分配；预留本身不会自动添加任何字段 | 同理减少后续注册方法时的重分配；`count == 0` 是合法入参（正常返回成功，容量不缩小） |
+
+返回值与失败边界（均通过返回的 `operating_message` 判断，请用 `om.ok()` 检查）：
+
+| 结果 | 触发条件与边界行为 |
+|------|--------------------|
+| `ok() == true`（成功） | 容量预留成功（或当前可用容量已满足 `count`），存储内容（字段/方法列表及其数量）不变 |
+| `om_err_reflect_frozen` | 存储已冻结（调用过 `m.freeze()` 或对应 `storage` 的 `freeze()`）时返回并上报错误，容量不变。调用对应的 `unfreeze()` 解冻后可再次预留 |
+| `om_err_out_of_memory` | 容量内存分配失败时返回并上报错误。容量预留是尽力而为的分配：失败不会清除已注册的字段/方法，也不会把 `field_count()`/`method_count()` 改成 `count`；调用前已有以及本次已成功扩大部分的容量均保留 |
+| `om_err_reflect_busy` | `T` 已被 `m.retire_type<T>()` 标记为退休（`type_state::retired`）时返回并上报错误 |
+
+示例：
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Item { int a = 0; int b = 0; float c = 0.0f; };
+
+int main()
+{
+    reflect::manager m;
+    operating_message r1 = m.reserve_fields<Item>(8);   // 预留至少 8 个字段容量
+    operating_message r2 = m.store().reserve_methods<Item>(4); // 通过 storage& 预留至少 4 个方法容量
+    if (!r1.ok() || !r2.ok()) { return 1; }
+
+    // 预留后 field_count() / method_count() 仍为 0，Item 的类型记录已存在
+    if (m.get<Item>().field_count() != 0 || !m.has<Item>()) { return 2; }
+
+    m.add_field<Item>("a", &Item::a);
+    m.add_field<Item>("b", &Item::b);
+    m.add_field<Item>("c", &Item::c);
+    return m.get<Item>().field_count() == 3 ? 0 : 3;
+}
+```
 
 ## 3. 字段注册、私有成员与元组批量注册
 
@@ -150,7 +202,7 @@ int main()
 
 > `std::pair{ "x", &T::x }` 用 CTAD 推导首元素为字符数组类型时内部按 `const char*` 读取；批量元组统一用 `std::tuple` 包裹。
 
-## 3.1 任意维数组、访问器字段与扁平字段定位
+## 3.1 任意维数组、访问器字段与按名查找字段
 
 ### 任意维数组字段（不再限制 4 维）
 
@@ -164,7 +216,7 @@ int main()
 | `array_rank(i)` / `array_rank_by_name(name)` | `uint32_t` | 维数（`0` 为非数组） |
 | `array_total_elements(i)` / `array_total_elements_by_name(name)` | `size_t` | 各维长度乘积（非数组为 `0`） |
 | `array_element_stride(i)` / `array_element_stride_by_name(name)` | `size_t` | 单元素字节步长 |
-| `array_extent(field_idx, dim)` / `array_extent_by_name(name, dim)` | `size_t` | 第 `dim` 维长度（`dim` 从 `0` 起，超出维数返回 `0`；也可直接调 `fm.extent_at(dim)`，内部前 4 维读 `extents`、第 5 维起读 `ext_extents`） |
+| `array_extent(field_idx, dim)` / `array_extent_by_name(name, dim)` | `size_t` | 第 `dim` 维长度（`dim` 从 `0` 起，超出维数返回 `0`；也可直接调 也可直接调 `fm.extent_at(dim)`，语义相同） |
 | `array_element_ptr(obj, field_idx, element_idx)` / `array_element_ptr_by_name` | `void*` / `const void*` | 按一维展开下标 `element_idx`（`size_t`）乘 `element_stride` 定位；越界返回 `nullptr` |
 | `try_array_get<T>` / `try_array_set<T>`（及 `*_by_name`） | `T*` / `bool` | 软失败不上报；`array_get<T>` / `array_set` 为引用/void 接口（失败上报并给兜底值/不写入） |
 
@@ -224,18 +276,70 @@ int main()
 
 > 访问器字段没有可暴露的直接内存地址：`get_ptr` 与 `try_get_by_name`（返回指针的重载）对 `has_accessor()` 字段返回 `nullptr`，请用上面的值读写接口。`for_each_array_element` 不适用于非数组字段；其 `const void*` 对象重载回调第一个参数为 `const void*`，不会经 `const_cast` 暴露可写地址。
 
-### 扁平字段定位：`find_field` 与 `local_field_by_name`
+### 按名查找字段：`field_by_name`、`local_field_by_name` 与 `find_field`
 
-- `q.local_field_by_name(const char* name)` → `const field_meta*`：**只查本类型直接字段**（不查基类），走 O(1) 哈希索引，未命中返回 `nullptr`，不上报。
-- `q.find_field(const char* name)` → `resolved_field`：一次查得字段记录与预计算的基类调整链。适合同一字段要在同一对象上反复寻址的热点场景：
+`query_view` 上常用的按名查找接口都接受 `const char* name`（`name == nullptr`、空串 `""` 或视图 `valid() == false` 时均按未找到处理，返回空结果，**不上报错误**）。它们的区别在于**是否查基类**以及**返回元数据指针还是可寻址结果**：
+
+| 接口（`query_view`） | 返回类型 | 查找范围与返回内容 |
+|----------------------|----------|--------------------|
+| `local_field_by_name(name)` | `const field_meta*` | **只在本类型直接声明的字段中查找**（不查基类字段）。找到返回字段元数据指针，未找到返回 `nullptr`；不给出字段地址 |
+| `field_by_name(name)` | `const field_meta*` | **在本类型及基类字段中查找**（先本类型后基类，派生类同名字段优先遮蔽基类字段）。找到返回 `field_meta*` 元数据指针，未找到返回 `nullptr`；只给元数据，不给字段地址。`m.field<T>(name)` 即调用它 |
+| `find_field(name)` | `resolved_field` | **含基类字段查找**（与 `field_by_name` 同名可见性规则一致），返回 `resolved_field` 值结果；除 `meta` 外还可用 `rf.address(obj)` 直接取得字段在对象中的地址 |
+| `get_ptr(obj, field_name)`（另有 `const` 重载） | `void*` / `const void*` | 按名查找（含基类字段）并直接返回字段地址；`obj` 为空、字段未找到或字段是访问器字段（`has_accessor()`）时返回 `nullptr` |
+
+使用要点：
+
+- **要元数据还是要地址**：`local_field_by_name` 与 `field_by_name` 只返回 `const field_meta*` 句柄，适合检查字段名、`type_id`、`is_const()`、`has_accessor()` 等属性；要给对象里的字段取地址时，普通字段用 `get_ptr` 或 `find_field(name).address(obj)`（多继承/虚继承下 `address` 已处理基类子对象偏移调整）。
+- **访问器字段（`meta->has_accessor()` 为 `true`）**：`field_by_name` 与 `local_field_by_name` 仍会返回它的 `field_meta*`，但该记录没有可暴露的直接内存地址——`get_ptr(obj, name)`、指针版 `try_get_by_name` 以及 `rf.address(obj)` 都返回 `nullptr`，请改用 `read_field` / `try_get_value` 读、`write_field` / `try_set_value` 写。
+- **`resolved_field` 使用时机**：`find_field` 返回的 `resolved_field` 是按值传递的定位结果，适合在字段元数据不变的一段时间内对多个同类型对象重复调用 `rf.address(obj)`；当对相关类型执行字段新增、删除、改名、重绑定或基类变更后，请重新调用 `find_field` 获取新的 `resolved_field`（`meta` 指针本身也遵循“追加字段不影响已有记录，删除/重绑定会改变已有记录”的生命周期约定）。
+
+`resolved_field`（定义于 `reflection/base/meta.hpp`）的公开成员：
 
 | `resolved_field` 成员 | 类型 | 说明 |
 |----------------------|------|------|
-| `meta` | `const field_meta*` | 命中的字段记录（未命中为 `nullptr`） |
-| `merged_offset` | `ptrdiff_t` | 字段相对最后一段基类子对象的偏移（访问器字段为 `0`） |
-| `steps` / `step_count` | `const detail::flat_base_step*` / `size_t` | 从查询起点类型子对象到字段所属子对象的逐级调整步骤（指向类型元数据持有的缓存，生命周期随类型元数据） |
-| `valid()` / `operator bool()` | `bool` | `meta != nullptr` |
-| `address(obj)` | `void*` / `const void*` | 按缓存步骤逐级调整 `obj` 后加 `merged_offset` 得字段地址；`obj` 为空、未命中或为访问器字段时返回 `nullptr`（访问器字段请用 `read_field`/`try_get_value`） |
+| `meta` | `const field_meta*` | 命中的字段元数据指针，未找到字段（或 `name` 无效、视图无效）时为 `nullptr`。注意命中访问器字段时 `meta` 也非空 |
+| `merged_offset` | `ptrdiff_t` | 合并后的字节偏移分量（相对基类子对象调整后的位置；有基类子对象偏移时**不等于**相对 `obj` 首地址的总偏移）。访问器字段不可用地址访问；日常取地址请直接用 `address(obj)`，不要手工用 `merged_offset` 相加代替 |
+| `valid()` / `explicit operator bool()` | `bool` | 是否找到字段（`meta != nullptr`）；`if (rf.valid())` 与 `if (rf)` 等价 |
+| `address(obj)` | 传 `void*` 返回 `void*`；传 `const void*` 返回 `const void*` | 传入对象首地址（对应 `query_view` 所属类型的对象地址），返回该字段在对象内的地址（含基类子对象调整）。当 `!rf.valid()`（`meta == nullptr`）、`obj == nullptr` 或字段是访问器字段（`meta->has_accessor()`）时返回 `nullptr` |
+
+示例（`base_x` 定义在基类 `Base` 中，用 `find_field` 直接寻址）：
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Base { int base_x = 1; };
+struct Derived : Base { int own_y = 2; };
+
+int main()
+{
+    reflect::manager m;
+    m.add_type<Base>();
+    m.add_field<Base>("base_x", &Base::base_x);
+    m.add_type<Derived>();
+    m.add_base<Derived, Base>();
+    m.add_field<Derived>("own_y", &Derived::own_y);
+
+    reflect::query_view q = m.get<Derived>();
+    Derived obj;
+
+    // local_field_by_name 只查本类型直接字段，field_by_name 含基类字段
+    const reflect::field_meta* local_own = q.local_field_by_name("own_y");
+    const reflect::field_meta* local_base = q.local_field_by_name("base_x"); // nullptr：base_x 来自基类
+    const reflect::field_meta* base_meta = q.field_by_name("base_x");        // 非空：field_by_name 含基类字段
+
+    auto rf = q.find_field("base_x");
+    if (rf.valid())
+    {
+        if (auto* p = static_cast<int*>(rf.address(&obj)); p != nullptr)
+        {
+            *p = 42;
+        }
+    }
+
+    return (local_own != nullptr && local_base == nullptr && base_meta != nullptr
+            && obj.base_x == 42) ? 0 : 1;
+}
+```
 
 ## 4. 方法注册：完整 cv/ref/noexcept 限定与引用返回值
 
@@ -283,10 +387,10 @@ int main()
 | `q.invoke<R>(obj, name, args...)` | `T&` | `const T&` | 上报错误并返回**静态默认构造 `T` 兜底对象引用**（`T` 需可默认构造，不可默认构造时用 `try_invoke` 或 `invoke_into` 的取值语义处理） |
 | `q.invoke_into(out, obj, name, args...)` | 把引用目标对象的值拷入 `out` | 把引用目标对象的值拷入 `out` | `R` 为值类型（不能是引用类型，`static_assert` 约束）；`out` 需能接收对应值，失败返回错误 `om` 且不写 `out` |
 
-> 注意：反射底层调用解析按**方法名 + 参数个数 + 规范化参数类型 id（去引用、去顶层 cv） + 返回类型兼容性**匹配：
+> 注意：`try_invoke` / `invoke` / `invoke_into` 等按名调用接口按**实参精确类型**（去除 cv 与引用后的类型）与参数个数匹配重载，**重载之间保持注册先后顺序语义**（先注册的兼容重载优先）。匹配条件为**方法名 + 参数个数 + 规范化参数类型 id（去引用、去顶层 cv） + 返回类型兼容性**：
 > - 参数**不做隐式数值转换**（`int` 实参不会匹配 `double` 形参）。
 > - 字符串字面量等数组类型实参规范化后仍是数组类型，与 `const char*` 参数 id 不匹配——调用带 `const char*` 形参的方法时，先把字面量存成 `const char* s = "..."` 再传 `s`。
-> - 同名且参数列表完全相同、仅靠 cv/ref/noexcept 或返回值区分的多个重载，反射按参数与返回兼容性匹配后**先注册先命中**，且解析阶段不按对象 cv/ref 类别自动筛选；建议为不同限定版本注册不同名字（如上例的 `slot_lvalue_ref` 与 `slot_const_lvalue_ref`）。
+> - 同名且参数列表完全相同、仅靠 cv/ref/noexcept 或返回值区分的多个重载，同样按**注册先后顺序**在匹配时命中第一个兼容重载，解析阶段不按对象 cv/ref 类别自动筛选；建议为不同限定版本注册不同名字（如上例的 `slot_lvalue_ref` 与 `slot_const_lvalue_ref`）。
 > - `&&` 限定方法在底层调用内部以 `std::move(*self)` 调用（会按右值限定语义执行），若不想消耗对象请调用 `&` 或非限定版本。
 > - 按名字调用的 `invoke_void` / `invoke_void_call`（以及 `R = void` 的 `try_invoke` / `invoke`）只匹配返回类型为 `void` 的方法，不匹配有返回值的方法。想忽略返回值调用有返回值方法时，可直接用 `try_invoke<返回值类型>` 并丢弃结果，或使用下文的 `invoke_method_void` 按记录调用。
 
@@ -312,17 +416,56 @@ int main()
 - 重复检测：对同一类型以**相同名字**注册**完全相同**的函数指针（lambda 按对象字节与大小比对）（按函数指针字节与大小比对，模板与运行时注册通道一致判定）会返回 `om_err_reflect_duplicate`；同名但参数列表不同（重载）可正常并存；同一函数指针以不同名字注册也允许。
 - 字段 `add_field` / `add_fields` 要求 `T` 已通过 `add_type` / `add_type_as` / `add_aggregate_type` 预先登记（未登记返回 `om_err_reflect_type_not_found`）；而方法 `add_method` / `add_static_method` 会自动登记尚未登记的所属类型 `C`（未登记 `C` 也可直接注册方法），`add_field_raw` 也会自动登记缺失的类型骨架。
 
-### 直接按已拿到的 `method_meta*` 调用（无需再次传方法名）
+### 方法查找与重载选择：`method_by_name` 与 `find_overload`
 
-当通过 `method_by_name`、`method_ptr(i)`、`find_overload` 或 `method_view` 已经拿到了具体的 `const method_meta*` 记录时，可以直接用该记录发起调用；即使记录属于基类，接口也会自动按声明类（`method_meta::declaring_type_id`）调整传入对象的子对象地址。
+- `q.method_by_name(const char* name)` / `m.method<T>(name)` → `const method_meta*`：**按名查找**（含基类，先查本类型再沿基类向上）。当存在同名重载时，**返回首个注册的同名方法**，不按实参类型挑选重载。未找到、`name` 为空或视图无效时返回 `nullptr`，**不上报错误**。
+- `q.find_overload(const char* name, const int* given_ids, size_t n_args)` → `const method_meta*`：按给定参数类型 `type_id` 列表（元素为去 cv、去引用后的类型 id）匹配重载；找不到匹配重载返回 `nullptr`。
+- `q.try_invoke<R>(obj, name, args...)` / `q.invoke<R>(obj, name, args...)` / `q.invoke_into(out, obj, name, args...)`：按**实参精确类型**（去除 cv 与引用后）和参数个数在重载之间匹配，重载之间遵循注册先后顺序（同名且参数完全相同的重载先注册先命中）。
 
-| 接口 | 返回与行为 |
+### 直接按已拿到的 `method_meta*` 调用（省去每次按名匹配重载）
+
+当通过 `method_by_name` 或遍历（`method_ptr(i)` / `method(i)` / `method_view`）已经拿到了具体的 `const method_meta*` 句柄时，可以用下面的接口直接调用该记录，**省去每次按方法名查找与匹配重载**（调用参数须与该记录签名一致，见下方注意事项）。即使记录属于基类，接口也会按记录中的声明类信息自动调整传入对象的子对象地址。
+
+| 接口（`q` 为 `query_view`，`m` 为 `manager`） | 返回与行为 |
 |------|------------|
-| `m.invoke_method(out, obj, m_ptr, args...)` / `q.invoke_method_into(out, obj_ptr, m_ptr, args...)` | 返回 `operating_message`；把值返回写入 `out` 或把引用目标值拷入 `out`；失败返回 `method_not_found` / `null_pointer` / `type_mismatch` 等并上报 |
-| `m.invoke_method_void(obj, m_ptr, args...)` / `q.invoke_method_void(obj_ptr, m_ptr, args...)` | 返回 `operating_message`；直接调用该方法并忽略返回值（`m_ptr` 为 `nullptr` 返回 `method_not_found`，非静态方法对象为空返回 `null_pointer`） |
-| `m.try_invoke_method<R = void>(obj, m_ptr, args...)` / `q.try_invoke_method<R = void>(obj_ptr, m_ptr, args...)` | 软失败、不上报；返回类型形式与 `try_invoke<R>` 完全相同（`void` → `bool`、`T&` → `T*`、`const T&` → `const T*`、其它 → `std::optional<R>`）；`m_ptr` 为 `nullptr` 或对象类型不属于该方法声明类型的继承链时返回失败值 |
+| `q.invoke_method_into<R>(R& out, void* obj, const method_meta* m_ptr, Args&&... args)` / `m.invoke_method(R& out, T& obj, const method_meta* m_ptr, Args&&... args)`（模板均带 `noexcept`） | 返回 `operating_message`。把值返回写入 `out`；若记录是引用返回，把引用指向的值拷入 `out`。`R` 必须是非引用值类型（不能是引用类型或 `void`，`static_assert` 约束）。失败返回并上报：`m_ptr == nullptr` → `om_err_reflect_method_not_found`；非静态方法 `obj`/`obj_ptr` 为空 → `om_err_null_pointer`；`R` 与该记录返回类型不兼容、或对象地址无法换算到声明类子对象 → `om_err_type_mismatch`。**失败时不修改 `out`** |
+| `q.invoke_method_void(void* obj, const method_meta* m_ptr, Args&&... args)` / `m.invoke_method_void(T& obj, const method_meta* m_ptr, Args&&... args)` | 返回 `operating_message`（`noexcept`）。直接调用该方法并忽略其返回值（`void` 返回与有返回值的方法记录都适用）。失败返回并上报：`m_ptr == nullptr` → `om_err_reflect_method_not_found`；非静态方法 `obj`/`obj_ptr` 为空 → `om_err_null_pointer`；子对象地址换算失败 → `om_err_type_mismatch` |
+| `q.try_invoke_method<R = void>(void* obj, const method_meta* m_ptr, Args&&... args)` / `m.try_invoke_method<R = void>(T& obj, const method_meta* m_ptr, Args&&... args)` | 软失败、**不上报**，`noexcept`。返回类型形式与 `try_invoke<R>` 相同：默认 `R = void` 返回 `bool`（成功执行返回 `true`）；`R = T&` 返回 `T*`；`R = const T&` 返回 `const T*`；其它非引用值类型 `R` 返回 `std::optional<R>`。`m_ptr` 为 `nullptr`、非静态方法对象为空、对象不属于该记录声明类的继承链、或 `R` 与返回类型不兼容时返回对应失败值 |
 
-> 对引用返回的记录，`try_invoke_method` 同样遵循 const 保护：`method_meta` 指向 `const T&` 返回时，`R` 用 `const T&` 可取到指针，用 `T&` 返回 `nullptr`。
+注意事项：
+
+- **实参必须与记录匹配**：按 `const method_meta*` 调用时**不再按实参类型匹配重载，也不校验实参个数与类型**。调用方必须保证 `args...` 的个数和类型与该记录的 `arg_count`、形参类型一致（以去 cv、去引用后的类型对应；如 `const char*` 形参请传 `const char*` 变量，不要传字符串字面量数组）。
+- **对象参数形式**：`q.invoke_method_into` / `q.invoke_method_void` / `q.try_invoke_method` 的 `obj`（指针参数）应传入指向**查询视图所属类型 `T` 的对象**的指针（方法声明在基类时会自动完成子对象换算）；`m.invoke_method` 等 `manager` 接口的 `obj` 传 `T&` 左值引用（内部取 `&obj`）。静态方法记录（`m_ptr->is_static == true`）的 `obj` 指针参数可传 `nullptr`。
+- **记录句柄有效期**：`const method_meta*` 在对应记录不被删除的前提下保持稳定；执行 `remove_method` 等删除操作后，后续记录的下标会前移，请重新获取 `m_ptr`。
+- **引用返回的 const 保护**：`try_invoke_method` 对引用返回同样遵循 const 保护——`method_meta` 指向 `const T&` 返回时，`R` 用 `const T&` 可取到指针，用 `T&` 返回 `nullptr`。
+
+示例（先用 `method_by_name` 取一次句柄，再多次直接调用）：
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Calc
+{
+    int factor = 3;
+    int apply(int v) const { return v * factor; }
+};
+
+int main()
+{
+    reflect::manager m;
+    m.add_type<Calc>();
+    m.add_method<&Calc::apply>("apply");
+
+    Calc calc;
+    const reflect::method_meta* m_ptr = m.get<Calc>().method_by_name("apply");
+    if (m_ptr == nullptr) { return 1; }
+
+    int out = 0;
+    operating_message om1 = m.get<Calc>().invoke_method_into(out, &calc, m_ptr, 5); // out == 15
+    operating_message om2 = m.invoke_method(out, calc, m_ptr, 7);                  // out == 21
+    return (om1.ok() && om2.ok() && out == 21) ? 0 : 2;
+}
+```
 
 ## 6. 枚举注册与查询
 
@@ -348,8 +491,8 @@ int main()
 - `m.add_base<D, B>()`：要求 `D`、`B` 均已注册（未注册返回 `om_err_reflect_type_not_found`）且 `D*` 可隐式转 `B*`（public 继承，含 public 虚继承）。私有/保护继承用 `m.add_base_with_adjuster<D, B>(adjust_fn)`（`adjust_fn` 签名为 `void* (*)(void*) noexcept`），固定偏移场景用 `m.add_base_with_offset<D, B>(offset)`。删除基类边用 `m.remove_base<D, B>()`。
 - 继承环（直接或间接形成环）返回失败 `operating_message`（`om_err_invalid_argument` 或 `om_err_reflect_duplicate`，以返回值为准），不会修改成环。
 - **按名查找含基类（沿已注册基类向上）**：
-  - `field_by_name` / `try_get_by_name` / `get_by_name` / `get_ptr`：派生类同名字段优先遮蔽基类；命中基类字段时自动计算带虚继承/多继承偏移调整的准确字段地址。
-  - `method_by_name` / `find_overload` / `try_invoke` / `invoke` / `invoke_into`：沿基类向上找方法与同名重载，用基类调整后的子对象指针发起调用。
+  - `field_by_name` / `find_field` / `try_get_by_name` / `get_by_name` / `get_ptr`：派生类同名字段优先遮蔽基类；命中基类字段时自动计算带虚继承/多继承偏移调整的准确字段地址。（例外：`local_field_by_name` 只查本类型直接字段，不含基类。）
+  - `method_by_name` / `find_overload` / `try_invoke` / `invoke` / `invoke_into`：沿基类向上找方法与同名重载（`method_by_name` 取首个注册的同名方法；`try_invoke` / `invoke` 按实参精确类型匹配重载），用基类调整后的子对象指针发起调用。
   - `attribute_view` 的**按字段名重载**（`has_attr(name, key)`、`get_attr(name, key)`、`get_attr_as<V>(name, key)`）同样支持基类字段。
   - 递归向上深度受 `LCF_REFLECT_MAX_INHERITANCE_DEPTH`（默认 `128`）保护。
 - **下标遍历不含基类**：`field_count()`、`method_count()`、`field(i)`、`method(i)`、`field_ptr(i)`、`method_ptr(i)`、`field_view`（`m.get_fields<T>()`）、`method_view`（`m.get_methods<T>()`）、`try_get_at`/`get`、`compare_view`、`hash_view` 均只针对**本类型直接声明的字段/方法**（每个重载在 `method_count` 中各占一项）。序列化一个类的自有布局时直接用它们即可，不会把基类字段混进来或重复序列化。
@@ -367,7 +510,7 @@ int main()
 - 自定义构造/析构与转换注册：`m.set_construct_destruct<T>(create_fn, destroy_fn)` 配置 `construct_view` 使用的构造/析构入口（`construct_func` / `destruct_func`）；`m.add_convert<From, To>()`（要求 `is_convertible || is_constructible`，即 `From` 可隐式转 `To` 或 `To` 可用 `const From&` 构造；`manager` 上此重载要求源类型 `From` 已登记，底层 `storage` 会自动确保类型槽）；`m.add_convert<From, To>(void (*fn)(const void*, void*) noexcept)` 或 `m.add_convert<From, To>(void (*fn)(const From&, To*) noexcept)`（自定义函数指针）；`m.add_convert<From, To, Fn>()`（`template<auto Fn>` 编译期函数对象/函数指针，支持 `(const From&) -> To` 返回值形式或 `(const From&, To*)` 写出形式）。同一 `(From, To)` 目标类型只允许一个转换：重复注册相同 `To` 返回 `om_err_reflect_duplicate`（`convert_view` 按 `target_type_id` 匹配唯一转换）。
 - 类型生命周期：`m.retire_type<T>()`（标记退休，`type_meta::state = type_state::retired`，按名查找不再返回）、`m.purge_type<T>()`（清理类型元数据）。在类型仍被其他元数据引用/占用等忙碌情况下会返回 `om_err_reflect_busy`。
 
-改名与删除会自动同步按名查找关系（无需手工维护）；所有改名接口在目标新名已被本类型其他字段占用（或同名冲突）时返回 `om_err_reflect_duplicate`，在名非法时返回 `om_err_reflect_invalid_name`，在目标类型/字段/方法不存在时分别返回 `om_err_reflect_type_not_found` / `om_err_reflect_field_not_found` / `om_err_reflect_method_not_found`。
+改名与删除后，后续按名查找立即反映最新的名称与成员集合（无需调用方做额外维护）；所有改名接口在目标新名已被本类型其他字段占用（或同名冲突）时返回 `om_err_reflect_duplicate`，在名非法时返回 `om_err_reflect_invalid_name`，在目标类型/字段/方法不存在时分别返回 `om_err_reflect_type_not_found` / `om_err_reflect_field_not_found` / `om_err_reflect_method_not_found`。
 
 ## 9. 属性、字段标志与属性视图
 
@@ -385,7 +528,8 @@ int main()
 
 ### A. 纯查询 / 软指针接口：静默返回空值或失败标志，不上报
 
-- `field_ptr(i)` / `method_ptr(i)`（越界 `nullptr`）、`field_by_name(name)` / `method_by_name(name)`（未命中 `nullptr`）。
+- `field_ptr(i)` / `method_ptr(i)`（越界 `nullptr`）、`field_by_name(name)` / `local_field_by_name(name)` / `method_by_name(name)` / `find_overload(name, ids, n)`（未命中、名为空或视图无效返回 `nullptr`）。
+- `find_field(name)`（未命中、名为空或视图无效时返回 `resolved_field` 的 `valid() == false` / `meta == nullptr`；命中访问器字段时 `valid() == true` 但 `address(obj)` 为 `nullptr`）。
 - `find<T>()` / `find(name)`（`valid() == false` 的 `query_view`）。
 - `try_get_at<R>` / `try_get_by_name<R>` / `get_ptr`（失败 `nullptr`）。
 - `try_array_get` / `try_array_get_by_name` / `array_element_ptr` / `array_element_ptr_by_name`（失败 `nullptr`）。
@@ -409,7 +553,7 @@ int main()
 
 ### C. 修改/注册接口：返回 `operating_message`，一般经 `report_error` 上报
 
-所有 `add_*`、`remove_*`、`rename_*`、`rebind_*`、`set_field_*`、`add_enum` 等修改接口返回 `operating_message`：
+所有 `add_*`、`remove_*`、`rename_*`、`rebind_*`、`set_field_*`、`add_enum`、`reserve_fields`、`reserve_methods` 等修改/预留接口返回 `operating_message`：
 
 ```cpp
 #include "reflection/manager.hpp"
@@ -446,14 +590,14 @@ int main()
 | `om_err_reflect_method_not_found` | `remove_method`/`rename_method` 指定方法或签名不存在，`invoke` 未匹配到对应方法 |
 | `om_err_reflect_enum_not_found` | `remove_enum` 等指定枚举不存在 |
 | `om_err_reflect_duplicate` | 字段重名、类型名冲突、重复注册枚举/基类、新改名已被占用 |
-| `om_err_reflect_frozen` | 在 `freeze()` 后调用任何修改注册表的接口 |
-| `om_err_reflect_busy` | 类型仍被其他元数据引用等忙碌场景下执行退休/清理等操作 |
+| `om_err_reflect_frozen` | 在 `freeze()` 后调用任何修改注册表的接口，或调用 `reserve_fields` / `reserve_methods` 预留容量 |
+| `om_err_reflect_busy` | 类型仍被其他元数据引用等忙碌场景下执行退休/清理等操作，或对已退休类型调用 `reserve_fields` / `reserve_methods` |
 | `om_err_reflect_limit` | `add_aggregate_type` 聚合字段数超过 `REFLECT_MAX_FIELDS` 自动展开探测上限（显式字段/方法注册与方法参数个数不使用此限制） |
 | `om_err_reflect_invalid_name` | 传入空指针名或空串名 |
 | `om_err_reflect_aggregate_unsupported` | `add_aggregate_type` 聚合含位域、裸 C 数组成员、带数据基类（或无法绑定真实成员地址）时返回；**不登记类型、零残留** |
-| `om_err_invalid_argument` | 偏移超过 `PTRDIFF_MAX`（`max_field_offset`）、`field_type_id <= 0`、继承环、空枚举数组指针配非零 count、访问器空 `read_fn` 等 |
+| `om_err_invalid_argument` | 偏移超过 `PTRDIFF_MAX`、`field_type_id <= 0`、继承环、空枚举数组指针配非零 count、访问器空 `read_fn` 等 |
 | `om_err_unsupported_operation` | 调用不存在 `reflect_fields()` 的类型却调 `add_reflect_fields`、缺 `compare_view`/`hash_view` 所需操作表的非平凡字段比较/拷贝/哈希、`invoke_into` 返回类别不匹配或目标类型不可赋值等 |
-| `om_err_out_of_memory` | 元数据、参数类型表或索引扩容分配内存失败 |
+| `om_err_out_of_memory` | 元数据、参数类型表或索引扩容分配内存失败，或 `reserve_fields` / `reserve_methods` 容量预留分配失败 |
 | `om_err_type_mismatch` / `om_err_out_of_range` / `om_err_null_pointer` | 运行时类型不匹配、下标越界、对象或结果指针为空 |
 
 ## 11. 功能视图速查

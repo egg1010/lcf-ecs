@@ -24,30 +24,39 @@ Namespace `reflect`. This page lists the public metadata fields you read from qu
 Ways to obtain it:
 - `q.field_ptr(i)` / `fv.at(i)` returns `const field_meta*` (`nullptr` when out of range or invalid; never reports). Direct fields only.
 - `q.field(i)` / `fv[i]` returns `const field_meta&` (out of range reports `om_err_out_of_range` and returns a static fallback record).
-- `q.field_by_name(name)` / `m.field<T>(name)` returns `const field_meta*` (searches registered bases too; `nullptr` when not found, never reports).
+- `q.field_by_name(name)` / `m.field<T>(name)` returns `const field_meta*` (searches this type and registered bases, derived fields shadow base fields; `nullptr` on miss, null/empty name, or invalid view; never reports). **Returns metadata only, not a field address.**
+- `q.local_field_by_name(name)` returns `const field_meta*` (**direct fields of this type only, does not search bases**); `nullptr` on miss, null/empty name, or invalid view; never reports. Also metadata only.
+- `q.find_field(name)` / `q.get_ptr(obj, field_name)`: use these when you need the field's address inside an object (both include base fields). `q.get_ptr` returns `void*` (`const void*` for the `const` overload); `q.find_field` returns `resolved_field` (with the `meta` member and the `address(obj)` method). Accessor fields expose no address — these pointers / `address` return `nullptr`, so read/write them with `read_field` / `write_field`. See section 3.1 of [reflection — API and usage](reflection_usage.md) for details.
 
 | Public field / method | Type | Meaning |
 |-----------------------|------|---------|
 | `name` | `const char*` | Field name (interned in storage string pool) |
 | `offset` | `ptrdiff_t` | Byte offset relative to owning type subobject start (or base subobject when record came from a base; unused for accessor fields). For accurate addresses in inheritance hierarchies use `get_ptr`/`try_get_by_name`/`resolved_field::address` |
 | `type_id` | `int` | Field `type_id` (element `type_id` for arrays) |
-| `flags` | `uint8_t` | `field_flag_const` (`1u << 0`), `field_flag_private` (`1u << 1`) |
+| `flags` | `uint8_t` | `field_flag_const` (`1u << 0`), `field_flag_private` (`1u << 1`), `field_flag_accessor` (`1u << 2`, accessor flag; query via `has_accessor()`) |
 | `array_rank` | `uint32_t` | Array rank: `0` non-array; `>= 1` any-rank array (no 4D cap) |
 | `total_elements` | `size_t` | Total array elements (`0` for non-array) |
-| `extents` | `std::array<size_t, 4>` | First 4 dimension lengths (`extents[0..3]`) |
-| `ext_extents` | `dense<size_t>` | Extents from dimension index `4` upward (5th dimension onward); empty for rank `<= 4` |
-| `extent_at(dim)` | `size_t` | Extent of 0-based dimension `dim` (`0` when `dim >= array_rank`) |
+| `extent_at(dim)` | `size_t` | Extent of 0-based dimension `dim` (any rank); returns `0` when `dim >= array_rank` or field is non-array |
 | `element_stride` | `size_t` | Element byte stride (arrays) |
 | `trivially_copyable` | `bool` | Whether field (or element) is trivially copyable |
-| `read_accessor` / `write_accessor` | `field_read_func` / `field_write_func` | Accessor callbacks (`read_accessor != nullptr` marks an accessor field; null `write_accessor` means read-only) |
+| `read_accessor()` / `write_accessor()` | `field_read_func` / `field_write_func` | Accessor callback query methods (`nullptr` means non-accessor; null `write_accessor()` means read-only). Prefer `read_field` / `write_field` for normal reads/writes |
+| `attrs()` | `const dense<attr_entry>&` | Current attribute list of this field (read-only reference; `size() == 0` when empty; set via `set_field_attr`) |
+| `cold` | `field_cold_meta*` | Extended metadata block pointer (`nullptr` for plain scalar fields; `field_meta` itself is a 56-byte trivially copyable record — query extents/attributes/accessors via the methods above) |
 | `has_accessor()` | `bool` | Whether accessor field (read via `read_field`/`try_get_value`, write via `write_field`/`try_set_value`) |
 | `is_const()` / `is_private()` | `bool` | Flag queries |
 
-Use `attribute_view` (see `reflection_usage`) to read and write field attributes.
+Read and write field attributes with `set_field_attr` and `attribute_view` (see [reflection — API and usage](reflection_usage.md)); read-only inspection of stored entries is also available via `fm.attrs()` (each `attr_entry` has `key_hash` and `value` of type `void_any`).
 
 ## method_meta
 
-Ways to obtain it: `q.method_ptr(i)` (`nullptr` out of range, no report), `q.method(i)` (reports and returns fallback reference out of range), `q.method_by_name(name)` / `m.method<T>(name)` (searches bases; `nullptr` if missing), `q.find_overload(name, given_ids, n_args)` (exact parameter `type_id` match including bases).
+Ways to obtain it:
+
+- `q.method_ptr(i)` (or `mv.at(i)`) → `const method_meta*`: direct methods of this type only; `nullptr` when out of range or view is invalid; never reports.
+- `q.method(i)` → `const method_meta&`: out of range reports `om_err_out_of_range` and returns a static fallback reference.
+- `q.method_by_name(name)` / `m.method<T>(name)` → `const method_meta*`: searches this type then bases; when overloads share the name it **returns the first registered method with that name** rather than picking by argument types; `nullptr` on miss, null/empty name, or invalid view; never reports.
+- `q.find_overload(name, given_ids, n_args)` → `const method_meta*`: exact parameter `type_id` match (cv/references stripped) including bases; `nullptr` on a miss, never reports.
+
+Once you hold a `const method_meta*`, you can invoke it directly to skip per-call name lookup and overload matching: `q.invoke_method_into<R>(out, obj_ptr, m_ptr, args...)` / `m.invoke_method(out, obj, m_ptr, args...)` (`R` is a non-reference value type written into `out`), `invoke_method_void` (discards return value), and `try_invoke_method<R>` (soft failure, no report). Calling by record **does not check argument count or types**, so arguments must match that record's signature. See section 5 of [reflection — API and usage](reflection_usage.md) for parameters, return forms, and error codes.
 
 | Public query field | Type | Meaning |
 |--------------------|------|---------|
@@ -88,6 +97,7 @@ Query enums with `enum_view` from `m.get_enum<E>()`. Enums registered via `add_e
 |------|------|
 | Explicitly registered field count (`add_field` / `add_fields` / `add_field_raw` / `add_private_offsets`) | No fixed cap; bounded only by available memory |
 | Method count and overloads per name | No fixed cap; bounded only by available memory |
+| Field/method capacity reservation (`reserve_fields<T>(count)` / `reserve_methods<T>(count)`) | Call on `manager` or on the `storage` returned by `store()` to reserve capacity for at least `count` fields/methods of `T`; **does not change `field_count()` / `method_count()`**, and creates a type record for `T` first if `T` is not yet registered. Returns `om_err_reflect_frozen` when frozen and `om_err_out_of_memory` on allocation failure (see section 2 of [reflection — API and usage](reflection_usage.md)) |
 | Method parameter count | `arg_count` is `uint32_t` (no 255 limit). Parameter type-id array allocation failure returns `om_err_out_of_memory` |
 | `REFLECT_MAX_FIELDS` | Default `256`; any integer in `1..1024` (not restricted to powers of two); out-of-range values fail a `static_assert`. Only constrains auto-expansion in `add_aggregate_type<T>`, never explicit registration |
 | `LCF_REFLECT_MAX_INHERITANCE_DEPTH` | Default `128` (positive integer): maximum inheritance chain depth for name lookup, overload matching, and inheritance view walks |
@@ -100,7 +110,7 @@ Query enums with `enum_view` from `m.get_enum<E>()`. Enums registered via `add_e
 | Field | Type | Meaning |
 |-------|------|---------|
 | `name` | `const char*` | Field name |
-| `offset` | `size_t` | Byte offset (unsigned `size_t` input; values above `PTRDIFF_MAX` (`detail::max_field_offset`) rejected. Stored internally as `ptrdiff_t`, never truncated at 4 GiB) |
+| `offset` | `size_t` | Byte offset (unsigned `size_t` input; values above `PTRDIFF_MAX` are rejected with `om_err_invalid_argument`. Stored in the record as `ptrdiff_t`, never truncated at 4 GiB) |
 | `type_id` | `int` | Field `type_id` (must be `> 0`) |
 | `size` | `uint32_t` | Field byte size (recorded in `element_stride`) |
 | `trivially_copyable` | `bool` | Whether trivially copyable |

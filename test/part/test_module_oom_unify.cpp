@@ -4,10 +4,10 @@
 // 覆盖:
 //   1) 可恢复站点 (进程内, 注册钩子): layered acquire/acquire_sized 的 om& 与无 om
 //      重载、ring_buffer om& 构造重载 → 返回失败哨兵 + 写错误码, 不崩溃。
-//   2) 致命站点 (子进程): dense(普通/过对齐)、string_to_code、multi_block_bitmask、
-//      class_pool(data/bitmap)、ring_buffer 默认构造、漏斗本身 →
-//      注册钩子: 触发钩子 + 诊断含 [OOM]/out_of_memory/站点名 + 非零退出;
-//      注销钩子: 仍致命终止, 无钩子输出。
+//   2) OOM 站点非致命路径 (进程内 + Windows 子进程): dense(普通/过对齐)、string_to_code、
+//      multi_block_bitmask、class_pool(data/bitmap)、ring_buffer 默认构造、漏斗本身 →
+//      注册钩子: 触发钩子 + last_om_error 记录 out_of_memory + 正常返回退出码 0;
+//      注销钩子: 同样非致命返回, 不触发 legacy 钩子。
 // OOM 注入 (禁 sanitizer): 巨量请求 (SIZE_MAX 量级, nothrow new 必失败)、
 //   Job 提交上限 + 池填满 (string_to_code: 专用段分配必然失败)、
 //   Job 对象进程提交内存上限 (bitmask 34GB 请求 / class_pool bitmap 二段分配)。
@@ -44,7 +44,7 @@ constexpr size_t HUGE_REQ = static_cast<size_t>(1) << 62;
 #else
 #define LCF_TEST_ADDRESS_SANITIZER 0
 #endif
-// 非 Windows 平台不编译致命场景表, 该常量可能未被引用
+// 非 Windows 平台不编译 Job 内存上限场景, 该常量可能未被引用
 [[maybe_unused]] constexpr bool k_address_sanitizer = LCF_TEST_ADDRESS_SANITIZER != 0;
 
 // ==== 进程内可恢复测试用计数钩子 ====
@@ -72,17 +72,82 @@ void reset_hook_stats() noexcept
     g_saw_layered_sized = false;
 }
 
-#if defined(_WIN32)
-// ==== 子进程致命场景 ====
 struct alignas(64) payload64 { char data[64]; };
+
+int g_child_oom_hits = 0;
 
 void child_marker_hook(size_t requested_bytes, const char* name) noexcept
 {
+    ++g_child_oom_hits;
     std::fprintf(stderr, "HOOK_CALLED:%s:%zu\n", name ? name : "null", requested_bytes);
     std::fflush(stderr);
 }
 
-// Job 对象: 限制本进程提交内存, 使指定量级的 nothrow new 确定性失败
+bool child_oom_ok(bool with_hook, const char* expected_site) noexcept
+{
+    if (!last_om_error().om.is_code(om_err_out_of_memory)) return false;
+    if (with_hook && g_child_oom_hits == 0) return false;
+    if (expected_site != nullptr && (last_om_error().site.subject == nullptr || std::strcmp(last_om_error().site.subject, expected_site) != 0)) return false;
+    return true;
+}
+
+// 执行非 Job 内存注入的非致命 OOM 场景; 全部断言通过返回 0, 否则非零
+int run_common_oom_scenario(const char* name, bool with_hook) noexcept
+{
+    g_child_oom_hits = 0;
+    memory::set_oom_hook(with_hook ? &child_marker_hook : nullptr);
+
+    if (std::strcmp(name, "dense_plain") == 0)
+    {
+        dense<char> d(SIZE_MAX / 4);
+        if (d.size() != 0) { memory::set_oom_hook(nullptr); return 21; }
+        const bool ok = child_oom_ok(with_hook, "dense::allocate_data");
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 22;
+    }
+    if (std::strcmp(name, "dense_aligned") == 0)
+    {
+        dense<payload64> d(SIZE_MAX / 128);
+        if (d.size() != 0) { memory::set_oom_hook(nullptr); return 23; }
+        const bool ok = child_oom_ok(with_hook, "dense::allocate_data");
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 24;
+    }
+    if (std::strcmp(name, "cp_data") == 0)
+    {
+        class_pool<char> p(SIZE_MAX / 4);
+        const bool ok = child_oom_ok(with_hook, nullptr);  // class_pool OOM 可能由外层或池内层上报
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 25;
+    }
+    if (std::strcmp(name, "ring_fatal") == 0)
+    {
+        ring_buffer<char, HUGE_REQ> rb;
+        if (rb.size() != 0) { memory::set_oom_hook(nullptr); return 26; }
+        const bool ok = child_oom_ok(with_hook, "ring_buffer::ring_buffer");
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 27;
+    }
+    if (std::strcmp(name, "fatal_funnel") == 0)
+    {
+        memory::handle_oom(4096, "test::fatal_funnel");
+        const bool ok = child_oom_ok(with_hook, "test::fatal_funnel");
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 28;
+    }
+    if (std::strcmp(name, "recoverable") == 0)
+    {
+        const bool ok_ret = memory::handle_oom_recoverable(4096, "test::recoverable");
+        std::printf("RECOVERABLE_RETURNED:%d\n", ok_ret ? 1 : 0);
+        const bool ok = (!ok_ret) && child_oom_ok(with_hook, "test::recoverable");
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 29;
+    }
+    memory::set_oom_hook(nullptr);
+    return 2;
+}
+
+#if defined(_WIN32)
 void limit_process_memory(size_t bytes) noexcept
 {
     HANDLE job = CreateJobObjectA(nullptr, nullptr);
@@ -112,24 +177,21 @@ int child_main(const std::string& arg) noexcept
     if (colon == std::string::npos) return 2;
     const std::string name = arg.substr(0, colon);
     const std::string mode = arg.substr(colon + 1);
-    if (mode == "hook") memory::set_oom_hook(&child_marker_hook);
+    const bool with_hook = (mode == "hook");
 
-    if (name == "dense_plain")
+    // 非 Job 场景统一走共享非致命检查
+    if (name == "dense_plain" || name == "dense_aligned" || name == "cp_data"
+        || name == "ring_fatal" || name == "fatal_funnel" || name == "recoverable")
     {
-        // SIZE_MAX/4 字节: 不触发溢出 TRAP, nothrow new 必失败
-        dense<char> d(SIZE_MAX / 4);
+        return run_common_oom_scenario(name.c_str(), with_hook);
     }
-    else if (name == "dense_aligned")
+
+    g_child_oom_hits = 0;
+    memory::set_oom_hook(with_hook ? &child_marker_hook : nullptr);
+
+    if (name == "stc")
     {
-        // alignof(T)=64 > 默认 new 对齐 → 走 aligned nothrow new 分支
-        dense<payload64> d(SIZE_MAX / 128);
-    }
-    else if (name == "stc")
-    {
-        // Job 提交上限 256MB: 先建 2MiB 源串, 再用 8192 字节块把提交内存填到上限;
-        // 之后 >512KiB 的请求只能走专用段 → new_os_segment 的 OS 分配必然失败。
-        // 有钩子: 池可恢复返回空 → string_to_code::assign_heap 自身漏斗致命。
-        // 无钩子: 池的 new_os_segment 漏斗直接致命 (站点名见 fatal_scenario::site_nohook)。
+        // Job 提交上限 256MB 下非致命 OOM: 分配失败应触发 out_of_memory 而不终止
         limit_process_memory(size_t{256} << 20);
         std::string s(size_t{2} << 20, 'x');
         memory::layered_allocator& a = string_to_code::allocator();
@@ -137,53 +199,36 @@ int child_main(const std::string& arg) noexcept
         {
             if (a.acquire(8192) == nullptr)
             {
-                break;   // 已到提交上限: 之后的专用段分配必然失败
+                break;
             }
         }
         string_to_code::code_value v{utf8_view(s)};
+        (void)v;
+        const bool ok = last_om_error().om.is_code(om_err_out_of_memory) && (!with_hook || g_child_oom_hits > 0);
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 31;
     }
-    else if (name == "bitmask")
+    if (name == "bitmask")
     {
-        // uint32 块数上限 → alloc_overflow 请求 ~34GB; Job 上限确保确定性失败
         limit_process_memory(size_t{256} << 20);
         multi_block_bitmask m;
         m.set_bit(0, 0, 0);
-        m.reserve_blocks(0xFFFFFFFFu);   // 仅设置块数, 槽位为空不立即分配
-        m.set_bit(0, 1, 0);              // 首次溢出块分配 → alloc_overflow(0xFFFFFFFE)
+        m.reserve_blocks(0xFFFFFFFFu);
+        m.set_bit(0, 1, 0);
+        const bool ok = last_om_error().om.is_code(om_err_out_of_memory) && (!with_hook || g_child_oom_hits > 0);
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 32;
     }
-    else if (name == "cp_data")
+    if (name == "cp_bitmap")
     {
-        class_pool<char> p(SIZE_MAX / 4);
-    }
-    else if (name == "cp_bitmap")
-    {
-        // Job 上限 256MB: data 230MB 成功, 随后 bitmap 28.75MB 提交失败
-        // (230 + 28.75 > 256, 与基线占用无关; data 成功要求基线 < 26MB)
         limit_process_memory(size_t{256} << 20);
         class_pool<char> p(230u << 20);
+        const bool ok = last_om_error().om.is_code(om_err_out_of_memory) && (!with_hook || g_child_oom_hits > 0);
+        memory::set_oom_hook(nullptr);
+        return ok ? 0 : 33;
     }
-    else if (name == "ring_fatal")
-    {
-        ring_buffer<char, HUGE_REQ> rb;
-    }
-    else if (name == "fatal_funnel")
-    {
-        memory::handle_oom(4096, "test::fatal_funnel");
-    }
-    else if (name == "recoverable")
-    {
-        const bool ok = memory::handle_oom_recoverable(4096, "test::recoverable");
-        std::printf("RECOVERABLE_RETURNED:%d\n", ok ? 1 : 0);
-        return ok ? 1 : 0;
-    }
-    else
-    {
-        return 2;
-    }
-    // 致命场景若未终止则视为注入失败 (父进程断言非零退出会捕获)
-    std::fprintf(stderr, "NO_ABORT\n");
-    std::fflush(stderr);
-    return 0;
+    memory::set_oom_hook(nullptr);
+    return 2;
 }
 
 // ==== 父进程: 子进程驱动 ====
@@ -316,20 +361,22 @@ void test_recoverable_inproc()
     t_check("注销钩子后正常分配可用", q != nullptr);
 }
 
-#if defined(_WIN32)
-// ==== 第 2 节: 致命站点 (子进程) ====
-struct fatal_scenario
-{
-    const char* name;
-    const char* site;              // hook 模式期望的站点名
-    bool recoverable;   // true: 有钩子时应返回 false 而非终止
-    const char* site_nohook = nullptr;   // nohook 模式期望的站点名 (nullptr = 同 site)
-};
-
 void test_fatal_subprocess()
 {
-    t_section(2, "致命站点: 诊断 + 错误码 + 钩子 + 终止 (子进程)");
+    t_section(2, "非致命 OOM 场景: 进程内全量 + Windows 子进程隔离验证");
+    // 跨平台进程内验证非 Job 场景
+    const char* names[] = {"dense_plain", "dense_aligned", "cp_data", "ring_fatal", "fatal_funnel", "recoverable"};
+    for (const char* nm : names)
+    {
+        for (const bool wh : {false, true})
+        {
+            const std::string label = std::string(nm) + (wh ? " 有钩子非致命" : " 无钩子非致命");
+            t_check(label.c_str(), run_common_oom_scenario(nm, wh) == 0);
+        }
+    }
+    memory::set_oom_hook(nullptr);
 
+#if defined(_WIN32)
     char exe_buf[MAX_PATH] = {};
     const DWORD n = GetModuleFileNameA(nullptr, exe_buf, MAX_PATH);
     if (!t_check("取得自身可执行路径", n != 0 && n < MAX_PATH)) return;
@@ -338,70 +385,44 @@ void test_fatal_subprocess()
     char tmp_buf[MAX_PATH] = {};
     GetTempPathA(MAX_PATH, tmp_buf);
     const std::string dir = std::string(tmp_buf) + "fix3-oom-core";
-    CreateDirectoryA(dir.c_str(), nullptr);   // 已存在则忽略
+    CreateDirectoryA(dir.c_str(), nullptr);
 
-    static const fatal_scenario scenarios[] = {
-        { "dense_plain",   "dense::allocate_data",                  false },
-        { "dense_aligned", "dense::allocate_data",                  false },
-        { "stc",           "string_to_code::assign_heap",           false, "list_memory_pool::new_os_segment" },
-        { "bitmask",       "multi_block_bitmask::alloc_overflow",   false },
-        { "cp_data",       "class_pool::allocate_data",             false },
-        { "cp_bitmap",     "class_pool::allocate_bitmap",           false },
-        { "ring_fatal",    "ring_buffer::ring_buffer",              false },
-        { "fatal_funnel",  "test::fatal_funnel",                    false },
-        { "recoverable",   "test::recoverable",                     true  },
+    static const char* const win_scenarios[] = {
+        "dense_plain", "dense_aligned", "stc", "bitmask", "cp_data", "cp_bitmap", "ring_fatal", "fatal_funnel", "recoverable"
     };
-
-    for (const fatal_scenario& s : scenarios)
+    for (const char* sc_name : win_scenarios)
     {
-        // cp_bitmap 用 Job 提交上限做二段分配 (data 230MB 成功 → bitmap 28.75MB 失败)，
-        // 依赖进程基线占用 < 26MB。ASan 运行时基线远超此值，data 段会先于 bitmap 段失败，
-        // 注入手法与 sanitizer 不兼容 (见文件头「OOM 注入 禁 sanitizer」)，故 ASan 下跳过。
         if (k_address_sanitizer &&
-            (std::strcmp(s.name, "cp_bitmap") == 0 || std::strcmp(s.name, "stc") == 0))
+            (std::strcmp(sc_name, "cp_bitmap") == 0 || std::strcmp(sc_name, "stc") == 0))
         {
-            std::printf("      [%s 跳过: ASan 基线占用使 Job 提交上限注入失效]\n", s.name);
+            std::printf("      [%s 跳过: ASan 基线占用使 Job 提交上限注入失效]\n", sc_name);
             continue;
         }
-        for (const char* mode : { "hook", "nohook" })
+        for (const char* mode : {"hook", "nohook"})
         {
             const bool with_hook = std::strcmp(mode, "hook") == 0;
-            const std::string label = std::string(s.name) + "/" + mode;
-            const std::string scenario = std::string(s.name) + ":" + mode;
-            const std::string logpath = dir + "\\" + s.name + "_" + mode + ".log";
+            const std::string label = std::string(sc_name) + "/" + mode;
+            const std::string scenario = std::string(sc_name) + ":" + mode;
+            const std::string logpath = dir + "\\" + sc_name + "_" + mode + ".log";
             const child_run r = spawn_child(exe, scenario, logpath);
             if (!t_check((label + " 子进程启动").c_str(), r.launched)) continue;
-            std::printf("      [%s exit=%lu%s]\n", label.c_str(), r.code,
-                        r.hung ? " HUNG" : "");
-
-            if (s.recoverable && with_hook)
+            t_check((label + " 非致命正常退出码 0 不超时").c_str(), r.code == 0 && !r.hung);
+            if (std::strcmp(sc_name, "recoverable") == 0)
             {
-                t_check((label + " 返回 false 退出 0").c_str(),
-                        r.code == 0 && has(r.out, "RECOVERABLE_RETURNED:0"));
-                t_check((label + " 钩子触发").c_str(),
-                        has(r.out, "HOOK_CALLED:test::recoverable"));
-                t_check((label + " 无致命诊断").c_str(), !has(r.out, "[OOM]"));
-                continue;
+                t_check((label + " 打印 RECOVERABLE_RETURNED:0").c_str(), has(r.out, "RECOVERABLE_RETURNED:0"));
             }
-            t_check((label + " 致命终止 (非零退出)").c_str(), r.code != 0 && !r.hung);
-            t_check((label + " 诊断含 [OOM]").c_str(), has(r.out, "[OOM]"));
-            t_check((label + " 诊断含 out_of_memory").c_str(), has(r.out, "out_of_memory"));
-            // 无钩子时池自身的可恢复站点会先致命 (站点名不同), 见 fatal_scenario::site_nohook
-            const char* expected_site = (!with_hook && s.site_nohook != nullptr) ? s.site_nohook : s.site;
-            t_check((label + " 诊断含站点名").c_str(), has(r.out, expected_site));
             if (with_hook)
             {
-                const std::string marker = std::string("HOOK_CALLED:") + s.site;
-                t_check((label + " 致命前触发钩子").c_str(), has(r.out, marker.c_str()));
+                t_check((label + " 子进程触发钩子标记").c_str(), has(r.out, "HOOK_CALLED:"));
             }
             else
             {
-                t_check((label + " 注销钩子无钩子输出").c_str(), !has(r.out, "HOOK_CALLED:"));
+                t_check((label + " 无钩子模式无 HOOK_CALLED 标记").c_str(), !has(r.out, "HOOK_CALLED:"));
             }
         }
     }
-}
 #endif
+}
 
 } // namespace
 
@@ -416,10 +437,6 @@ int main(int argc, char** argv)
 
     t_begin("test_module_oom_unify — part 核心容器 OOM 统一回归");
     test_recoverable_inproc();
-#if defined(_WIN32)
     test_fatal_subprocess();
-#else
-    std::printf("  [第2节 致命站点子进程测试仅 Windows 运行: POSIX 子进程驱动待移植]\n");
-#endif
     return t_end("oom_unify ");
 }

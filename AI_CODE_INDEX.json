@@ -3,7 +3,7 @@
   "title": "lcf-ecs 代码文件索引（给 AI 看）",
   "description": "项目代码与文档文件索引：按系列列出文件路径与作用说明，供 AI 快速定位模块",
   "root": ".",
-  "file_count": 364,
+  "file_count": 369,
   "series": [
     {
       "id": "config",
@@ -187,7 +187,7 @@
         },
         {
           "path": "include/part/stable_array.hpp",
-          "description": "稳定数组 stable_array"
+          "description": "stable_array.hpp：分块地址稳定数组容器（倍增批量分块分配、reserve 预留与 ensure 按需构造）"
         },
         {
           "path": "include/part/string_to_code.hpp",
@@ -419,7 +419,7 @@
         },
         {
           "path": "include/reflection/base/foundation.hpp",
-          "description": "反射基础定义：reflect_* 错误码与 error_name/error_desc 包装、字段/方法标志常量、offset_desc 与成员偏移计算工具"
+          "description": "foundation.hpp：反射基础定义、字符串哈希索引（16B 桶 tag/idp 编码、tombstone 复用、免扩容清空、单次哈希插入）与偏移工具"
         },
         {
           "path": "include/reflection/base/invoke.hpp",
@@ -427,7 +427,7 @@
         },
         {
           "path": "include/reflection/base/meta.hpp",
-          "description": "反射元数据结构（field_meta 支持任意维数组宽度 size_t/ptrdiff_t、ext_extents、accessor 读写回调；method_meta uint32_t arg_count、return_kind/return_is_const/declaring_type_id；type_meta 含 field_names/method_names O(1) 索引与 resolved_field 扁平定位）"
+          "description": "meta.hpp：字段/方法/类型元数据结构（88B method_meta、144B field_meta、24B 扁平字段条目）、直调调用器类型与字段槽遍历缓存"
         },
         {
           "path": "include/reflection/base/type_ops.hpp",
@@ -435,15 +435,15 @@
         },
         {
           "path": "include/reflection/core/query.hpp",
-          "description": "反射查询视图 query_view 与枚举视图 enum_view：继承可见与本地哈希 O(1) 查找、find_field/resolved_field 缓存寻址、访问器字段值读写、引用返回 const 正确调用、非 abort 上报与 try_* 软失败接口"
+          "description": "query.hpp：反射查询视图（继承可见扁平字段偏移寻址、本类哈希直查、同名重载链保序解析、引用返回与直写直调）"
         },
         {
           "path": "include/reflection/core/storage.hpp",
-          "description": "反射底层存储 storage：字符串驻留池去重、字段/方法 O(1) 名称索引、事务性注册与回滚、任意维 span 数组与访问器字段注册、lambda 方法与自定义转换、枚举增量合并、无参数个数/显式字段数上限、全部写接口返回 om 上报"
+          "description": "storage.hpp：反射底层注册存储、页式 Arena 字符串驻留池、哈希索引维护、O(1) 重载链尾插与本地版本号失效管理"
         },
         {
           "path": "include/reflection/manager.hpp",
-          "description": "反射高层门面 manager：类型/字段/数组/访问器/方法(lambda)/枚举(增量合并)/继承/转换注册与改删改冻、跨基类 this 偏移调整的方法调用与 invoke_method 直调、compare/hash/construct/convert/inheritance 等视图"
+          "description": "manager.hpp：反射高层管理器（类型/字段/方法/枚举/继承注册、reserve_fields/reserve_methods 预留、句柄直调与视图入口）"
         },
         {
           "path": "include/reflection/ops/views.hpp",
@@ -932,6 +932,10 @@
           "description": "test_module_reflection_ops_regression.cpp：模块功能测试"
         },
         {
+          "path": "test/reflection/test_module_reflection_perf_opt.cpp",
+          "description": "test_module_reflection_perf_opt.cpp：P0-P2 性能优化专项功能回归（哈希桶墓碑/预留、缓存按类型失效、重载链保序、页式驻留池、直写直调）"
+        },
+        {
           "path": "test/reflection/test_module_reflection_unlimited.cpp",
           "description": "test_module_reflection_unlimited.cpp：反射底层无上限字段/方法/参数、驻留名、继承可见与错误兜底功能测试"
         },
@@ -986,6 +990,22 @@
         {
           "path": "test/thread/test_perf_thread.cpp",
           "description": "thread 新架构性能测试：建表/绑定、单表与多表调度吞吐、并发扫描与覆盖吞吐基准"
+        },
+        {
+          "path": "test/reflection/test_module_type_id_slot.cpp",
+          "description": "type_id 原子槽跨 TU 静态初始化抢跑、幂等、16 线程并发 512 类型连续无空洞 ID 功能测试"
+        },
+        {
+          "path": "test/reflection/tid_slot_aux_tu.cpp",
+          "description": "test_module_type_id_slot 的跨 TU 伴随翻译单元（含 constructor(101) 最早启动与默认全局构造函数钩子）"
+        },
+        {
+          "path": "test/reflection/tid_slot_aux_types.hpp",
+          "description": "跨 TU type_id 测试共享测试类型声明头"
+        },
+        {
+          "path": "test/reflection/test_module_reflection_cold_meta.cpp",
+          "description": "field_meta 56B 冷数据外置任意维数组、删字段移位冷块一致性、属性访问器与生命周期功能测试"
         }
       ]
     },

@@ -129,7 +129,7 @@ struct ro_cyc
 };
 
 // ==== 子进程探针: 崩溃类行为 ====
-// 非平凡字段缺失 ops 时 destroy_fields 应 abort (而非静默跳过致泄漏)
+// 非平凡字段缺失 ops 时 destroy_fields 非致命上报 om_err_unsupported_operation
 static int probe_ro08()
 {
     reflect::type_meta m{};
@@ -152,8 +152,8 @@ static int probe_ro08()
     m.field_count = 1;
     alignas(8) char obj[8] = {};
     reflect::compare_view cv(&m);
-    cv.destroy_fields(obj);       // 期望 abort
-    return 0;                     // 修复生效时不可达
+    cv.destroy_fields(obj);       // 非致命上报并返回
+    return last_om_error().om.is_code(om_err_unsupported_operation) ? 0 : 92;
 }
 
 // 自指环 + 不可达目标 -> 深度上限终止 (而非栈溢出)
@@ -377,6 +377,7 @@ int main(int argc, char** argv)
         m.type_id = 999997;
         m.size = 16;
         m.align = 4;
+        reflect::field_cold_meta cold{};
         if (m.fields.ensure(1))
         {
             reflect::field_meta& fm = m.fields[0];
@@ -387,7 +388,8 @@ int main(int argc, char** argv)
             fm.array_rank = 1;
             fm.total_elements = 4;
             fm.element_stride = static_cast<uint32_t>(sizeof(int));
-            fm.extents[0] = 4;
+            cold.extents[0] = 4;
+            fm.cold = &cold;
             m.field_count = 1;
         }
         int a[4] = {1, 2, 3, 4};
@@ -404,13 +406,14 @@ int main(int argc, char** argv)
         t_check("数组 hash 相等一致", hv.hash(a) == hv.hash(e));
     }
 
-    t_section(8, "非平凡字段缺 ops -> destroy_fields abort (子进程)");
+    t_section(8, "非平凡字段缺 ops -> destroy_fields 非致命上报 (进程内 + 子进程)");
     {
+        t_check("非平凡字段缺 ops 进程内非致命并上报 unsupported_operation", probe_ro08() == 0);
 #if defined(_WIN32)
         const long code = spawn_probe("ro08", 15000);
-        t_check("子进程 abort (退出码非0)", code != 0 && code != 999);
+        t_check("子进程非致命正常退出码 0", code == 0);
 #else
-        t_check("子进程探针 (非Windows跳过)", true);
+        t_check("子进程探针 (非Windows跳过, 已跑进程内验证)", true);
 #endif
     }
 

@@ -14,7 +14,7 @@ A C++20 header-only library offering four modules — ECS, reflection, serializa
 |---|---|---|
 | ECS | 实体、组件存储、视图、分组 / entities, component storage, views, groups | `include/ecs/manager.hpp` |
 | 反射 / Reflection | 类型与字段注册、查询视图 / type and field registration, query views | `include/reflection/manager.hpp` |
-| 序列化 / Serialization | 对象与整存档读写，四种编码格式 / object and full-archive I/O in four formats | `include/serialization/manager.hpp` |
+| 序列化 / Serialization | 对象与整存档读写，三种编码格式（JSON、Protobuf、FlatBuffers） / object and full-archive I/O in three formats (JSON, Protobuf, FlatBuffers) | `include/serialization/manager.hpp` |
 | 多线程任务 / Multithreaded tasks | 顺序表、任务槽、软删除与覆盖、区间并行、异步结果与协程等待 / sequence tables, task slots, soft/hard removal and overwrite, range parallelism, async results, coroutine waiting | `include/thread/manager.hpp` |
 
 ## 使用 / Usage

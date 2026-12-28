@@ -332,7 +332,7 @@ int main()
         (void)m.set_field_attr<vec3>("px", "range", 100);
         (void)m.set_field_attr<vec3>("px", "range", 200);
         const reflect::field_meta* f = m.field<vec3>("px");
-        t_check("属性覆盖不追加", f != nullptr && f->attrs.size() == 1);
+        t_check("属性覆盖不追加", f != nullptr && f->attrs().size() == 1);
 
         (void)m.add_type<calc>();
         (void)m.add_field<calc>("base", &calc::base);

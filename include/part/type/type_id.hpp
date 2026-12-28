@@ -1,6 +1,5 @@
 #pragma once
 #include <atomic>
-#include <cassert>
 #include <cstring>
 #include <new>
 #include <string_view>
@@ -21,6 +20,30 @@ class type_id
 {
 private:
     inline static std::atomic<int> type_id_counter_{0};
+
+    // 每种 T 一个位于 .bss 的原子槽: 0=未分配, -1=分配中, >0=已发布的 type_id (进程期不可变)
+    // 槽本身就是返回值, 无指针间接读, 因此 relaxed 原子读写即可保证跨线程拿到唯一一致 ID
+    template<typename U>
+    inline static std::atomic<int> type_slot_{0};
+
+    // 冷路径: 抢占 0 -> -1 的线程独占 fetch_add (保证 ID 严格连续无空洞), 其余线程等待正 ID 发布
+    static LCF_NOINLINE int init_type_slot_slow(std::atomic<int>& s) noexcept
+    {
+        for (;;)
+        {
+            int expected = 0;
+            if (s.compare_exchange_weak(expected, -1, std::memory_order_relaxed, std::memory_order_relaxed))
+            {
+                const int id = type_id_counter_.fetch_add(1, std::memory_order_relaxed) + 1;
+                s.store(id, std::memory_order_relaxed);
+                return id;
+            }
+            int cur = expected;
+            while (cur < 0) { cur = s.load(std::memory_order_relaxed); }
+            if (cur > 0) { return cur; }
+            // cur == 0 为 weak CAS 伪失败, 回到循环重试
+        }
+    }
 
     // ---- 运行期名字注册表 ----
     // 编码为字节级单射 (长度 + 最多前 8 字节内容拼接), 非哈希;
@@ -100,8 +123,9 @@ public:
     [[nodiscard]] static LCF_FORCE_INLINE
     int get_type_id() noexcept
     {
-        static int id = type_id_counter_.fetch_add(1, std::memory_order_relaxed) + 1;
-        return id;
+        const int id = type_slot_<T>.load(std::memory_order_relaxed);
+        if (id > 0) [[likely]] { return id; }
+        return init_type_slot_slow(type_slot_<T>);
     }
 
     [[nodiscard]] static LCF_FORCE_INLINE

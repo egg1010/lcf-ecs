@@ -28,7 +28,7 @@ Namespace `reflect`. Provides type registration, field and method metadata queri
 - `m.has<T>()` → `bool`; `m.type_count()` → `size_t` (registered type count in this store).
 - `m.get<T>()` → `query_view` (**pure query** by `type_id`; returns `query_view` with `valid() == false` when unregistered — it does **not** auto-register types and reports no error).
 - `m.find(const char* type_name)` → `query_view` (**pure query** by registered name; returns `valid() == false` view on miss, no error reported).
-- `m.field<T>(name)` / `m.method<T>(name)` → `const field_meta*` / `const method_meta*` (include base members; `nullptr` on miss, no error reported).
+- `m.field<T>(name)` / `m.method<T>(name)` → `const field_meta*` / `const method_meta*` (include base members; metadata pointer only, no field address; `nullptr` on miss, null/empty name, or unregistered `T`, no error reported).
 - Call helpers on `manager`: `m.invoke<R>(out, obj, name, args...)` and `m.invoke_void(obj, name, args...)` return `operating_message` (`obj` is a non-const `T&`); `m.try_invoke<R>(obj, name, args...)` is soft-failing (`obj` deduced as `T&`; `R = U&` yields `U*`).
 
 ## 2. Type registration and the exact "unlimited" boundary
@@ -62,6 +62,58 @@ When auto-expansion cannot proceed, `add_aggregate_type` **never causes a hard c
 - **Non-aggregate types or non-default-constructible aggregates**: same as `add_type<T>()` — registers basic type info only (`field_count == 0`) and returns `ok` (success).
 
 The generated names `field_0`, `field_1`, ... do **not** match member variable names. Whenever code looks up fields by domain name (`field_by_name("hp")`), use explicit naming via `add_field` / `add_fields` / `reflect_fields`.
+
+### Reserving field and method capacity (`reserve_fields` / `reserve_methods`)
+
+Both interfaces have the signatures:
+
+```cpp
+template<typename T> operating_message reserve_fields(size_t count) noexcept;
+template<typename T> operating_message reserve_methods(size_t count) noexcept;
+```
+
+Call them either on a `reflect::manager` (`m.reserve_fields<T>(count)` / `m.reserve_methods<T>(count)`) or by their same-named counterparts on `reflect::storage` (e.g. `m.store().reserve_fields<T>(count)` or `reflect::global().reserve_methods<T>(count)`; `m.store()` returns the `storage&` owned by that `manager`).
+
+| Aspect | `reserve_fields<T>(count)` | `reserve_methods<T>(count)` |
+|--------|----------------------------|-----------------------------|
+| What is reserved | Reserves storage and index capacity for at least `count` fields of type `T` | Reserves storage and index capacity for at least `count` methods of type `T` |
+| Meaning of `count` | Target total field capacity (NOT "add `count` more fields on top of existing capacity"). Existing larger capacity is never shrunk | Target total method capacity (each overload counts as one method); existing larger capacity is never shrunk |
+| Effect on counts | **Does not change `field_count()`** and registers no fields; the range of `field(i)` iteration is unchanged | **Does not change `method_count()`** and registers no methods; the range of `method(i)` iteration is unchanged |
+| When `T` is not registered yet | Ensures a type record for `T` exists (type skeleton with `field_count() == 0`; afterwards `m.has<T>()` is `true`), so subsequent `add_field<T>` calls that require a registered type work directly | Ensures a type record for `T` exists (`method_count() == 0`), so subsequent method registrations work directly |
+| Subsequent registration | Registering up to the reserved number of fields avoids reallocations caused by insufficient capacity; reservation never adds fields by itself | Similarly reduces reallocations when registering methods afterwards; `count == 0` is valid (returns success and does not shrink capacity) |
+
+Return values and failure boundaries (always check `om.ok()`):
+
+| Result | Condition and boundary behavior |
+|--------|---------------------------------|
+| `ok() == true` (success) | Reservation succeeded (or existing capacity already satisfies `count`); stored field/method entries and counts are unchanged |
+| `om_err_reflect_frozen` | The storage is frozen (via `m.freeze()` or `freeze()` on that `storage`); reported and returned, capacity unchanged. Unfreeze with the corresponding `unfreeze()` before reserving again |
+| `om_err_out_of_memory` | Capacity memory allocation failed; reported and returned. Capacity reservation is best-effort allocation: failure does not remove already-registered fields/methods and does not change `field_count()`/`method_count()` to `count`. Capacity held before the call and any capacity successfully grown during this call is retained |
+| `om_err_reflect_busy` | `T` has been marked retired by `m.retire_type<T>()` (`type_state::retired`); reported and returned |
+
+Example:
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Item { int a = 0; int b = 0; float c = 0.0f; };
+
+int main()
+{
+    reflect::manager m;
+    operating_message r1 = m.reserve_fields<Item>(8);         // reserve capacity for at least 8 fields
+    operating_message r2 = m.store().reserve_methods<Item>(4); // reserve capacity for at least 4 methods via storage&
+    if (!r1.ok() || !r2.ok()) { return 1; }
+
+    // Counts are still 0 right after reservation, while the type record for Item exists
+    if (m.get<Item>().field_count() != 0 || !m.has<Item>()) { return 2; }
+
+    m.add_field<Item>("a", &Item::a);
+    m.add_field<Item>("b", &Item::b);
+    m.add_field<Item>("c", &Item::c);
+    return m.get<Item>().field_count() == 3 ? 0 : 3;
+}
+```
 
 ## 3. Field registration, private members, and tuple batches
 
@@ -110,7 +162,7 @@ int main()
 
 `add_fields<T>(tuple)` accepts a `std::tuple` of `std::pair{ "name", &T::field }` items and has no fixed item-count cap (bounded by memory). Batch calls register items one by one and merge their `operating_message` with `+=` (keeping the **first** failure status while continuing remaining items; already-registered items are **not** rolled back).
 
-## 3.1 Any-rank arrays, accessor fields, and flat field lookup
+## 3.1 Any-rank arrays, accessor fields, and field lookup by name
 
 ### Any-rank arrays (no 4-dimension cap)
 
@@ -123,7 +175,7 @@ int main()
 | `array_rank(i)` / `array_rank_by_name(name)` | `uint32_t` | Rank (`0` for non-array) |
 | `array_total_elements(i)` / `array_total_elements_by_name(name)` | `size_t` | Product of extents (`0` for non-array) |
 | `array_element_stride(i)` / `array_element_stride_by_name(name)` | `size_t` | Element byte stride |
-| `array_extent(field_idx, dim)` / `array_extent_by_name(name, dim)` | `size_t` | Extent of 0-based dimension `dim` (`0` when `dim >= array_rank`; `fm.extent_at(dim)` reads `extents[0..3]` then `ext_extents`) |
+| `array_extent(field_idx, dim)` / `array_extent_by_name(name, dim)` | `size_t` | Extent of 0-based dimension `dim` (`0` when `dim >= array_rank`; `fm.extent_at(dim)` has the same meaning) |
 | `array_element_ptr(obj, field_idx, element_idx)` / `array_element_ptr_by_name` | `void*` / `const void*` | Flat element address (`element_idx` is `size_t`); `nullptr` out of range |
 | `try_array_get<T>` / `try_array_set<T>` (+ `*_by_name`) | `T*` / `bool` | Soft failure, no error report (`array_get`/`array_set` report + fallback) |
 
@@ -180,10 +232,70 @@ int main()
 
 > Accessor fields have no exposed raw address: `get_ptr` and the pointer `try_get_by_name` overloads return `nullptr` for `has_accessor()` fields. The `const void*` overload of `for_each_array_element` passes `const void*` to its callback (no `const_cast`).
 
-### Flat field resolution: `find_field` and `local_field_by_name`
+### Looking up fields by name: `field_by_name`, `local_field_by_name`, and `find_field`
 
-- `q.local_field_by_name(name)` → `const field_meta*`: looks only in **this type's direct fields** via O(1) hash index; `nullptr` on miss, no error report.
-- `q.find_field(name)` → `resolved_field`: resolves once into a cached base-adjustment path so repeated address computation on many objects skips recursive base walking. Members: `meta` (`const field_meta*`), `merged_offset` (`ptrdiff_t`), `steps` / `step_count` (`const detail::flat_base_step*` / `size_t`, cached in type metadata with its lifetime), `valid()` / `operator bool()` (`meta != nullptr`), and `address(obj)` (`void*` or `const void*`; returns `nullptr` for null `obj`, invalid result, or accessor fields).
+These `query_view` lookup methods take `const char* name`. Passing `name == nullptr`, an empty string `""`, or an invalid view (`valid() == false`) yields the empty result without reporting an error. They differ in **whether base-class fields are searched** and **whether they return a metadata pointer or an addressable result**:
+
+| Method (`query_view`) | Return type | Search scope and returned value |
+|-----------------------|-------------|---------------------------------|
+| `local_field_by_name(name)` | `const field_meta*` | Searches **only fields directly declared on this type** (does not look into base classes). Returns the `field_meta*` or `nullptr` on a miss; does not give a field address |
+| `field_by_name(name)` | `const field_meta*` | Searches **this type and its base classes** (this type first, then bases; a derived field with the same name shadows the base field). Returns `field_meta*` metadata only, not a field address; `nullptr` on a miss. `m.field<T>(name)` calls this |
+| `find_field(name)` | `resolved_field` | Searches **this type and base classes** (same name visibility as `field_by_name`), returning a `resolved_field` value from which `rf.address(obj)` gives the field's address inside an object |
+| `get_ptr(obj, field_name)` (plus a `const` overload) | `void*` / `const void*` | Finds by name (including base fields) and returns the field address directly; returns `nullptr` when `obj` is null, the field is not found, or the field is an accessor field (`has_accessor()`) |
+
+Usage notes:
+
+- **Metadata handle vs field address**: `local_field_by_name` and `field_by_name` return a `const field_meta*` handle — use it to inspect `name`, `type_id`, `is_const()`, `has_accessor()`, etc. To get the address of an ordinary field inside an object, use `get_ptr` or `find_field(name).address(obj)` (`address` already applies base-subobject adjustments needed by multiple/virtual inheritance).
+- **Accessor fields (`meta->has_accessor() == true`)**: `field_by_name` and `local_field_by_name` still return their `field_meta*`, but accessor fields expose no raw memory address — `get_ptr(obj, name)`, the pointer `try_get_by_name` overloads, and `rf.address(obj)` all return `nullptr`. Read them with `read_field` / `try_get_value` and write them with `write_field` / `try_set_value`.
+- **Lifetime of `resolved_field`**: `find_field` returns a `resolved_field` by value that you can pass around to resolve addresses on multiple objects of the same type while field metadata stays unchanged. After adding, removing, renaming, or rebinding fields (or changing bases) on the involved types, call `find_field` again to obtain a fresh `resolved_field`. The `meta` pointer itself follows the general metadata lifetime rule: appending fields does not move existing records, whereas removing or rebinding fields changes existing records.
+
+Public members of `resolved_field` (declared in `reflection/base/meta.hpp`):
+
+| `resolved_field` member | Type | Description |
+|------------------------|------|-------------|
+| `meta` | `const field_meta*` | Pointer to the field metadata record; `nullptr` when the field is not found (or `name` is invalid or the view is invalid). Non-null even when the hit is an accessor field |
+| `merged_offset` | `ptrdiff_t` | Merged byte-offset component (relative to the adjusted base subobject address; with base-subobject adjustments it is **not** the total offset from `obj`'s start address). Not usable for address access on accessor fields; use `address(obj)` instead of adding `merged_offset` by hand |
+| `valid()` / `explicit operator bool()` | `bool` | Whether a field was found (`meta != nullptr`); `if (rf.valid())` and `if (rf)` are equivalent |
+| `address(obj)` | `void*` when given `void*`; `const void*` when given `const void*` | Given the object's start address (an object of the `query_view`'s type), returns the field address inside that object (with base-subobject adjustment). Returns `nullptr` when `!rf.valid()` (`meta == nullptr`), `obj == nullptr`, or the field is an accessor field (`meta->has_accessor()`) |
+
+Example (`base_x` lives on base class `Base` and is addressed with `find_field`):
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Base { int base_x = 1; };
+struct Derived : Base { int own_y = 2; };
+
+int main()
+{
+    reflect::manager m;
+    m.add_type<Base>();
+    m.add_field<Base>("base_x", &Base::base_x);
+    m.add_type<Derived>();
+    m.add_base<Derived, Base>();
+    m.add_field<Derived>("own_y", &Derived::own_y);
+
+    reflect::query_view q = m.get<Derived>();
+    Derived obj;
+
+    // local_field_by_name checks direct fields only; field_by_name includes bases
+    const reflect::field_meta* local_own = q.local_field_by_name("own_y");
+    const reflect::field_meta* local_base = q.local_field_by_name("base_x"); // nullptr: base_x comes from Base
+    const reflect::field_meta* base_meta = q.field_by_name("base_x");        // non-null: field_by_name includes bases
+
+    auto rf = q.find_field("base_x");
+    if (rf.valid())
+    {
+        if (auto* p = static_cast<int*>(rf.address(&obj)); p != nullptr)
+        {
+            *p = 42;
+        }
+    }
+
+    return (local_own != nullptr && local_base == nullptr && base_meta != nullptr
+            && obj.base_x == 42) ? 0 : 1;
+}
+```
 
 ## 4. Methods: full cv/ref/noexcept qualifiers and reference returns
 
@@ -203,11 +315,11 @@ Member function pointers support **every combination** of cv (`none`, `const`, `
 
 ### Overload matching rules (read carefully)
 
-Reflection overload resolution matches on **name + parameter count + canonical parameter type ids (`remove_cv_t<remove_reference_t<T>>`) + return compatibility**:
+`try_invoke` / `invoke` / `invoke_into` and other name-based call interfaces match overloads by **exact argument type** (after removing cv-qualifiers and references) and parameter count, with **overloads ordered by registration order** (earlier registered compatible overloads win). Matching checks **name + parameter count + canonical parameter type ids (cv/ref stripped) + return compatibility**:
 
 - **No implicit numeric conversions**: an `int` argument does not match a `double` parameter.
 - **Array arguments (including string literals)** keep array types after canonicalization and do **not** match `const char*` / pointer parameters. Store the literal in a `const char* s = "...";` variable and pass `s`.
-- If two overloads share the same name and the exact same parameter list and differ only in cv/ref/noexcept (or return type), resolution does **not** filter by the object's const/ref category — **the first registered compatible overload wins**. Give differently-qualified overloads distinct registered names to avoid ambiguity.
+- If two overloads share the same name and the exact same parameter list and differ only in cv/ref/noexcept (or return type), overloads likewise match in **registration order** on the first compatible overload — resolution does **not** filter by the object's const/ref category. Give differently-qualified overloads distinct registered names to avoid ambiguity.
 - `&&`-qualified methods are invoked internally via `std::move(*self)` (right-value semantics, may consume state). Prefer `&` or unqualified versions when you do not want to move from the object.
 - `invoke_void` / `invoke_void_call` (and `R = void` calls) only match `void`-returning methods (`return_kind == method_return_void`), never methods returning a value.
 
@@ -228,6 +340,57 @@ Reflection overload resolution matches on **name + parameter count + canonical p
 - Duplicate detection: same name + identical lambda object bytes on the same type returns `om_err_reflect_duplicate`. Return types support `void`, values, and `T&`/`const T&` references (with `return_is_const` enforced).
 
 Invalid names (null or `""`) return `om_err_reflect_invalid_name`. Duplicate detection on compile-time `add_method<Fn>(name)` / `add_static_method<C, Fn>(name)`: registering the **exact same function pointer under the same name** on that type returns `om_err_reflect_duplicate` (matched by pointer bytes). Same name with different parameter signatures (overloads) coexists freely; the same function pointer under a different name also coexists. On `manager`, `add_field<T>` requires `T` to be registered first (else `om_err_reflect_type_not_found`). Always branch on `om.ok()`.
+
+### Method lookup and overload selection: `method_by_name` and `find_overload`
+
+- `q.method_by_name(const char* name)` / `m.method<T>(name)` → `const method_meta*`: **lookup by name** (searches this type first, then bases). When multiple overloads share the same name, it **returns the first registered method with that name**, without picking an overload by argument types. Returns `nullptr` on a miss, null/empty `name`, or an invalid view, and **does not report an error**.
+- `q.find_overload(const char* name, const int* given_ids, size_t n_args)` → `const method_meta*`: matches an overload given a list of parameter `type_id`s (elements are `type_id` values after removing cv and references). Returns `nullptr` if no overload matches.
+- `q.try_invoke<R>(obj, name, args...)` / `q.invoke<R>(obj, name, args...)` / `q.invoke_into(out, obj, name, args...)`: match overloads by **exact argument types** (after removing cv and references) and argument count, with **registration order semantics among overloads** (overloads with the same name and identical parameter lists resolve to the first registered match).
+
+### Invoking via an already-obtained `const method_meta*` (skipping per-call name/overload matching)
+
+Once you have obtained a concrete `const method_meta*` handle through `method_by_name` or iteration (`method_ptr(i)` / `method(i)` / `method_view`), you can invoke that record directly with the interfaces below and **skip name lookup and overload matching on every call** (the arguments must match that record's signature — see the notes below). Even when the record belongs to a base class, the interface adjusts the passed object's address to the declaring subobject.
+
+| Interface (`q` is `query_view`, `m` is `manager`) | Return value and behavior |
+|------|---------------------------|
+| `q.invoke_method_into<R>(R& out, void* obj, const method_meta* m_ptr, Args&&... args)` / `m.invoke_method(R& out, T& obj, const method_meta* m_ptr, Args&&... args)` (templates are `noexcept`) | Returns `operating_message`. Writes a value return into `out`; for a reference return, copies the referenced value into `out`. `R` must be a non-reference value type (neither a reference type nor `void`, enforced by `static_assert`). On failure it reports and returns: `m_ptr == nullptr` → `om_err_reflect_method_not_found`; null `obj`/`obj_ptr` for a non-static method → `om_err_null_pointer`; incompatible `R` for the record's return type, or failure to adjust to the declaring subobject → `om_err_type_mismatch`. **Failure does not modify `out`** |
+| `q.invoke_method_void(void* obj, const method_meta* m_ptr, Args&&... args)` / `m.invoke_method_void(T& obj, const method_meta* m_ptr, Args&&... args)` | Returns `operating_message` (`noexcept`). Invokes the method and discards its return value (works for both `void`-returning and value-returning records). Failure reports and returns: `m_ptr == nullptr` → `om_err_reflect_method_not_found`; null `obj`/`obj_ptr` for a non-static method → `om_err_null_pointer`; subobject address adjustment failure → `om_err_type_mismatch` |
+| `q.try_invoke_method<R = void>(void* obj, const method_meta* m_ptr, Args&&... args)` / `m.try_invoke_method<R = void>(T& obj, const method_meta* m_ptr, Args&&... args)` | Soft failure, **no error report**, `noexcept`. Return forms match `try_invoke<R>`: default `R = void` returns `bool` (`true` on successful execution); `R = T&` returns `T*`; `R = const T&` returns `const T*`; other non-reference value `R` returns `std::optional<R>`. Returns the failure value when `m_ptr` is `nullptr`, the object is null for a non-static method, the object does not belong to the declaring type's inheritance chain, or `R` is incompatible with the return type |
+
+Notes:
+
+- **Arguments must match the record**: invoking by `const method_meta*` **does not match overloads by argument types and does not check argument count or types**. The caller must ensure `args...` match the record's `arg_count` and parameter types (corresponding after removing cv and references — e.g. pass a `const char*` variable, not a string-literal array, to a `const char*` parameter).
+- **Object argument form**: pass the `obj` pointer of `q.invoke_method_into` / `q.invoke_method_void` / `q.try_invoke_method` as a pointer to **an object of the query view's type `T`** (base-class declaring types are adjusted automatically); `manager` interfaces such as `m.invoke_method` take `obj` as a `T&` lvalue reference (they pass `&obj` internally). For a static method record (`m_ptr->is_static == true`) the `obj` pointer argument may be `nullptr`.
+- **Record handle lifetime**: a `const method_meta*` stays valid as long as that record is not removed; after operations such as `remove_method` that remove records, later records shift indices, so re-obtain `m_ptr`.
+- **Const protection for reference returns**: `try_invoke_method` enforces the same const protection as `try_invoke` — when `method_meta` points to a `const T&` return, `R = const T&` yields a pointer and `R = T&` yields `nullptr`.
+
+Example (fetch `method_by_name` once, then call the handle repeatedly):
+
+```cpp
+#include "reflection/manager.hpp"
+
+struct Calc
+{
+    int factor = 3;
+    int apply(int v) const { return v * factor; }
+};
+
+int main()
+{
+    reflect::manager m;
+    m.add_type<Calc>();
+    m.add_method<&Calc::apply>("apply");
+
+    Calc calc;
+    const reflect::method_meta* m_ptr = m.get<Calc>().method_by_name("apply");
+    if (m_ptr == nullptr) { return 1; }
+
+    int out = 0;
+    operating_message om1 = m.get<Calc>().invoke_method_into(out, &calc, m_ptr, 5); // out == 15
+    operating_message om2 = m.invoke_method(out, calc, m_ptr, 7);                  // out == 21
+    return (om1.ok() && om2.ok() && out == 21) ? 0 : 2;
+}
+```
 
 ## 6. Enums and enums' runtime array overload
 
@@ -252,9 +415,9 @@ Rules (**incremental merge + batch-atomic conflict rejection**):
 
 - `m.add_base<D, B>()`: `D` and `B` must be registered (else `om_err_reflect_type_not_found`), and `D*` must be implicitly convertible to `B*` (public inheritance, including public virtual inheritance). Private/protected inheritance: use `m.add_base_with_adjuster<D, B>(void* (*adjust)(void*) noexcept)`. Fixed-offset layouts: `m.add_base_with_offset<D, B>(ptrdiff_t offset)`. Remove with `m.remove_base<D, B>()`.
 - Inheritance cycles return a failed `operating_message` (`om_err_invalid_argument`) without creating a cycle.
-- **Name-based lookup includes registered bases (hash-indexed on each type, walking bases upward)**:
-  - `field_by_name` / `try_get_by_name` / `get_by_name` / `get_ptr`: derived fields shadow base fields of the same name; addresses are adjusted through the inheritance chain (works with multiple and virtual inheritance via `adjust_fn`).
-  - `method_by_name` / `find_overload` / `try_invoke` / `invoke` / `invoke_into`: search methods and overloads up the base chain and call with the adjusted base subobject pointer.
+- **Name-based lookup includes registered bases (searches this type first, then walks registered bases upward)**:
+  - `field_by_name` / `find_field` / `try_get_by_name` / `get_by_name` / `get_ptr`: derived fields shadow base fields of the same name; addresses are adjusted through the inheritance chain (works with multiple and virtual inheritance via `adjust_fn`). (Exception: `local_field_by_name` searches only this type's direct fields, not bases.)
+  - `method_by_name` / `find_overload` / `try_invoke` / `invoke` / `invoke_into`: search methods and overloads up the base chain and call with the adjusted base subobject pointer (`method_by_name` returns the first registered method with that name; `try_invoke` / `invoke` match overloads by exact argument types in registration order).
   - `attribute_view` **by-field-name overloads** (`has_attr(name, key)`, `get_attr(name, key)`, `get_attr_as<V>(name, key)`) also find base-class fields.
   - Upward recursion depth is bounded by `LCF_REFLECT_MAX_INHERITANCE_DEPTH` (default `128`).
 - **Index-based iteration excludes bases**: `field_count()`, `method_count()`, `field(i)`, `method(i)`, `field_ptr(i)`, `method_ptr(i)`, `field_view` (`m.get_fields<T>()`), `method_view` (`m.get_methods<T>()`), `try_get_at`/`get`, `compare_view`, and `hash_view` cover **direct fields/methods of this type only** (each overload counts as one entry in `method_count`). For serializing a class's own layout, index iteration gives clean non-duplicated output.
@@ -272,7 +435,7 @@ All return `operating_message` and never abort:
 - Construct hooks & conversions: `m.set_construct_destruct<T>(create_fn, destroy_fn)` sets `construct_view` construction/destruction entries (`construct_func`/`destruct_func`); `m.add_convert<From, To>()` (`is_convertible || is_constructible`; on `manager` requires `From` already registered, while `storage` auto-ensures slots), function-pointer overloads `m.add_convert<From, To>(void (*fn)(const void*, void*) noexcept)` and `m.add_convert<From, To>(void (*fn)(const From&, To*) noexcept)`, and `m.add_convert<From, To, Fn>()` (`template<auto Fn>` compile-time callable, supporting either `(const From&) -> To` or `(const From&, To*)` form). Only one converter per `(From, To)` target type is allowed: registering a second converter for an already-registered `target_type_id` returns `om_err_reflect_duplicate`.
 - Type lifecycle: `m.retire_type<T>()` (sets `type_meta::state = type_state::retired` so name lookups skip it) and `m.purge_type<T>()` (removes type metadata). Returns `om_err_reflect_busy` when the type is still referenced/busy.
 
-Renames and removals update internal name-lookup tablees automatically (never maintain indexes by hand). Typical failures: target name already used → `om_err_reflect_duplicate`; invalid name → `om_err_reflect_invalid_name`; missing type/field/method → `om_err_reflect_type_not_found` / `om_err_reflect_field_not_found` / `om_err_reflect_method_not_found`.
+Renames and removals immediately take effect for subsequent name lookups (no extra bookkeeping calls are needed). Typical failures: target name already used → `om_err_reflect_duplicate`; invalid name → `om_err_reflect_invalid_name`; missing type/field/method → `om_err_reflect_type_not_found` / `om_err_reflect_field_not_found` / `om_err_reflect_method_not_found`.
 
 ## 9. Field attributes and flags
 
@@ -289,7 +452,8 @@ Every former terminating the program/trap path in reflection (out-of-range acces
 
 ### A. Pure queries & soft pointer APIs: return empty/null/false, no error reported
 
-- `field_ptr(i)` / `method_ptr(i)` (`nullptr` out of range), `field_by_name` / `method_by_name` (`nullptr` on miss).
+- `field_ptr(i)` / `method_ptr(i)` (`nullptr` out of range), `field_by_name(name)` / `local_field_by_name(name)` / `method_by_name(name)` / `find_overload(name, ids, n)` (`nullptr` on miss, null/empty name, or invalid view).
+- `find_field(name)` (returns a `resolved_field` with `valid() == false` / `meta == nullptr` on miss, null/empty name, or invalid view; for an accessor field `valid() == true` but `address(obj)` returns `nullptr`).
 - `find<T>()` / `find(name)` (`query_view` with `valid() == false`).
 - `try_get_at<R>` / `try_get_by_name<R>` / `get_ptr` (`nullptr` on failure).
 - `try_array_get` / `try_array_get_by_name` / `array_element_ptr` / `array_element_ptr_by_name` (`nullptr` on failure).
@@ -312,6 +476,8 @@ Every former terminating the program/trap path in reflection (out-of-range acces
 > `invoke<R>` fallback details: non-reference `R` returns a value `R{}` (must be default-constructible); reference `R` (`T&`/`const T&`) returns a reference to a static default-constructed `bare_t` (cv-stripped `T`) object (`bare_t` must be default-constructible). `try_invoke` never uses fallbacks (`nullptr`/`std::nullopt`/`false`). Static fallback objects may be shared across calls — test success via `try_*` return values or `om.ok()` on `invoke_into`/`invoke_void_call`, never by inspecting fallback object state.
 
 ### C. Registration/mutation APIs: return `operating_message`
+
+All registration and mutation interfaces — `add_*`, `remove_*`, `rename_*`, `rebind_*`, `set_field_*`, `add_enum`, `reserve_fields`, `reserve_methods`, etc. — return `operating_message`:
 
 ```cpp
 #include "reflection/manager.hpp"
@@ -352,14 +518,14 @@ Mutation failure paths report through the unified error channel (updating `last_
 | `om_err_reflect_method_not_found` | `remove_method` / `rename_method` with no matching signature, or `invoke` finding no overload |
 | `om_err_reflect_enum_not_found` | `remove_enum` on an unregistered enum |
 | `om_err_reflect_duplicate` | Duplicate field name, type-name clash, re-registering an existing enum/base, or rename target already taken |
-| `om_err_reflect_frozen` | Calling any registry-mutating API after `freeze()` |
-| `om_err_reflect_busy` | Retiring/purging/modifying a type that is still referenced or busy |
+| `om_err_reflect_frozen` | Calling any registry-mutating API after `freeze()`, or calling `reserve_fields` / `reserve_methods` |
+| `om_err_reflect_busy` | Retiring/purging/modifying a type that is still referenced or busy, or calling `reserve_fields` / `reserve_methods` on a retired type |
 | `om_err_reflect_limit` | `add_aggregate_type` aggregate field count exceeds `REFLECT_MAX_FIELDS` auto-expansion probe limit (never used for explicit field/method counts or parameter counts) |
 | `om_err_reflect_invalid_name` | Null or empty name string |
 | `om_err_reflect_aggregate_unsupported` | Returned by `add_aggregate_type` for bit-fields, raw C array members, or data-member bases (or unbindable member address); **registers nothing (zero residue)** |
-| `om_err_invalid_argument` | Offset above `PTRDIFF_MAX` (`max_field_offset`), `type_id` / `field_type_id <= 0`, inheritance cycle, `items == nullptr` with `count > 0`, or null accessor `read_fn` |
+| `om_err_invalid_argument` | Offset above `PTRDIFF_MAX`, `type_id` / `field_type_id <= 0`, inheritance cycle, `items == nullptr` with `count > 0`, or null accessor `read_fn` |
 | `om_err_unsupported_operation` | `add_reflect_fields` without `reflect_fields()`, `add_accessed_members` with an empty `reflect_access<T>`, `compare_view`/`hash_view` hitting a non-trivial field without an operation table, or non-assignable `invoke_into` target |
-| `om_err_out_of_memory` | Allocation failure while growing metadata, parameter tables, or indexes |
+| `om_err_out_of_memory` | Allocation failure while growing metadata, parameter tables, or indexes, or while allocating capacity in `reserve_fields` / `reserve_methods` |
 | `om_err_type_mismatch` / `om_err_out_of_range` / `om_err_null_pointer` | Runtime type mismatch, index out of range, null object/result pointer |
 
 ## 11. Helper views quick reference (non-aborting)

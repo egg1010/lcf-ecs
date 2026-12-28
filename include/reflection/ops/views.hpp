@@ -53,7 +53,7 @@ public:
             return false;
         }
         uint64_t kh = fnv1a_runtime(key);
-        const auto& attrs = meta_->fields[field_idx].attrs;
+        const auto& attrs = meta_->fields[field_idx].attrs();
         size_t n = attrs.size();
         for (size_t i = 0; i < n; ++i)
         {
@@ -77,10 +77,10 @@ public:
             return false;
         }
         uint64_t kh = fnv1a_runtime(key);
-        size_t n = f->attrs.size();
+        size_t n = f->attrs().size();
         for (size_t i = 0; i < n; ++i)
         {
-            if (f->attrs[i].key_hash == kh)
+            if (f->attrs()[i].key_hash == kh)
             {
                 return true;
             }
@@ -96,7 +96,7 @@ public:
             return nullptr;
         }
         uint64_t kh = fnv1a_runtime(key);
-        const auto& attrs = meta_->fields[field_idx].attrs;
+        const auto& attrs = meta_->fields[field_idx].attrs();
         size_t n = attrs.size();
         for (size_t i = 0; i < n; ++i)
         {
@@ -120,12 +120,12 @@ public:
             return nullptr;
         }
         uint64_t kh = fnv1a_runtime(key);
-        size_t n = f->attrs.size();
+        size_t n = f->attrs().size();
         for (size_t i = 0; i < n; ++i)
         {
-            if (f->attrs[i].key_hash == kh)
+            if (f->attrs()[i].key_hash == kh)
             {
-                return &f->attrs[i].value;
+                return &f->attrs()[i].value;
             }
         }
         return nullptr;
@@ -154,7 +154,7 @@ public:
         {
             return;
         }
-        const auto& attrs = meta_->fields[field_idx].attrs;
+        const auto& attrs = meta_->fields[field_idx].attrs();
         size_t n = attrs.size();
         for (size_t i = 0; i < n; ++i)
         {

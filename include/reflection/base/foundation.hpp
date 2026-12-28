@@ -260,12 +260,36 @@ LCF_FORCE_INLINE const M& offset_access(const void* obj, size_t offset) noexcept
 namespace reflect {
 namespace detail {
 
+// 紧凑 FNV-1a: 内联代码体积小, 短名可完全展开, 保证调用方全部内联无库函数调用
+// 短字符串无循环直线块哈希: 首/尾块两次非对齐读取 + 乘法混合, 仅约十余条指令 (只读 [p, p+n) 范围内字节)
+[[nodiscard]] LCF_FORCE_INLINE uint64_t name_hash_fast(const char* p, size_t n) noexcept
+{
+    if (n >= 8) [[likely]]
+    {
+        uint64_t a = 0, b = 0;
+        std::memcpy(&a, p, 8);
+        std::memcpy(&b, p + (n - 8), 8);
+        uint64_t h = (a * 0xD6E8FEB86659FD93ULL) ^ (b * 0x9E3779B97F4A7C15ULL) ^ static_cast<uint64_t>(n);
+        h ^= h >> 31;
+        h *= 0xFF51AFD7ED558CCDULL;
+        return h ^ (h >> 31);
+    }
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0; i < n; ++i)
+    {
+        h ^= static_cast<uint64_t>(static_cast<unsigned char>(p[i]));
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
+
+// 16 字节桶: name(8) + tag(4: 高16位长度, 低16位哈希高16段) + idp(4: 0空槽, 1墓碑, >=2时 type_id=idp-1)
+// bind 限制名字长 1..65534, 因此 tag 长度恒精确, 命中比对只做一次 tag 比较 + memcmp (无 strlen 分支)
 struct name_entry
 {
-    uint64_t hash{0};
     const char* name{nullptr};
-    uint32_t length{0};
-    int32_t type_id{-1};    // >=0 有效; -1 墓碑或空槽 (空槽 length == 0)
+    uint32_t tag{0};
+    uint32_t idp{0};
 };
 
 class name_index
@@ -303,85 +327,97 @@ public:
 
     ~name_index() noexcept { release(); }
 
-    // 绑定名字; 同名同 id 幂等返回 true, 同名异 id 返回 false, 内存不足返回 false
-    bool bind(std::string_view name, int type_id) noexcept
+    bool reserve(size_t expected_items) noexcept
     {
-        if (name.empty() || type_id <= 0) [[unlikely]]
-        {
-            return false;
-        }
-        if (table_ == nullptr || (size_ + tombstones_ + 1) * 10 >= cap_ * 7) [[unlikely]]
-        {
-            const size_t next_cap = (table_ == nullptr) ? 64 : cap_ * 2;
-            if (!rehash(next_cap))
-            {
-                return false;
-            }
-        }
-
-        const uint64_t h = fnv1a_runtime(name.data(), name.size());
-        const uint32_t len = static_cast<uint32_t>(name.size());
-        size_t slot = static_cast<size_t>(h) & (cap_ - 1);
-        size_t tomb = cap_;
-        size_t stop = cap_;
-        for (size_t probe = 0; probe < cap_; ++probe)
-        {
-            const name_entry& e = table_[slot];
-            if (e.length == 0)
-            {
-                stop = slot;
-                break;
-            }
-            if (e.type_id < 0)
-            {
-                if (tomb == cap_)
-                {
-                    tomb = slot;
-                }
-            }
-            else if (e.hash == h && e.length == len
-                     && std::memcmp(e.name, name.data(), len) == 0)
-            {
-                return e.type_id == type_id;
-            }
-            slot = (slot + 1) & (cap_ - 1);
-        }
-        (void)stop;
-
-        const size_t target = (tomb != cap_) ? tomb : slot;
-        name_entry& dst = table_[target];
-        if (dst.length != 0 && dst.type_id < 0)
-        {
-            --tombstones_;
-        }
-        dst.hash = h;
-        dst.name = name.data();
-        dst.length = len;
-        dst.type_id = type_id;
-        ++size_;
-        return true;
+        const size_t cap = next_pow2_(128, expected_items);
+        if (table_ != nullptr && cap <= cap_) { return true; }
+        return rehash(cap);
     }
 
-    // 改名; 新名被其他 id 占用返回 false, 失败时保留原名
+    // 单次哈希单次探测插入: 1=已插入, 0=同名已存在(未修改), -1=内存不足
+int insert_unique(std::string_view name, int type_id) noexcept
+{
+    if (name.empty() || name.size() >= 0xFFFFu || type_id <= 0) { return -1; }
+    if (table_ == nullptr || (size_ + tombstones_ + 1) * 8 >= cap_ * 5) [[unlikely]]
+    {
+        size_t next_cap = 128;
+        if (table_ != nullptr)
+        {
+            next_cap = next_pow2_(cap_ * 2, size_ + tombstones_ + 1);
+        }
+        if (!rehash(next_cap)) { return -1; }
+    }
+    const size_t len = name.size();
+    const uint64_t h = name_hash_fast(name.data(), len);
+    const uint32_t tag = make_tag(len, h);
+    size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+    size_t tomb = cap_;
+    for (size_t probe = 0; probe < cap_; ++probe)
+    {
+        const name_entry& e = table_[slot];
+        if (e.idp == 0) { break; }
+        if (e.idp == 1)
+        {
+            if (tomb == cap_) { tomb = slot; }
+        }
+        else if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0)
+        {
+            return 0;
+        }
+        slot = (slot + 1) & (cap_ - 1);
+    }
+    const size_t target = (tomb != cap_) ? tomb : slot;
+    if (table_[target].idp == 1) { --tombstones_; }
+    table_[target] = name_entry{name.data(), tag, static_cast<uint32_t>(type_id) + 1u};
+    ++size_;
+    return 1;
+}
+
+bool bind(std::string_view name, int type_id) noexcept
+{
+    if (name.empty() || name.size() >= 0xFFFFu || type_id <= 0) [[unlikely]] { return false; }
+    if (table_ == nullptr || (size_ + tombstones_ + 1) * 8 >= cap_ * 5) [[unlikely]]
+    {
+        size_t next_cap = 128;
+        if (table_ != nullptr)
+        {
+            next_cap = next_pow2_(cap_ * 2, size_ + tombstones_ + 1);
+        }
+        if (!rehash(next_cap)) { return false; }
+    }
+    const size_t len = name.size();
+    const uint64_t h = name_hash_fast(name.data(), len);
+    const uint32_t tag = make_tag(len, h);
+    size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+    size_t tomb = cap_;
+    for (size_t probe = 0; probe < cap_; ++probe)
+    {
+        const name_entry& e = table_[slot];
+        if (e.idp == 0) { break; }
+        if (e.idp == 1)
+        {
+            if (tomb == cap_) { tomb = slot; }
+        }
+        else if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0)
+        {
+            return static_cast<int>(e.idp - 1u) == type_id;
+        }
+        slot = (slot + 1) & (cap_ - 1);
+    }
+    const size_t target = (tomb != cap_) ? tomb : slot;
+    if (table_[target].idp == 1) { --tombstones_; }
+    table_[target] = name_entry{name.data(), tag, static_cast<uint32_t>(type_id) + 1u};
+    ++size_;
+    return true;
+}
+
     bool rebind(std::string_view old_name, std::string_view new_name, int type_id) noexcept
     {
-        if (old_name.empty() || new_name.empty() || type_id <= 0)
-        {
-            return false;
-        }
+        if (old_name.empty() || new_name.empty() || type_id <= 0) { return false; }
         const int occupied = resolve(new_name);
-        if (occupied >= 0 && occupied != type_id)
-        {
-            return false;
-        }
-        if (old_name == new_name)
-        {
-            return resolve(old_name) == type_id || bind(new_name, type_id);
-        }
-        if (!unbind(old_name))
-        {
-            return false;
-        }
+        if (occupied >= 0 && occupied != type_id) { return false; }
+        if (old_name == new_name) { return resolve(old_name) == type_id || bind(new_name, type_id); }
+        if (!unbind(old_name)) { return false; }
         if (!bind(new_name, type_id))
         {
             (void)bind(old_name, type_id);
@@ -390,45 +426,136 @@ public:
         return true;
     }
 
-    // 解绑; 槽位留墓碑以维持探测链
-    bool unbind(std::string_view name) noexcept
+LCF_FORCE_INLINE bool unbind(std::string_view name) noexcept
+{
+    if (table_ == nullptr || name.empty()) { return false; }
+    const size_t len = name.size();
+    const uint64_t h = name_hash_fast(name.data(), len);
+    const uint32_t tag = make_tag(len, h);
+    size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+    for (size_t probe = 0; probe < cap_; ++probe)
     {
-        name_entry* e = find_entry_mut(name);
-        if (e == nullptr || e->type_id < 0)
+        name_entry& e = table_[slot];
+        if (e.idp == 0) { return false; }
+        if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0)
         {
-            return false;
+            e.idp = 1;
+            e.tag = 0xFFFFFFFFu;
+            --size_;
+            ++tombstones_;
+            return true;
         }
-        e->type_id = -1;
-        --size_;
-        ++tombstones_;
-        return true;
+        slot = (slot + 1) & (cap_ - 1);
+    }
+    return false;
+}
+
+int resolve(std::string_view name) const noexcept
+{
+    if (table_ == nullptr || name.empty()) [[unlikely]] { return -1; }
+    const size_t len = name.size();
+    const uint64_t h = name_hash_fast(name.data(), len);
+    const uint32_t tag = make_tag(len, h);
+    size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+    for (;;)
+    {
+        const name_entry& e = table_[slot];
+        if (e.idp == 0) [[likely]] { return -1; }
+        if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0)
+        {
+            return static_cast<int>(e.idp - 1u);
+        }
+        slot = (slot + 1) & (cap_ - 1);
+    }
+}
+
+    // 单次哈希完成查重或插入: 命中已存在键返回原 type_id 且 slot_idx=SIZE_MAX;
+    // 未命中则在探测槽写入临时 name 指针与 new_id, 返回 new_id 并带出 slot_idx (调用方随后可改 e.name 为稳定池指针)
+int intern_or_insert(std::string_view name, int new_id, size_t& slot_idx) noexcept
+    {
+        slot_idx = static_cast<size_t>(-1);
+        if (name.empty() || name.size() >= 0xFFFFu || new_id <= 0) { return -1; }
+        if (table_ == nullptr || (size_ + tombstones_ + 1) * 8 >= cap_ * 5) [[unlikely]]
+        {
+            size_t next_cap = 128;
+            if (table_ != nullptr)
+            {
+                next_cap = next_pow2_(cap_ * 2, size_ + tombstones_ + 1);
+            }
+            if (!rehash(next_cap)) { return -1; }
+        }
+        const size_t len = name.size();
+        const uint64_t h = name_hash_fast(name.data(), len);
+        const uint32_t tag = make_tag(len, h);
+        size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+        size_t tomb = cap_;
+        for (size_t probe = 0; probe < cap_; ++probe)
+        {
+            const name_entry& e = table_[slot];
+            if (e.idp == 0) { break; }
+            if (e.idp == 1)
+            {
+                if (tomb == cap_) { tomb = slot; }
+            }
+            else if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0)
+            {
+                return static_cast<int>(e.idp - 1u);
+            }
+            slot = (slot + 1) & (cap_ - 1);
+        }
+        const size_t target = (tomb != cap_) ? tomb : slot;
+        if (table_[target].idp == 1) { --tombstones_; }
+        table_[target] = name_entry{name.data(), tag, static_cast<uint32_t>(new_id) + 1u};
+        ++size_;
+        slot_idx = target;
+        return new_id;
     }
 
-    // 查询; 未绑定返回 -1
-    [[nodiscard]] int resolve(std::string_view name) const noexcept
+    void set_entry_name(size_t slot_idx, const char* stable_ptr) noexcept
     {
-        const name_entry* e = find_entry(name);
-        return (e == nullptr || e->type_id < 0) ? -1 : e->type_id;
+        if (table_ != nullptr && slot_idx < cap_ && table_[slot_idx].idp >= 2) { table_[slot_idx].name = stable_ptr; }
     }
 
-    // 查找已绑定名字的字符串指针 (驻留池指针), 未找到返回 nullptr
-    [[nodiscard]] const char* find_name(std::string_view name) const noexcept
+    LCF_FORCE_INLINE const char* find_name(std::string_view name) const noexcept
     {
         const name_entry* e = find_entry(name);
-        return (e == nullptr || e->type_id < 0) ? nullptr : e->name;
+        return e != nullptr ? e->name : nullptr;
     }
 
     [[nodiscard]] size_t size() const noexcept { return size_; }
     [[nodiscard]] size_t capacity() const noexcept { return cap_; }
     [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
 
-    // 清空所有条目, 释放底层表 (下次 bind 时按需重建)
-    void clear() noexcept
+    void clear() noexcept { release(); }
+
+    // 清空条目但保留桶容量: 只清 idp 槽位 (0 堆分配), 下次 bind 复用桶数组
+    void clear_keep_capacity() noexcept
     {
-        release();
+        for (size_t i = 0; i < cap_; ++i) { table_[i].idp = 0; }
+        size_ = 0;
+        tombstones_ = 0;
     }
 
 private:
+    static size_t next_pow2_(size_t min_cap, size_t items) noexcept
+    {
+        const size_t need = (items * 8) / 5 + 16;
+        size_t cap = min_cap;
+        while (cap < need)
+        {
+            if (cap > (size_t{1} << 40)) { return min_cap; }
+            cap <<= 1;
+        }
+        return cap;
+    }
+
+static uint32_t make_tag(size_t len, uint64_t h) noexcept
+{
+    // 调用方保证 len < 0xFFFF 且非 0, 故 tag 高16位落在 1..0xFFFE (不等于空槽0也不等于墓碑0xFFFFFFFF)
+    return static_cast<uint32_t>((static_cast<uint32_t>(len) << 16) | static_cast<uint32_t>((h >> 32) & 0xFFFFu));
+}
+
+
     void release() noexcept
     {
         delete[] table_;
@@ -438,74 +565,45 @@ private:
         tombstones_ = 0;
     }
 
-    [[nodiscard]] const name_entry* find_entry(std::string_view name) const noexcept
+[[nodiscard]] LCF_FORCE_INLINE const name_entry* find_entry(std::string_view name) const noexcept
+{
+    if (table_ == nullptr || name.empty()) [[unlikely]] { return nullptr; }
+    const size_t len = name.size();
+    const uint64_t h = name_hash_fast(name.data(), len);
+    const uint32_t tag = make_tag(len, h);
+    size_t slot = static_cast<size_t>(h) & (cap_ - 1);
+    for (size_t probe = 0; probe < cap_; ++probe)
     {
-        if (name.empty() || table_ == nullptr || cap_ == 0)
-        {
-            return nullptr;
-        }
-        const uint64_t h = fnv1a_runtime(name.data(), name.size());
-        const uint32_t len = static_cast<uint32_t>(name.size());
-        size_t slot = static_cast<size_t>(h) & (cap_ - 1);
-        for (size_t probe = 0; probe < cap_; ++probe)
-        {
-            const name_entry& e = table_[slot];
-            if (e.length == 0)
-            {
-                return nullptr;
-            }
-            if (e.type_id >= 0 && e.hash == h && e.length == len
-                && std::memcmp(e.name, name.data(), len) == 0)
-            {
-                return &e;
-            }
-            slot = (slot + 1) & (cap_ - 1);
-        }
-        return nullptr;
+        const name_entry& e = table_[slot];
+        if (e.idp == 0) { return nullptr; }
+        if (e.tag == tag && std::memcmp(e.name, name.data(), len) == 0) { return &e; }
+        slot = (slot + 1) & (cap_ - 1);
     }
+    return nullptr;
+}
 
-    [[nodiscard]] name_entry* find_entry_mut(std::string_view name) noexcept
+    name_entry* find_entry_mut(std::string_view name) noexcept
     {
         return const_cast<name_entry*>(find_entry(name));
     }
 
-    static void insert_raw(name_entry* table, size_t cap, const name_entry& e) noexcept
-    {
-        size_t slot = static_cast<size_t>(e.hash) & (cap - 1);
-        while (table[slot].length != 0)
-        {
-            slot = (slot + 1) & (cap - 1);
-        }
-        table[slot] = e;
-    }
-
-    // 重建表; 容量必须为 2 的幂且大于现有条目数; 分配失败原表不动返回 false
     bool rehash(size_t capacity) noexcept
     {
-        if (capacity < 16 || (capacity & (capacity - 1)) != 0)
-        {
-            return false;
-        }
+        if (capacity < 128 || (capacity & (capacity - 1)) != 0) { return false; }
         name_entry* next = new (std::nothrow) name_entry[capacity]();
-        if (next == nullptr)
-        {
-            return false;
-        }
-        size_t kept = 0;
+        if (next == nullptr) { return false; }
         for (size_t i = 0; i < cap_; ++i)
         {
             const name_entry& e = table_[i];
-            if (e.length == 0 || e.type_id < 0)
-            {
-                continue;
-            }
-            insert_raw(next, capacity, e);
-            ++kept;
+            if (e.idp < 2) { continue; }
+            const size_t len = static_cast<size_t>(e.tag >> 16);
+            size_t slot = static_cast<size_t>(name_hash_fast(e.name, len)) & (capacity - 1);
+            while (next[slot].idp != 0) { slot = (slot + 1) & (capacity - 1); }
+            next[slot] = e;
         }
-        release();
+        delete[] table_;
         table_ = next;
         cap_ = capacity;
-        size_ = kept;
         tombstones_ = 0;
         return true;
     }

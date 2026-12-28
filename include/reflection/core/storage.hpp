@@ -195,6 +195,20 @@ void fill_static_signature(method_meta& mm) noexcept
     fill_return_kind<rt>(mm);
 }
 
+// 确保 dense<int> 至少有 n 项可用 (新增项填 -1), 失败返回 false 不中断程序
+[[nodiscard]] inline bool ensure_int_slots(dense<int>& v, size_t n) noexcept
+{
+    if (v.size() >= n) { return true; }
+    v.increase_capacity(n);
+    while (v.size() < n)
+    {
+        const size_t before = v.size();
+        v.emplace_back(-1);
+        if (v.size() != before + 1) { return false; }
+    }
+    return true;
+}
+
 inline constexpr size_t max_field_offset = static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max());
 
 } // namespace detail
@@ -206,6 +220,41 @@ public:
 
     storage() noexcept = default;
     [[nodiscard]] uint64_t meta_epoch() const noexcept { return meta_epoch_; }
+
+    // 本类型局部元数据版本: 仅当本类型字段/继承关系或祖先字段变化时变化, 供扁平缓存按需失效
+    [[nodiscard]] uint64_t type_local_version(int tid) const noexcept
+    {
+        type_meta* m = (tid > 0 && static_cast<size_t>(tid) < type_entries_.size()) ? type_entries_[static_cast<size_t>(tid)] : nullptr;
+        return (m != nullptr && m->local_version != 0) ? m->local_version : 1;
+    }
+
+    template<typename T>
+    operating_message reserve_fields(size_t count) noexcept
+    {
+        operating_message gate = check_writable();
+        if (!gate) { return gate; }
+        type_meta* m = ensure_live_type<T>();
+        if (m == nullptr) { return slot_block_reason<T>(); }
+        if (!m->fields.reserve(count) || !m->field_names.reserve(count))
+        {
+            return detail::report(om_err_out_of_memory, m->name, nullptr, count, msg_level::error);
+        }
+        return {};
+    }
+
+    template<typename T>
+    operating_message reserve_methods(size_t count) noexcept
+    {
+        operating_message gate = check_writable();
+        if (!gate) { return gate; }
+        type_meta* m = ensure_live_type<T>();
+        if (m == nullptr) { return slot_block_reason<T>(); }
+        if (!m->methods.reserve(count) || !m->method_names.reserve(count))
+        {
+            return detail::report(om_err_out_of_memory, m->name, nullptr, count, msg_level::error);
+        }
+        return {};
+    }
 
     ~storage() noexcept
     {
@@ -219,11 +268,13 @@ public:
             delete enum_entries_[i];
             enum_entries_[i] = nullptr;
         }
-        for (size_t i = 0; i < owned_names_.size(); ++i)
+        for (size_t i = 0; i < arena_pages_.size(); ++i)
         {
-            delete[] owned_names_[i];
-            owned_names_[i] = nullptr;
+            delete[] arena_pages_[i];
+            arena_pages_[i] = nullptr;
         }
+        arena_pages_.clear();
+        owned_names_.clear();
     }
 
     storage(const storage&) = delete;
@@ -1021,6 +1072,7 @@ public:
                 break;
             }
         }
+        bump_local_version_for_type(did);
         return {};
     }
 
@@ -1045,6 +1097,7 @@ public:
         m->fields[n - 1] = field_meta{};
         m->field_count = n - 1;
         rebuild_field_index(m);
+        bump_local_version_for_type(m->type_id);
         return {};
     }
 
@@ -1175,14 +1228,29 @@ public:
         {
             return detail::report(om_err_reflect_field_not_found, m->name, old_name);
         }
-        if (m->field_names.resolve(std::string_view(new_name)) > 0)
+        const char* stored_name = intern_name(std::string_view(new_name));
+        if (stored_name == nullptr) { return detail::failure(om_err_out_of_memory, msg_level::error); }
+
+        // 下标不变: 先插入新名映射 (失败时旧索引原样未动), 成功后再摘除旧名映射
+        const size_t fidx = static_cast<size_t>(pos1 - 1);
+        const int ins = m->field_names.insert_unique(
+            std::string_view(stored_name, std::strlen(stored_name)), pos1);
+        if (ins == 0)
         {
             return detail::report(om_err_reflect_duplicate, m->name, new_name);
         }
-        const char* stored_name = intern_name(std::string_view(new_name));
-        if (stored_name == nullptr) { return detail::failure(om_err_out_of_memory, msg_level::error); }
-        m->fields[static_cast<size_t>(pos1 - 1)].name = stored_name;
-        rebuild_field_index(m);
+        if (ins < 0)
+        {
+            return detail::report(om_err_out_of_memory, m->name, new_name, fidx, msg_level::error);
+        }
+        if (!m->field_names.unbind(std::string_view(old_name)))
+        {
+            (void)m->field_names.unbind(std::string_view(stored_name, std::strlen(stored_name)));
+            rebuild_field_index(m);
+            return detail::report(om_err_out_of_memory, m->name, old_name, fidx, msg_level::error);
+        }
+        m->fields[fidx].name = stored_name;
+        bump_local_version_for_type(m->type_id);
         return {};
     }
 
@@ -1201,52 +1269,87 @@ public:
         }
         const size_t fidx = static_cast<size_t>(pos1 - 1);
         field_meta& f = m->fields[fidx];
-        f.offset = static_cast<ptrdiff_t>(offset);
-        f.flags = detail::field_flags_of(std::is_const_v<M>, f.is_private());
-        f.read_accessor = nullptr;
-        f.write_accessor = nullptr;
+
         if constexpr (detail::array_field_type<M>)
         {
             using raw_m = std::remove_cv_t<M>;
             using element_type = detail::array_element_of_t<raw_m>;
             constexpr size_t r_dim = std::is_array_v<raw_m> ? std::rank_v<raw_m> : size_t{1};
-            size_t dims[r_dim]{};
-            if constexpr (std::is_array_v<raw_m>) { fill_ext_size<raw_m>(dims, std::make_index_sequence<r_dim>{}); }
-            else { dims[0] = detail::std_array_size_v<raw_m>; }
+            std::array<size_t, 4> dims4{0, 0, 0, 0};
+            constexpr size_t max_dim_probe = (std::is_array_v<raw_m> && std::rank_v<raw_m> > 64) ? std::rank_v<raw_m> : 64;
+            size_t alldims[max_dim_probe]{};
             size_t total = 1;
-            for (size_t i = 0; i < r_dim; ++i)
+            size_t dims_cap = 1;
+            if constexpr (std::is_array_v<raw_m>)
             {
-                if (dims[i] == 0 || total > std::numeric_limits<size_t>::max() / dims[i])
+                fill_ext_size<raw_m>(alldims, std::make_index_sequence<std::rank_v<raw_m>>{});
+                dims_cap = std::rank_v<raw_m>;
+            }
+            else
+            {
+                alldims[0] = detail::std_array_size_v<raw_m>;
+            }
+            for (size_t i = 0; i < dims_cap; ++i)
+            {
+                if (alldims[i] == 0 || total > std::numeric_limits<size_t>::max() / alldims[i])
                 {
                     return detail::report(om_err_out_of_range, m->name, name);
                 }
-                total *= dims[i];
+                total *= alldims[i];
             }
+            for (size_t i = 0; i < 4; ++i) { dims4[i] = (i < dims_cap) ? alldims[i] : size_t{0}; }
+
+            field_cold_meta* c = detail::ensure_field_cold_meta(m, f);
+            if (c == nullptr)
+            {
+                return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
+            }
+            c->ext_extents.clear();
+            c->extents = dims4;
+            if (dims_cap > 4)
+            {
+                c->ext_extents.increase_capacity(dims_cap - 4);
+                for (size_t i = 4; i < dims_cap; ++i)
+                {
+                    const size_t b = c->ext_extents.size();
+                    c->ext_extents.emplace_back(alldims[i]);
+                    if (c->ext_extents.size() != b + 1)
+                    {
+                        return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
+                    }
+                }
+            }
+
+            f.flags = detail::field_flags_of(std::is_const_v<M>, f.is_private());
+            c->read_accessor = nullptr;
+            c->write_accessor = nullptr;
             f.type_id = type_id::get_type_id<std::remove_cv_t<element_type>>();
             f.array_rank = static_cast<uint32_t>(r_dim);
             f.total_elements = total;
-            f.extents = {0, 0, 0, 0};
-            f.ext_extents.clear();
-            for (size_t i = 0; i < r_dim; ++i)
-            {
-                if (i < 4) { f.extents[i] = dims[i]; }
-                else { f.ext_extents.emplace_back(dims[i]); }
-            }
+            f.offset = static_cast<ptrdiff_t>(offset);
             f.element_stride = sizeof(element_type);
             f.trivially_copyable = std::is_trivially_copyable_v<element_type>;
             detail::ensure_field_ops<std::remove_cv_t<element_type>>();
         }
         else
         {
+            f.flags = detail::field_flags_of(std::is_const_v<M>, f.is_private());
+            if (f.cold != nullptr)
+            {
+                f.cold->read_accessor = nullptr;
+                f.cold->write_accessor = nullptr;
+                f.cold->extents = {0, 0, 0, 0};
+                f.cold->ext_extents.clear();
+            }
             f.type_id = type_id::get_type_id<std::remove_cv_t<M>>();
             f.array_rank = 0;
             f.total_elements = 0;
-            f.extents = {0, 0, 0, 0};
-            f.ext_extents.clear();
+            f.offset = static_cast<ptrdiff_t>(offset);
             f.element_stride = sizeof(M);
             f.trivially_copyable = std::is_trivially_copyable_v<std::remove_cv_t<M>>;
             detail::ensure_field_ops<std::remove_cv_t<M>>();
         }
+        bump_local_version_for_type(m->type_id);
         return {};
     }
 
@@ -1291,7 +1394,8 @@ public:
         {
             return detail::report(om_err_reflect_field_not_found, m->name, name);
         }
-        m->fields[static_cast<size_t>(pos1 - 1)].flags = flags;
+        field_meta& ff = m->fields[static_cast<size_t>(pos1 - 1)];
+        ff.flags = static_cast<uint8_t>((flags & static_cast<uint8_t>(~field_flag_accessor)) | (ff.flags & field_flag_accessor));
         return {};
     }
 
@@ -1310,20 +1414,30 @@ public:
         }
         field_meta& f = m->fields[static_cast<size_t>(pos1 - 1)];
         const uint64_t kh = fnv1a_runtime(key);
-        for (size_t i = 0; i < f.attrs.size(); ++i)
+        if (f.cold != nullptr)
         {
-            if (f.attrs[i].key_hash == kh)
+            dense<attr_entry>& ca = f.cold->attrs;
+            for (size_t i = 0; i < ca.size(); ++i)
             {
-                f.attrs[i].value = void_any(std::forward<V>(value));
-                return {};
+                if (ca[i].key_hash == kh)
+                {
+                    ca[i].value = void_any(std::forward<V>(value));
+                    return {};
+                }
             }
         }
+
         attr_entry e{};
         e.key_hash = kh;
         e.value = void_any(std::forward<V>(value));
-        const size_t b = f.attrs.size();
-        f.attrs.emplace_back(std::move(e));
-        if (f.attrs.size() != b + 1)
+        field_cold_meta* c = detail::ensure_field_cold_meta(m, f);
+        if (c == nullptr)
+        {
+            return detail::report(om_err_out_of_memory, m->name, field, 0, msg_level::error);
+        }
+        const size_t b = c->attrs.size();
+        c->attrs.emplace_back(std::move(e));
+        if (c->attrs.size() != b + 1)
         {
             return detail::report(om_err_out_of_memory, m->name, field, 0, msg_level::error);
         }
@@ -1384,7 +1498,11 @@ public:
 
 private:
     dense<enum_meta*> enum_entries_;
-    dense<char*> owned_names_;
+    dense<char*> owned_names_;                  // 所有驻留字符串指针表 (下标即 intern id-1)
+    dense<char*> arena_pages_;                  // 页式字符串池后备内存块 (析构统一释放页块)
+    size_t arena_used_{0};
+    size_t arena_cap_bytes_{0};
+    char* arena_cur_{nullptr};
     detail::name_index intern_index_;
     detail::name_index names_;
     bool frozen_{false};
@@ -1403,6 +1521,43 @@ private:
         if (frozen_) { return detail::report(om_err_reflect_frozen); }
         ++meta_epoch_;
         return {};
+    }
+
+    // 仅失效指定类型及其派生链的扁平字段缓存 (其他无关类型缓存保持不动)
+    void bump_local_version_for_type(int tid) noexcept
+    {
+        type_meta* root = (tid > 0 && static_cast<size_t>(tid) < type_entries_.size())
+            ? type_entries_[static_cast<size_t>(tid)] : nullptr;
+        if (root == nullptr || root->derived_type_ids.size() == 0)
+        {
+            if (root != nullptr) { bump_one_local_version(*root); }
+            return;
+        }
+        int stack[128];
+        int top = 0;
+        bump_one_local_version(*root);
+        for (size_t i = 0; i < root->derived_type_ids.size(); ++i)
+        {
+            if (top < 128) { stack[top++] = root->derived_type_ids[i]; }
+        }
+        while (top > 0)
+        {
+            const int cur_tid = stack[--top];
+            if (cur_tid <= 0 || static_cast<size_t>(cur_tid) >= type_entries_.size()) { continue; }
+            type_meta* cm = type_entries_[static_cast<size_t>(cur_tid)];
+            if (cm == nullptr) { continue; }
+            bump_one_local_version(*cm);
+            for (size_t i = 0; i < cm->derived_type_ids.size() && top < 128; ++i)
+            {
+                stack[top++] = cm->derived_type_ids[i];
+            }
+        }
+    }
+
+    static void bump_one_local_version(type_meta& m) noexcept
+    {
+        ++m.local_version;
+        if (m.local_version == 0) { m.local_version = 1; }
     }
 
     type_meta* raw_slot(int tid) const noexcept
@@ -1443,35 +1598,48 @@ private:
             static const char empty_s[1] = {'\0'};
             return empty_s;
         }
-        const int id = intern_index_.resolve(sv);
-        if (id > 0 && static_cast<size_t>(id) <= owned_names_.size())
+        size_t slot_idx = 0;
+        const int new_id = static_cast<int>(owned_names_.size() + 1);
+        if (new_id > 2147483640) { return nullptr; }
+        const int id = intern_index_.intern_or_insert(sv, new_id, slot_idx);
+        if (id <= 0) { return nullptr; }
+        if (slot_idx == static_cast<size_t>(-1))
         {
-            return owned_names_[static_cast<size_t>(id - 1)];
+            // 已驻留: 零堆分配零拷贝直接复用
+            return (static_cast<size_t>(id) <= owned_names_.size()) ? owned_names_[static_cast<size_t>(id - 1)] : nullptr;
         }
-        char* copy = new (std::nothrow) char[sv.size() + 1];
-        if (copy == nullptr)
+
+        const size_t need = sv.size() + 1;
+        size_t cur_left = (arena_used_ <= arena_cap_bytes_) ? (arena_cap_bytes_ - arena_used_) : size_t{0};
+        if (arena_cur_ == nullptr || cur_left < need)
         {
-            (void)detail::report(om_err_out_of_memory, nullptr, nullptr, 0, msg_level::error);
-            return nullptr;
+            size_t page_bytes = size_t{65536};
+            while (page_bytes < need && page_bytes < (size_t{1} << 40)) { page_bytes <<= 1; }
+            if (page_bytes < need) { page_bytes = need; }
+            char* page = new (std::nothrow) char[page_bytes];
+            if (page == nullptr) { return nullptr; }
+            const size_t pbefore = arena_pages_.size();
+            arena_pages_.emplace_back(page);
+            if (arena_pages_.size() != pbefore + 1)
+            {
+                delete[] page;
+                return nullptr;
+            }
+            arena_cur_ = page;
+            arena_used_ = 0;
+            arena_cap_bytes_ = page_bytes;
         }
+        char* copy = arena_cur_ + arena_used_;
         std::memcpy(copy, sv.data(), sv.size());
         copy[sv.size()] = '\0';
         const size_t before = owned_names_.size();
         owned_names_.emplace_back(copy);
         if (owned_names_.size() != before + 1)
         {
-            delete[] copy;
-            (void)detail::report(om_err_out_of_memory, nullptr, nullptr, 0, msg_level::error);
             return nullptr;
         }
-        if (owned_names_.size() > 2147483640u
-            || !intern_index_.bind(std::string_view(copy, sv.size()), static_cast<int>(owned_names_.size())))
-        {
-            owned_names_.erase_unordered(owned_names_.size() - 1);
-            delete[] copy;
-            (void)detail::report(om_err_out_of_memory, nullptr, nullptr, 0, msg_level::error);
-            return nullptr;
-        }
+        arena_used_ += need;
+        intern_index_.set_entry_name(slot_idx, copy);
         return copy;
     }
 
@@ -1852,7 +2020,8 @@ private:
 
     static void rebuild_field_index(type_meta* m) noexcept
     {
-        m->field_names.clear();
+        m->field_names.clear_keep_capacity();
+        (void)m->field_names.reserve(m->field_count);
         for (size_t i = 0; i < m->field_count; ++i)
         {
             if (m->fields[i].name != nullptr
@@ -1872,53 +2041,71 @@ private:
     {
         if (m == nullptr || !valid_name(name)) { return invalid_name_failure(name); }
         const std::string_view sv(name);
-        if (m->field_names.resolve(sv) > 0)
-        {
-            return detail::report(om_err_reflect_duplicate, m->name, name);
-        }
-        const char* stored_name = intern_name(sv);
-        if (stored_name == nullptr) { return detail::failure(om_err_out_of_memory, msg_level::error); }
         const size_t fidx = m->field_count;
+        if (fidx >= 2147483640u)
+        {
+            return detail::report(om_err_capacity_exceeded, m->name, name, fidx, msg_level::error);
+        }
         if (!m->fields.ensure(fidx + 1))
         {
             return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
         }
-        if (fidx >= 2147483640u)
+        const char* stored_name = intern_name(sv);
+        if (stored_name == nullptr)
         {
-            return detail::report(om_err_capacity_exceeded, m->name, name, fidx, msg_level::error);
+            return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
         }
         field_meta fm{};
         fm.name = stored_name;
         fm.offset = offset;
         fm.type_id = field_type_id;
-        fm.flags = flags;
+        fm.flags = (ra != nullptr) ? static_cast<uint8_t>(flags | field_flag_accessor) : flags;
         fm.array_rank = rank;
         fm.total_elements = total;
-        fm.extents = ext;
         fm.element_stride = stride;
         fm.trivially_copyable = tc;
-        fm.read_accessor = ra;
-        fm.write_accessor = wa;
-        if (extra_dims != nullptr && extra_n > 0)
-        {
-            fm.ext_extents.increase_capacity(extra_n);
-            for (size_t i = 0; i < extra_n; ++i)
-            {
-                const size_t b = fm.ext_extents.size();
-                fm.ext_extents.emplace_back(extra_dims[i]);
-                if (fm.ext_extents.size() != b + 1)
-                {
-                    return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
-                }
-            }
-        }
-        m->fields[fidx] = std::move(fm);
-        if (!m->field_names.bind(std::string_view(stored_name), static_cast<int>(fidx + 1)))
+        fm.cold = nullptr;
+
+        m->fields[fidx] = fm;
+        const int ins = m->field_names.insert_unique(std::string_view(stored_name, sv.size()), static_cast<int>(fidx + 1));
+        if (ins != 1)
         {
             m->fields[fidx] = field_meta{};
+            if (ins == 0) { return detail::report(om_err_reflect_duplicate, m->name, name); }
             return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
         }
+
+        // 仅数组或访问器字段按需分配冷块 (标量普通字段 cold 保持 nullptr, 零冷池开销)
+        if (rank > 0 || ra != nullptr || wa != nullptr)
+        {
+            field_cold_meta* c = detail::ensure_field_cold_meta(m, m->fields[fidx]);
+            bool cold_ok = (c != nullptr);
+            if (cold_ok && c != nullptr)
+            {
+                c->extents = ext;
+                c->read_accessor = ra;
+                c->write_accessor = wa;
+                if (extra_dims != nullptr && extra_n > 0)
+                {
+                    c->ext_extents.increase_capacity(extra_n);
+                    for (size_t i = 0; i < extra_n; ++i)
+                    {
+                        const size_t b = c->ext_extents.size();
+                        c->ext_extents.emplace_back(extra_dims[i]);
+                        if (c->ext_extents.size() != b + 1) { cold_ok = false; break; }
+                    }
+                }
+            }
+            if (!cold_ok)
+            {
+                (void)m->field_names.unbind(std::string_view(stored_name, sv.size()));
+                m->fields[fidx] = field_meta{};
+                return detail::report(om_err_out_of_memory, m->name, name, fidx, msg_level::error);
+            }
+        }
+
         m->field_count = fidx + 1;
+        bump_local_version_for_type(m->type_id);
         return {};
     }
 
@@ -1979,7 +2166,7 @@ private:
         {
             return detail::report(om_err_out_of_range, m->name, mm.name, midx);
         }
-        if (!m->methods.ensure(midx + 1))
+        if (!m->methods.ensure(midx + 1) || !detail::ensure_int_slots(m->method_chain_tails, midx + 1))
         {
             return detail::report(om_err_out_of_memory, m->name, mm.name, midx, msg_level::error);
         }
@@ -1989,30 +2176,34 @@ private:
         to_add.next_same_name = -1;
         to_add.declaring_type_id = m->type_id;
         m->methods[midx] = to_add;
-        m->method_count = midx + 1;
         if (mm.name != nullptr)
         {
             std::string_view nm(mm.name);
-            if (head1 > 0 && static_cast<size_t>(head1) <= m->method_count)
+            if (head1 > 0 && static_cast<size_t>(head1) <= midx)
             {
-                // 同名已有: 只沿同名重载链接到链尾, method_names 保持首项下标+1
-                int cur = head1 - 1;
-                for (size_t steps = 0; steps < m->method_count; ++steps)
+                const size_t head_idx = static_cast<size_t>(head1 - 1);
+                size_t tail_idx = head_idx;
+                if (head_idx < m->method_chain_tails.size())
                 {
-                    const int nxt = m->methods[static_cast<size_t>(cur)].next_same_name;
-                    if (nxt < 0 || static_cast<size_t>(nxt) >= m->method_count) { break; }
-                    cur = nxt;
+                    const int t = m->method_chain_tails[head_idx];
+                    if (t >= 0 && static_cast<size_t>(t) <= midx) { tail_idx = static_cast<size_t>(t); }
                 }
-                m->methods[static_cast<size_t>(cur)].next_same_name = static_cast<int>(midx);
+                m->methods[tail_idx].next_same_name = static_cast<int>(midx);
+                m->method_chain_tails[head_idx] = static_cast<int>(midx);
+                m->method_chain_tails[midx] = static_cast<int>(midx);
             }
-            else if (!m->method_names.bind(nm, static_cast<int>(midx + 1)))
+            else
             {
-                // 哈希索引扩容失败: 事务回滚本次方法追加, 保证索引始终完整
-                m->methods[midx] = method_meta{};
-                m->method_count = midx;
-                return detail::report(om_err_out_of_memory, m->name, mm.name, midx, msg_level::error);
+                m->method_chain_tails[midx] = static_cast<int>(midx);
+                if (!m->method_names.bind(nm, static_cast<int>(midx + 1)))
+                {
+                    m->methods[midx] = method_meta{};
+                    m->method_chain_tails[midx] = -1;
+                    return detail::report(om_err_out_of_memory, m->name, mm.name, midx, msg_level::error);
+                }
             }
         }
+        m->method_count = midx + 1;
         return {};
     }
 
@@ -2020,17 +2211,24 @@ private:
     void rebuild_method_index(type_meta* m) noexcept
     {
         if (m == nullptr) { return; }
-        m->method_names.clear();
+        m->method_names.clear_keep_capacity();
+        (void)m->method_names.reserve(m->method_count);
+        if (!detail::ensure_int_slots(m->method_chain_tails, m->method_count)) { return; }
         for (size_t ii = m->method_count; ii-- > 0;)
         {
             method_meta& cur = m->methods[ii];
             cur.next_same_name = -1;
+            m->method_chain_tails[ii] = static_cast<int>(ii);
             if (cur.name == nullptr || ii + 1 >= static_cast<size_t>(0x7fffffff)) { continue; }
             std::string_view nm(cur.name);
             const int head1 = m->method_names.resolve(nm);
-            if (head1 > 0)
+            if (head1 > 0 && static_cast<size_t>(head1 - 1) <= m->method_count)
             {
+                const size_t old_head = static_cast<size_t>(head1 - 1);
+                int group_tail = static_cast<int>(ii);
+                if (old_head < m->method_chain_tails.size()) { group_tail = m->method_chain_tails[old_head]; }
                 cur.next_same_name = head1 - 1;
+                m->method_chain_tails[ii] = group_tail;
                 if (!m->method_names.unbind(nm))
                 {
                     m->method_names.clear();
@@ -2163,6 +2361,7 @@ private:
             bm->derived_type_ids.erase_unordered(bm->derived_type_ids.size() - 1);
             return detail::report(om_err_out_of_memory, dm->name, bm->name, 0, msg_level::error);
         }
+        bump_local_version_for_type(did);
         return {};
     }
 

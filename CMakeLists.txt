@@ -163,11 +163,12 @@ if(LCF_STACK_MINIMAL)
     message(STATUS "Stack: LCF_MINIMAL_STACK=1 (大栈缓冲堆化)")
 endif()
 
-if(LCF_IS_GCC OR LCF_IS_CLANG)
+# clang-cl 的 -Wall 会映射成 MSVC /Wall 打开全部兼容噪音警告, 必须走 /W4
+if(LCF_IS_GCC OR (LCF_IS_CLANG AND NOT LCF_IS_CLANG_CL))
     add_compile_options(-Wall -Wextra)
 endif()
 
-if(LCF_IS_MSVC)
+if(LCF_IS_MSVC OR LCF_IS_CLANG_CL)
     add_compile_options(/W4)
 endif()
 
@@ -233,6 +234,10 @@ enable_testing()
 
 if(BUILD_MODULE_TESTS)
     lcf_add_test_sources("${CMAKE_SOURCE_DIR}/test/*/test_module_*.cpp" LCF_MODULE_TARGETS)
+endif()
+if(TARGET test_module_type_id_slot)
+    # 跨 TU 静态初始化顺序测试伴随翻译单元 (不匹配 test_module_* glob, 不单独成目标)
+    target_sources(test_module_type_id_slot PRIVATE "${CMAKE_SOURCE_DIR}/test/reflection/tid_slot_aux_tu.cpp")
 endif()
 if(BUILD_HIGHLEVEL_TESTS)
     lcf_add_test_sources("${CMAKE_SOURCE_DIR}/test/*/test_highlevel_*.cpp" LCF_HIGHLEVEL_TARGETS)

@@ -13,6 +13,7 @@
 
 #include "part/dense.hpp"
 #include "part/fnv1a.hpp"
+#include "part/force_inline.hpp"
 #include "part/operating_message.hpp"
 #include "part/type/type_id.hpp"
 #include "reflection/core/storage.hpp"
@@ -23,6 +24,22 @@
 namespace reflect {
 
 namespace detail {
+
+LCF_FORCE_INLINE bool inline_cstr_eq(const char* a, const char* b) noexcept
+{
+    if (a == nullptr || b == nullptr) { return a == b; }
+    size_t i = 0;
+    while (a[i] != '\0')
+    {
+        if (a[i] != b[i]) { return false; }
+        if (b[i + 1] == '\0') { return a[i + 1] == '\0'; }
+        ++i;
+        if (a[i] == '\0') { return b[i] == '\0'; }
+        if (a[i] != b[i]) { return false; }
+        ++i;
+    }
+    return b[i] == '\0';
+}
 
 inline const storage* query_effective_store(const type_meta* meta, const storage* store) noexcept
 {
@@ -77,7 +94,10 @@ inline void* adjust_to_type_subobject(const type_meta* context_meta, const stora
     return nullptr;
 }
 
-inline const field_meta* find_local_field(const type_meta* m, std::string_view name) noexcept;
+LCF_FORCE_INLINE const field_meta* find_local_field(const type_meta* m, std::string_view name) noexcept;
+LCF_FORCE_INLINE const field_meta* find_local_field_cstr(const type_meta* m, const char* cname) noexcept;
+inline const method_meta* find_local_method(const type_meta* m, std::string_view name) noexcept;
+inline const method_meta* find_local_method_cstr(const type_meta* m, const char* cname) noexcept;
 inline const field_meta* find_field_inherited(const type_meta* m, std::string_view name,
     const storage* store, const char* obj_addr, uint32_t depth, const char** out_addr) noexcept;
 
@@ -120,7 +140,7 @@ inline bool try_read_field_value(const type_meta* m, const storage* store, const
     if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return false; }
     if (fm->has_accessor())
     {
-        fm->read_accessor(obj, &out);
+        if (const field_read_func rf = fm->read_accessor(); rf != nullptr) { rf(obj, &out); }
         return true;
     }
     const void* p = static_cast<const void*>(static_cast<const char*>(obj) + fm->offset);
@@ -141,7 +161,13 @@ inline operating_message read_field_value_checked(const type_meta* m, const stor
     {
         return detail::report(om_err_type_mismatch, m->name, fname != nullptr ? fname : fm->name, idx_for_report);
     }
-    if (fm->has_accessor()) { fm->read_accessor(obj, &out); return {}; }
+    if (fm->has_accessor())
+        {
+            const field_read_func rf = fm->read_accessor();
+            if (rf == nullptr) { return detail::report(om_err_unsupported_operation, m->name, fm->name); }
+            rf(obj, &out);
+            return {};
+        }
     const void* p = static_cast<const void*>(static_cast<const char*>(obj) + fm->offset);
     if constexpr (std::is_trivially_copyable_v<R>) { std::memcpy(&out, p, sizeof(R)); return {}; }
     else if constexpr (std::is_copy_assignable_v<R>) { out = *static_cast<const R*>(p); return {}; }
@@ -157,8 +183,9 @@ inline bool try_write_field_value(const type_meta* m, const storage* store, void
     if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return false; }
     if (fm->has_accessor())
     {
-        if (fm->write_accessor == nullptr) { return false; }
-        fm->write_accessor(obj, &value);
+        const field_write_func wf = fm->write_accessor();
+        if (wf == nullptr) { return false; }
+        wf(obj, &value);
         return true;
     }
     if (fm->is_const()) { return false; }
@@ -182,8 +209,9 @@ inline operating_message write_field_value_checked(const type_meta* m, const sto
     }
     if (fm->has_accessor())
     {
-        if (fm->write_accessor == nullptr) { return detail::report(om_err_unsupported_operation, m->name, fm->name); }
-        fm->write_accessor(obj, &value);
+        const field_write_func wf = fm->write_accessor();
+        if (wf == nullptr) { return detail::report(om_err_unsupported_operation, m->name, fm->name); }
+        wf(obj, &value);
         return {};
     }
     if (fm->is_const()) { return detail::report(om_err_unsupported_operation, m->name, fm->name); }
@@ -193,10 +221,10 @@ inline operating_message write_field_value_checked(const type_meta* m, const sto
     else { (void)p; return detail::report(om_err_unsupported_operation, m->name, fm->name); }
 }
 
-inline const field_meta* find_local_field(const type_meta* m, std::string_view name) noexcept
+LCF_FORCE_INLINE const field_meta* find_local_field(const type_meta* m, std::string_view name) noexcept
 {
     if (m == nullptr || name.empty() || m->field_count == 0) { return nullptr; }
-    if (m->field_names.size() == m->field_count)
+    if (m->field_count > 16 && m->field_names.size() == m->field_count)
     {
         const int pos1 = m->field_names.resolve(name);
         if (pos1 > 0 && static_cast<size_t>(pos1) <= m->field_count) { return &m->fields[static_cast<size_t>(pos1 - 1)]; }
@@ -206,16 +234,27 @@ inline const field_meta* find_local_field(const type_meta* m, std::string_view n
     {
         const field_meta& fm = m->fields[i];
         if (fm.name != nullptr && std::strlen(fm.name) == name.size()
-            && std::memcmp(fm.name, name.data(), name.size()) == 0)
-        {
-            return &fm;
-        }
+            && std::memcmp(fm.name, name.data(), name.size()) == 0) { return &fm; }
     }
     return nullptr;
 }
 
-// === 继承链扁平字段索引: 每类型按派生优先惰性构建一次, storage 代次号变化时重建 ===
-// steps 仅存非纯偏移链的基类调整步骤, 纯固定偏移链直接合并进 merged_offset (热路径单加法)
+LCF_FORCE_INLINE const field_meta* find_local_field_cstr(const type_meta* m, const char* cname) noexcept
+{
+    if (m == nullptr || cname == nullptr || cname[0] == '\0' || m->field_count == 0) { return nullptr; }
+    if (m->field_count <= 16)
+    {
+        for (size_t i = 0; i < m->field_count; ++i)
+        {
+            const field_meta& fm = m->fields[i];
+            if (fm.name != nullptr && std::strcmp(fm.name, cname) == 0) { return &fm; }
+        }
+        return nullptr;
+    }
+    return find_local_field(m, std::string_view(cname));
+}
+
+// === 继承链扁平字段索引: 每类型按派生优先惰性构建一次, 本类型局部版本变化时重建 (不随全局代次误失效) ===
 inline void build_flat_fields_rec(const type_meta* m, const storage* st,
     detail::flat_base_step* path, int* type_path, uint32_t depth,
     type_meta* root, bool& failed) noexcept
@@ -223,7 +262,7 @@ inline void build_flat_fields_rec(const type_meta* m, const storage* st,
     if (failed || m == nullptr || depth >= query_inherit_depth_limit) { return; }
     for (uint32_t k = 0; k < depth; ++k)
     {
-        if (type_path[k] == m->type_id) { return; } // 防御环状继承
+        if (type_path[k] == m->type_id) { return; }
     }
     type_path[depth] = m->type_id;
 
@@ -246,21 +285,35 @@ inline void build_flat_fields_rec(const type_meta* m, const storage* st,
         if (!has_adjust)
         {
             fe.merged_offset = fixed_sum + fm.offset;
+            fe.step_start = 0;
+            fe.step_count = 0;
         }
         else
         {
+            if (root->flat_step_pool.size() > 0xFFFFFFFEu || root->flat_step_pool.size() + depth > 0xFFFFFFFFu)
+            {
+                failed = true;
+                return;
+            }
+            fe.step_start = static_cast<uint32_t>(root->flat_step_pool.size());
             for (uint32_t k = 0; k < depth; ++k)
             {
-                const size_t before = fe.steps.size();
-                fe.steps.emplace_back(path[k]);
-                if (fe.steps.size() != before + 1) { failed = true; return; }
+                const size_t before = root->flat_step_pool.size();
+                root->flat_step_pool.emplace_back(path[k]);
+                if (root->flat_step_pool.size() != before + 1)
+                {
+                    failed = true;
+                    return;
+                }
             }
+            fe.step_count = depth;
             fe.merged_offset = fm.offset;
         }
 
         const size_t fi = root->flat_entry_count;
-        if (!root->flat_entries.ensure(fi + 1)) { failed = true; return; }
-        root->flat_entries[fi] = std::move(fe);
+        if (fi >= 0x7FFFFFFEu) { failed = true; return; }
+        root->flat_entries.emplace_back(fe);
+        if (root->flat_entries.size() != fi + 1) { failed = true; return; }
         if (!root->flat_fields.bind(sv, static_cast<int>(fi + 1))) { failed = true; return; }
         ++root->flat_entry_count;
     }
@@ -281,11 +334,13 @@ inline void ensure_flat_field_index(const type_meta* m, const storage* store) no
     if (m == nullptr) { return; }
     const storage* st = query_effective_store(m, store);
     if (st == nullptr) { return; }
-    const uint64_t epoch = st->meta_epoch();
-    if (epoch != 0 && m->flat_built_epoch == epoch) { return; }
+    const uint64_t ver = (m->local_version != 0) ? m->local_version : 1;
+    if (ver != 0 && m->flat_built_epoch == ver) { return; }
 
     m->flat_entry_count = 0;
-    m->flat_fields.clear();
+    m->flat_entries.clear();
+    m->flat_step_pool.clear();
+    m->flat_fields.clear_keep_capacity();
     std::array<detail::flat_base_step, query_inherit_depth_limit> path{};
     std::array<int, query_inherit_depth_limit> type_path{};
     bool failed = false;
@@ -293,15 +348,16 @@ inline void ensure_flat_field_index(const type_meta* m, const storage* store) no
     if (failed)
     {
         m->flat_entry_count = 0;
-        m->flat_fields.clear();
+        m->flat_entries.clear();
+        m->flat_step_pool.clear();
+        m->flat_fields.clear_keep_capacity();
         m->flat_built_epoch = 0;
     }
     else
     {
-        m->flat_built_epoch = epoch;
+        m->flat_built_epoch = ver;
     }
 }
-
 
 inline const field_meta* find_field_inherited(const type_meta* m, std::string_view name,
     const storage* store, const char* obj_addr, uint32_t depth, const char** out_addr) noexcept
@@ -327,6 +383,7 @@ inline const field_meta* find_field_inherited(const type_meta* m, std::string_vi
     return nullptr;
 }
 
+
 inline const method_meta* find_local_method(const type_meta* m, std::string_view name) noexcept
 {
     if (m == nullptr || name.empty() || m->method_count == 0) { return nullptr; }
@@ -349,6 +406,12 @@ inline const method_meta* find_local_method(const type_meta* m, std::string_view
         }
     }
     return nullptr;
+}
+
+inline const method_meta* find_local_method_cstr(const type_meta* m, const char* cname) noexcept
+{
+    if (m == nullptr || cname == nullptr || cname[0] == '\0' || m->method_count == 0) { return nullptr; }
+    return find_local_method(m, std::string_view(cname));
 }
 
 inline const method_meta* find_method_by_name_inherited(const type_meta* m, std::string_view name,
@@ -399,28 +462,111 @@ inline bool return_compatible(const method_meta& m) noexcept
     }
 }
 
-inline const method_meta* find_overload_in(const type_meta* meta, const char* name,
-    const int* given_ids, size_t n_args, const storage* store, uint32_t depth) noexcept
+template<typename R>
+LCF_FORCE_INLINE bool fast_return_ok(const method_meta& mm, int want_ret) noexcept
 {
-    if (meta == nullptr || name == nullptr || depth >= query_inherit_depth_limit) { return nullptr; }
-    for (size_t i = 0; i < meta->method_count; ++i)
+    if constexpr (std::is_void_v<R>) { (void)mm; (void)want_ret; return false; }
+    else
+    {
+        constexpr bool can_copy = std::is_copy_constructible_v<R>;
+        if (mm.return_type_id != want_ret) { return false; }
+        if (mm.return_kind == method_return_ref)
+        {
+            if constexpr (std::is_reference_v<R>)
+            {
+                return std::is_const_v<std::remove_reference_t<R>> || !mm.return_is_const;
+            }
+            else
+            {
+                return can_copy;
+            }
+        }
+        if constexpr (std::is_reference_v<R>) { return false; }
+        else { return mm.return_kind == method_return_value; }
+    }
+}
+
+template<typename R>
+LCF_FORCE_INLINE const method_meta* resolve_local_overload(const type_meta* meta, const char* name,
+    const int* given_ids, size_t n_args, int want_ret) noexcept
+{
+    const size_t mc = meta->method_count;
+    if (mc > 32 && meta->method_names.size() > 0 && mc <= meta->method_names.size() * 4)
+    {
+        const int head1 = meta->method_names.resolve(std::string_view(name));
+        if (head1 <= 0 || static_cast<size_t>(head1) > mc) { return nullptr; }
+        int cur = head1 - 1;
+        while (cur >= 0 && static_cast<size_t>(cur) < mc)
+        {
+            const method_meta& mm = meta->methods[static_cast<size_t>(cur)];
+            if constexpr (std::is_void_v<R>)
+            {
+                if (mm.return_kind == method_return_void && args_exact_match(mm, given_ids, n_args)) { return &mm; }
+            }
+            else
+            {
+                if (args_exact_match(mm, given_ids, n_args) && fast_return_ok<R>(mm, want_ret)) { return &mm; }
+            }
+            cur = mm.next_same_name;
+        }
+        return nullptr;
+    }
+    for (size_t i = 0; i < mc; ++i)
     {
         const method_meta& mm = meta->methods[i];
-        if (mm.name != nullptr && std::strcmp(mm.name, name) == 0 && args_exact_match(mm, given_ids, n_args))
+        if (!inline_cstr_eq(mm.name, name)) { continue; }
+        if constexpr (std::is_void_v<R>)
         {
-            return &mm;
+            if (mm.return_kind == method_return_void && args_exact_match(mm, given_ids, n_args)) { return &mm; }
         }
-    }
-    for (size_t i = 0; i < meta->base_offsets.size(); ++i)
-    {
-        const type_meta* bm = query_resolve_type(meta, store, meta->base_offsets[i].base_type_id);
-        if (bm == nullptr) { continue; }
-        if (const method_meta* hit = find_overload_in(bm, name, given_ids, n_args, store, depth + 1)) {
-            return hit;
+        else
+        {
+            if (args_exact_match(mm, given_ids, n_args) && fast_return_ok<R>(mm, want_ret)) { return &mm; }
         }
     }
     return nullptr;
 }
+
+LCF_FORCE_INLINE const method_meta* resolve_overload_no_ret(const type_meta* meta, const char* name,
+    const int* given_ids, size_t n_args) noexcept
+{
+    const size_t mc = meta->method_count;
+    if (mc > 32 && meta->method_names.size() > 0 && mc <= meta->method_names.size() * 4)
+    {
+        const int head1 = meta->method_names.resolve(std::string_view(name));
+        if (head1 <= 0 || static_cast<size_t>(head1) > mc) { return nullptr; }
+        int cur = head1 - 1;
+        while (cur >= 0 && static_cast<size_t>(cur) < mc)
+        {
+            const method_meta& mm = meta->methods[static_cast<size_t>(cur)];
+            if (args_exact_match(mm, given_ids, n_args)) { return &mm; }
+            cur = mm.next_same_name;
+        }
+        return nullptr;
+    }
+    for (size_t i = 0; i < mc; ++i)
+    {
+        const method_meta& mm = meta->methods[i];
+        if (inline_cstr_eq(mm.name, name) && args_exact_match(mm, given_ids, n_args)) { return &mm; }
+    }
+    return nullptr;
+}
+
+inline const method_meta* find_overload_in(const type_meta* meta, const char* name,
+    const int* given_ids, size_t n_args, const storage* store, uint32_t depth) noexcept
+{
+    if (meta == nullptr || name == nullptr || depth >= query_inherit_depth_limit) { return nullptr; }
+    if (const method_meta* hit = resolve_overload_no_ret(meta, name, given_ids, n_args)) { return hit; }
+    for (size_t i = 0; i < meta->base_offsets.size(); ++i)
+    {
+        const type_meta* bm = query_resolve_type(meta, store, meta->base_offsets[i].base_type_id);
+        if (bm == nullptr) { continue; }
+        if (const method_meta* hit = find_overload_in(bm, name, given_ids, n_args, store, depth + 1)) { return hit; }
+    }
+    return nullptr;
+}
+
+
 
 [[nodiscard]] inline const method_meta* find_overload(const type_meta* meta, const char* name,
                                                       const int* given_ids, size_t n_args) noexcept
@@ -435,16 +581,8 @@ template<typename R>
     const int* given_ids, size_t n_args, const storage* store, uint32_t depth) noexcept
 {
     if (meta == nullptr || depth >= query_inherit_depth_limit) { return nullptr; }
-    for (size_t i = 0; i < meta->method_count; ++i)
-    {
-        const method_meta& mm = meta->methods[i];
-        if (mm.name != nullptr && std::strcmp(mm.name, name) == 0
-            && args_exact_match(mm, given_ids, n_args)
-            && return_compatible<R>(mm))
-        {
-            return &mm;
-        }
-    }
+    const int ret_id = std::is_void_v<R> ? -1 : return_type_id<R>();
+    if (const method_meta* hit = resolve_local_overload<R>(meta, name, given_ids, n_args, ret_id)) { return hit; }
     for (size_t b = 0; b < meta->base_offsets.size(); ++b)
     {
         const type_meta* bm = query_resolve_type(meta, store, meta->base_offsets[b].base_type_id);
@@ -456,10 +594,13 @@ template<typename R>
     return nullptr;
 }
 
+
+
+
 template<typename R = void, typename... Args>
 [[nodiscard]] inline const method_meta* resolve_call(const type_meta* meta, const char* name, Args&&... args) noexcept
 {
-    ((void)args, ...);
+    (void)sizeof...(args);
     if (meta == nullptr || name == nullptr) { return nullptr; }
     std::array<int, sizeof...(Args)> given_ids{ type_id::get_type_id<canonical_type_t<Args>>()... };
     return resolve_call_in<R>(meta, name, given_ids.data(), sizeof...(Args), meta->owner_storage, 0);
@@ -471,17 +612,12 @@ inline void resolve_call_on_obj_in(const type_meta* meta, void* obj, const char*
     const method_meta*& out_m, void*& out_obj) noexcept
 {
     if (out_m != nullptr || meta == nullptr || depth >= query_inherit_depth_limit) { return; }
-    for (size_t i = 0; i < meta->method_count; ++i)
+    const int ret_id = std::is_void_v<R> ? -1 : return_type_id<R>();
+    if (const method_meta* hit = resolve_local_overload<R>(meta, name, given_ids, n_args, ret_id))
     {
-        const method_meta& mm = meta->methods[i];
-        if (mm.name != nullptr && std::strcmp(mm.name, name) == 0
-            && args_exact_match(mm, given_ids, n_args)
-            && return_compatible<R>(mm))
-        {
-            out_m = &mm;
-            out_obj = obj;
-            return;
-        }
+        out_m = hit;
+        out_obj = obj;
+        return;
     }
     for (size_t b = 0; b < meta->base_offsets.size(); ++b)
     {
@@ -491,14 +627,15 @@ inline void resolve_call_on_obj_in(const type_meta* meta, void* obj, const char*
         void* child_obj = obj;
         if (child_obj != nullptr)
         {
-            child_obj = be.adjust_fn != nullptr
-                ? be.adjust_fn(child_obj)
-                : static_cast<char*>(child_obj) + be.offset;
+            child_obj = be.adjust_fn != nullptr ? be.adjust_fn(child_obj) : (static_cast<char*>(child_obj) + be.offset);
         }
         resolve_call_on_obj_in<R>(bm, child_obj, name, given_ids, n_args, store, depth + 1, out_m, out_obj);
         if (out_m != nullptr) { return; }
     }
 }
+
+
+
 
 // 解析重载并同时算出该方法声明类子对象的 obj 指针 (多继承/虚继承/私有继承 adjuster 均精确)
 template<typename R = void, typename... Args>
@@ -509,7 +646,7 @@ inline void resolve_call_on_obj(const type_meta* meta, void* obj, const char* na
     out_obj = obj;
     if (meta == nullptr || name == nullptr) { return; }
     std::array<int, sizeof...(Args)> given_ids{ type_id::get_type_id<canonical_type_t<Args>>()... };
-    ((void)args, ...);
+    (void)sizeof...(args);
     const storage* st = meta->owner_storage;
     resolve_call_on_obj_in<R>(meta, obj, name, given_ids.data(), sizeof...(Args), st, 0, out_m, out_obj);
 }
@@ -574,22 +711,28 @@ operating_message invoke_to_out(const method_meta* m, void* obj, R* out, Args&&.
         if (out == nullptr) { return detail::report(om_err_null_pointer); }
         if constexpr (std::is_assignable_v<R&, R>)
         {
-            alignas(R) std::byte result_buf[sizeof(R)];
             if (m->return_kind == method_return_ref)
             {
                 void* addr = nullptr;
                 m->invoker(obj, arg_ptrs.data(), &addr, m->fn_storage.data());
                 if (addr == nullptr) { return detail::report(om_err_null_pointer); }
-                new (result_buf) R(*static_cast<const R*>(addr));
+                *out = *static_cast<const R*>(addr);
+                return {};
+            }
+            if constexpr (std::is_trivially_destructible_v<R> && std::is_trivially_copyable_v<R>)
+            {
+                m->invoker(obj, arg_ptrs.data(), out, m->fn_storage.data());
+                return {};
             }
             else
             {
+                alignas(R) std::byte result_buf[sizeof(R)];
                 m->invoker(obj, arg_ptrs.data(), result_buf, m->fn_storage.data());
+                R* p = std::launder(reinterpret_cast<R*>(result_buf));
+                *out = std::move(*p);
+                p->~R();
+                return {};
             }
-            R* p = std::launder(reinterpret_cast<R*>(result_buf));
-            *out = std::move(*p);
-            p->~R();
-            return {};
         }
         else
         {
@@ -599,6 +742,71 @@ operating_message invoke_to_out(const method_meta* m, void* obj, R* out, Args&&.
 }
 
 } // namespace detail
+
+namespace detail
+{
+// 扁平条目热路径指针查找: 单指针返回无 sret; out_cache_ok 告知扁平缓存是否可用
+LCF_FORCE_INLINE const detail::flat_field_entry* lookup_flat_entry(const type_meta* meta, const storage* store,
+    std::string_view name, bool& cache_ok) noexcept
+{
+    cache_ok = false;
+    if (meta == nullptr || name.empty()) { return nullptr; }
+    ensure_flat_field_index(meta, store);
+    if (meta->flat_built_epoch == 0) { return nullptr; }
+    cache_ok = true;
+    const int pos1 = meta->flat_fields.resolve(name);
+    if (pos1 <= 0 || static_cast<size_t>(pos1) > meta->flat_entry_count) { return nullptr; }
+    return &meta->flat_entries[static_cast<size_t>(pos1 - 1)];
+}
+
+[[nodiscard]] LCF_FORCE_INLINE void* flat_entry_addr(const type_meta* meta, const detail::flat_field_entry* e, void* obj) noexcept
+{
+    if (e == nullptr || obj == nullptr || e->meta == nullptr || e->meta->has_accessor()) { return nullptr; }
+    if (e->step_count == 0) [[likely]] { return static_cast<void*>(static_cast<char*>(obj) + e->merged_offset); }
+    char* p = static_cast<char*>(obj);
+    const detail::flat_base_step* st = meta->flat_step_pool.data() + e->step_start;
+    for (uint32_t i = 0; i < e->step_count; ++i)
+    {
+        if (st[i].adjust != nullptr) { p = static_cast<char*>(st[i].adjust(p)); }
+        else { p += st[i].offset; }
+        if (p == nullptr) { return nullptr; }
+    }
+    return p + e->merged_offset;
+}
+
+
+template<typename R>
+inline R* try_get_by_name_fallback(const type_meta* meta, const storage* store, void* obj, const char* field_name) noexcept
+{
+    const char* faddr = nullptr;
+    const field_meta* fm = find_field_inherited(meta, std::string_view(field_name), store, static_cast<const char*>(obj), 0, &faddr);
+    if (fm == nullptr || faddr == nullptr || fm->array_rank > 0 || fm->is_const() || fm->has_accessor()) { return nullptr; }
+    if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
+    return reinterpret_cast<R*>(const_cast<char*>(faddr));
+}
+
+template<typename R>
+inline const R* try_get_by_name_cfallback(const type_meta* meta, const storage* store, const void* obj, const char* field_name) noexcept
+{
+    const char* faddr = nullptr;
+    const field_meta* fm = find_field_inherited(meta, std::string_view(field_name), store, static_cast<const char*>(obj), 0, &faddr);
+    if (fm == nullptr || faddr == nullptr || fm->array_rank > 0 || fm->has_accessor()) { return nullptr; }
+    if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
+    return reinterpret_cast<const R*>(faddr);
+}
+
+LCF_FORCE_INLINE resolved_field make_resolved_from_entry(const type_meta* meta, const detail::flat_field_entry* e) noexcept
+{
+    resolved_field out{};
+    if (meta == nullptr || e == nullptr) { return out; }
+    out.meta = e->meta;
+    out.merged_offset = e->merged_offset;
+    out.step_count = e->step_count;
+    out.steps = (e->step_count > 0) ? (meta->flat_step_pool.data() + e->step_start) : nullptr;
+    return out;
+}
+
+}
 
 class query_view
 {
@@ -650,14 +858,19 @@ public:
     [[nodiscard]] const field_meta* local_field_by_name(const char* name) const noexcept
     {
         if (meta_ == nullptr || name == nullptr || name[0] == '\0') { return nullptr; }
-        return detail::find_local_field(meta_, std::string_view(name));
+        return detail::find_local_field_cstr(meta_, name);
     }
 
     // 按名查找字段 (含基类字段, 派生优先 O(1) 扁平哈希索引)
-    [[nodiscard]] const field_meta* field_by_name(const char* name) const noexcept
+    [[nodiscard]] LCF_FORCE_INLINE const field_meta* field_by_name(const char* name) const noexcept
     {
-        const resolved_field rf = find_field(name);
-        return rf.meta;
+        if (meta_ == nullptr || name == nullptr || name[0] == '\0') { return nullptr; }
+        if (meta_->base_offsets.size() == 0) [[likely]] { return detail::find_local_field_cstr(meta_, name); }
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(name), cache_ok);
+        if (e != nullptr) { return e->meta; }
+        if (!cache_ok) { return detail::find_field_inherited(meta_, std::string_view(name), store_, nullptr, 0, nullptr); }
+        return nullptr;
     }
 
     // 一次查得字段定位项: 缓存命中时后续 address(obj) 仅 O(步数) 地址运算 (accessor 字段返回 meta 但 address 为 nullptr)
@@ -666,19 +879,11 @@ public:
     {
         resolved_field out{};
         if (meta_ == nullptr || name == nullptr || name[0] == '\0') { return out; }
-        detail::ensure_flat_field_index(meta_, store_);
-        if (meta_->flat_built_epoch != 0)
-        {
-            const int pos1 = meta_->flat_fields.resolve(std::string_view(name));
-            if (pos1 <= 0 || static_cast<size_t>(pos1) > meta_->flat_entry_count) { return out; }
-            const detail::flat_field_entry& e = meta_->flat_entries[static_cast<size_t>(pos1 - 1)];
-            out.meta = e.meta;
-            out.merged_offset = e.merged_offset;
-            out.step_count = e.steps.size();
-            out.steps = (out.step_count > 0) ? e.steps.data() : nullptr;
-            return out;
-        }
-        return detail::find_resolved_fallback(meta_, std::string_view(name), store_, 0);
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(name), cache_ok);
+        if (e != nullptr) { return detail::make_resolved_from_entry(meta_, e); }
+        if (!cache_ok) { return detail::find_resolved_fallback(meta_, std::string_view(name), store_, 0); }
+        return out;
     }
 
     [[nodiscard]] const method_meta* method_by_name(const char* name) const noexcept
@@ -726,26 +931,46 @@ public:
     }
 
     template<typename R>
-    [[nodiscard]] R* try_get_by_name(void* obj, const char* field_name) const noexcept
+    [[nodiscard]] LCF_FORCE_INLINE R* try_get_by_name(void* obj, const char* field_name) const noexcept
     {
         if (obj == nullptr || meta_ == nullptr || field_name == nullptr || field_name[0] == '\0') { return nullptr; }
-        const char* faddr = nullptr;
-        const field_meta* fm = detail::find_field_inherited(meta_, std::string_view(field_name), store_,
-                                                           static_cast<const char*>(obj), 0, &faddr);
-        if (fm == nullptr || faddr == nullptr || fm->array_rank > 0 || fm->is_const() || fm->has_accessor()) { return nullptr; }
-        if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
-        return reinterpret_cast<R*>(const_cast<char*>(faddr));
+        if (meta_->base_offsets.size() == 0) [[likely]]
+        {
+            const field_meta* fm = detail::find_local_field_cstr(meta_, field_name);
+            if (fm == nullptr || fm->array_rank > 0 || fm->is_const() || fm->has_accessor()
+                || fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
+            return reinterpret_cast<R*>(static_cast<char*>(obj) + fm->offset);
+        }
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(field_name), cache_ok);
+        if (e != nullptr)
+        {
+            const field_meta* fm = e->meta;
+            if (fm == nullptr || fm->array_rank > 0 || fm->is_const() || fm->has_accessor()
+                || fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
+            void* addr = detail::flat_entry_addr(meta_, e, obj);
+            return (addr != nullptr) ? reinterpret_cast<R*>(addr) : nullptr;
+        }
+        if (!cache_ok) { return detail::try_get_by_name_fallback<R>(meta_, store_, obj, field_name); }
+        return nullptr;
     }
 
     template<typename R>
     [[nodiscard]] const R* try_get_by_name(const void* obj, const char* field_name) const noexcept
     {
         if (obj == nullptr || meta_ == nullptr || field_name == nullptr || field_name[0] == '\0') { return nullptr; }
-        const char* faddr = nullptr;
-        const field_meta* fm = detail::find_field_inherited(meta_, std::string_view(field_name), store_, static_cast<const char*>(obj), 0, &faddr);
-        if (fm == nullptr || faddr == nullptr || fm->array_rank > 0 || fm->has_accessor()) { return nullptr; }
-        if (fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
-        return reinterpret_cast<const R*>(faddr);
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(field_name), cache_ok);
+        if (e != nullptr)
+        {
+            const field_meta* fm = e->meta;
+            if (fm == nullptr || fm->array_rank > 0 || fm->has_accessor()
+                || fm->type_id != type_id::get_type_id<std::remove_cv_t<R>>()) { return nullptr; }
+            const void* addr = detail::flat_entry_addr(meta_, e, const_cast<void*>(obj));
+            return (addr != nullptr) ? reinterpret_cast<const R*>(addr) : nullptr;
+        }
+        if (!cache_ok) { return detail::try_get_by_name_cfallback<R>(meta_, store_, obj, field_name); }
+        return nullptr;
     }
 
     template<typename R>
@@ -771,24 +996,49 @@ public:
     [[nodiscard]] void* get_ptr(void* obj, const char* field_name) const noexcept
     {
         if (obj == nullptr || meta_ == nullptr || field_name == nullptr || field_name[0] == '\0') { return nullptr; }
-        const char* faddr = nullptr;
-        if (detail::find_field_inherited(meta_, std::string_view(field_name), store_,
-                                        static_cast<const char*>(obj), 0, &faddr) == nullptr)
+        if (meta_->base_offsets.size() == 0) [[likely]]
         {
-            return nullptr;
+            const field_meta* fm = detail::find_local_field_cstr(meta_, field_name);
+            if (fm == nullptr || fm->has_accessor()) { return nullptr; }
+            return static_cast<void*>(static_cast<char*>(obj) + fm->offset);
         }
-        return const_cast<char*>(faddr);
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(field_name), cache_ok);
+        if (e != nullptr)
+        {
+            if (e->meta == nullptr || e->meta->has_accessor()) { return nullptr; }
+            return detail::flat_entry_addr(meta_, e, obj);
+        }
+        if (!cache_ok)
+        {
+            const char* faddr = nullptr;
+            const field_meta* fm = detail::find_field_inherited(meta_, std::string_view(field_name), store_,
+                static_cast<const char*>(obj), 0, &faddr);
+            if (fm == nullptr || fm->has_accessor()) { return nullptr; }
+            return const_cast<char*>(faddr);
+        }
+        return nullptr;
     }
 
     [[nodiscard]] const void* get_ptr(const void* obj, const char* field_name) const noexcept
     {
         if (obj == nullptr || meta_ == nullptr || field_name == nullptr || field_name[0] == '\0') { return nullptr; }
-        const char* faddr = nullptr;
-        if (detail::find_field_inherited(meta_, std::string_view(field_name), store_, static_cast<const char*>(obj), 0, &faddr) == nullptr)
+        bool cache_ok = false;
+        const detail::flat_field_entry* e = detail::lookup_flat_entry(meta_, store_, std::string_view(field_name), cache_ok);
+        if (e != nullptr)
         {
-            return nullptr;
+            if (e->meta == nullptr || e->meta->has_accessor()) { return nullptr; }
+            return detail::flat_entry_addr(meta_, e, const_cast<void*>(obj));
         }
-        return faddr;
+        if (!cache_ok)
+        {
+            const char* faddr = nullptr;
+            const field_meta* fm = detail::find_field_inherited(meta_, std::string_view(field_name), store_,
+                static_cast<const char*>(obj), 0, &faddr);
+            if (fm == nullptr || fm->has_accessor()) { return nullptr; }
+            return faddr;
+        }
+        return nullptr;
     }
 
     // === 值语义字段读写 (兼容普通字段与 accessor 位域/引用成员/计算属性字段; 不产生堆分配) ===

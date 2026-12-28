@@ -7,10 +7,10 @@
 //   触达 utf8pp 自身的分配失败检查 → memory::handle_oom 漏斗。
 // 断言政策 (与 fix3-oom-core 协调定稿):
 //   注册钩子: utf8pp 站点触发钩子 (标记 "[HOOK] utf8pp::<站点>"), 诊断含
-//             字面 "out_of_memory" 与站点名, 进程仍致命终止 (钩子仅通知)。
-//   无钩子/注销钩子: utf8pp 站点仍致命终止, 诊断含站点名 + out_of_memory, 无钩子标记。
+//             字面 "out_of_memory" 与站点名, 进程非致命返回, 对象保持空哨兵 (钩子与 OM 同时上报)。
+//   无钩子/注销钩子: utf8pp 站点仍非致命返回空哨兵, 通过 last_om_error() 上报 out_of_memory, 无 legacy 钩子触发。
 //   正常路径: 所有被改站点成功执行, 钩子绝不触发, 退出码 0。
-// 退出码: MinGW abort() → 0xC0000409 (fastfail), 兼容 CRT 退出码 3。
+// 退出码: 非致命政策下所有探针正常返回 0; 内部 CASE_CHECK 失败返回非零。
 #include "test_common.hpp"
 #include "include/part/utf8pp/utf8pp.hpp"
 #include <string>
@@ -41,11 +41,35 @@ static int case_done()
     return g_case_failures == 0 ? 0 : 10;
 }
 
-// OOM 通知钩子: 打印标记到 stderr (父进程捕获后断言)
+static int g_oom_hook_calls = 0;
+static char g_oom_last_site[128] = {};
+
+// OOM 通知钩子: 计数并记录站点名, 同时打印标记到 stderr (父进程捕获后断言)
 static void oom_marker_hook(size_t bytes, const char* name) noexcept
 {
+    ++g_oom_hook_calls;
+    std::snprintf(g_oom_last_site, sizeof(g_oom_last_site), "%s", name ? name : "");
     std::fprintf(stderr, "[HOOK] %s %zu\n", name ? name : "?", bytes);
     std::fflush(stderr);
+}
+
+static void reset_case_state(bool with_hook) noexcept
+{
+    g_case_failures = 0;
+    g_oom_hook_calls = 0;
+    g_oom_last_site[0] = '\0';
+    memory::set_oom_hook(with_hook ? oom_marker_hook : nullptr);
+}
+
+static bool check_nonfatal_oom(const char* expected_site, bool with_hook) noexcept
+{
+    if (!last_om_error().om.is_code(om_err_out_of_memory)) return false;
+    if (with_hook)
+    {
+        return g_oom_hook_calls > 0 && std::strcmp(g_oom_last_site, expected_site) == 0;
+    }
+    return g_oom_hook_calls == 0 && last_om_error().site.subject != nullptr
+        && std::strcmp(last_om_error().site.subject, expected_site) == 0;
 }
 
 // ---- 确定性巨量请求常量 (走溢出守卫, 见文件头注释) ----
@@ -59,59 +83,76 @@ static constexpr size_t k_reserve_cp_req = 3074457345618258602ULL;
 // ---- 用例: init_from_utf8 漏斗 (注册钩子) ----
 static int case_init_hook()
 {
-    memory::set_oom_hook(oom_marker_hook);
-    (void)utf8pp("x", k_init_len);   // 分配失败 → handle_oom → 钩子 → abort
-    return 0;                        // 不可达
+    reset_case_state(true);
+    utf8pp u("x", k_init_len);
+    CASE_CHECK(u.byte_size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::init_from_utf8", true));
+    return case_done();
 }
 
 // ---- 用例: init_from_utf8 漏斗 (无钩子) ----
 static int case_init_nohook()
 {
-    (void)utf8pp("x", k_init_len);
-    return 0;
+    reset_case_state(false);
+    utf8pp u("x", k_init_len);
+    CASE_CHECK(u.byte_size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::init_from_utf8", false));
+    return case_done();
 }
 
 // ---- 用例: grow_byte_capacity 漏斗 (注册钩子) ----
 static int case_reserve_hook()
 {
-    memory::set_oom_hook(oom_marker_hook);
+    reset_case_state(true);
     utf8pp s;
     s.reserve(k_reserve_req);
-    return 0;
+    CASE_CHECK(s.size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::grow_byte_capacity", true));
+    return case_done();
 }
 
 // ---- 用例: grow_byte_capacity 漏斗 (无钩子) ----
 static int case_reserve_nohook()
 {
+    reset_case_state(false);
     utf8pp s;
     s.reserve(k_reserve_req);
-    return 0;
+    CASE_CHECK(s.size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::grow_byte_capacity", false));
+    return case_done();
 }
 
 // ---- 用例: grow_cp_capacity 漏斗 (注册钩子) ----
 static int case_reserve_cp_hook()
 {
-    memory::set_oom_hook(oom_marker_hook);
+    reset_case_state(true);
     utf8pp s;
     s.reserve_cp(k_reserve_cp_req);
-    return 0;
+    CASE_CHECK(s.size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::grow_cp_capacity", true));
+    return case_done();
 }
 
 // ---- 用例: grow_cp_capacity 漏斗 (无钩子) ----
 static int case_reserve_cp_nohook()
 {
+    reset_case_state(false);
     utf8pp s;
     s.reserve_cp(k_reserve_cp_req);
-    return 0;
+    CASE_CHECK(s.size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::grow_cp_capacity", false));
+    return case_done();
 }
 
 // ---- 用例: 注销钩子后仍致命终止 ----
 static int case_hook_unregister()
 {
-    memory::set_oom_hook(oom_marker_hook);
-    memory::set_oom_hook(nullptr);   // 注销
-    (void)utf8pp("x", k_init_len);
-    return 0;
+    reset_case_state(true);
+    memory::set_oom_hook(nullptr);
+    utf8pp u("x", k_init_len);
+    CASE_CHECK(u.byte_size() == 0);
+    CASE_CHECK(check_nonfatal_oom("utf8pp::init_from_utf8", false));
+    return case_done();
 }
 
 // ---- 用例: 正常路径全绿, 钩子不触发 ----
@@ -262,11 +303,6 @@ static child_result run_child_capture(const char* case_name, DWORD timeout_ms, s
     return r;
 }
 
-static bool is_abort_code(DWORD code)
-{
-    return code == 0xC0000409u || code == 3u;
-}
-
 static bool contains(const std::string& hay, const char* needle)
 {
     return hay.find(needle) != std::string::npos;
@@ -292,77 +328,48 @@ int main(int argc, char** argv)
         return 20;
     }
 
-#ifndef _WIN32
-    // 非 Windows: 子进程捕获基础设施不可用, 仅跑正常路径子用例
-    t_begin("test_module_utf8pp_oom — utf8pp OOM 漏斗回归");
-    t_section(1, "正常路径 (非 Windows 跳过子进程实证)");
+    t_begin("test_module_utf8pp_oom — utf8pp OOM 漏斗回归 (非致命)");
+
+    t_section(1, "进程内非致命 OOM: 返回空哨兵 + out_of_memory + 钩子通知");
+    t_check("init 有钩子非致命", case_init_hook() == 0);
+    t_check("reserve_byte 有钩子非致命", case_reserve_hook() == 0);
+    t_check("reserve_cp 有钩子非致命", case_reserve_cp_hook() == 0);
+    t_check("init 无钩子非致命", case_init_nohook() == 0);
+    t_check("reserve_byte 无钩子非致命", case_reserve_nohook() == 0);
+    t_check("reserve_cp 无钩子非致命", case_reserve_cp_nohook() == 0);
+    t_check("注销钩子后非致命且无钩子", case_hook_unregister() == 0);
     t_check("normal 用例退出码 0", case_normal() == 0);
-    return t_end("test_module_utf8pp_oom");
-#else
-    t_begin("test_module_utf8pp_oom — utf8pp OOM 漏斗回归");
+    memory::set_oom_hook(nullptr);
 
-    t_section(1, "注册钩子: utf8pp 站点触发钩子 + 诊断含 out_of_memory + 仍致命");
+#ifdef _WIN32
+    t_section(2, "Windows 子进程隔离: 所有 OOM 探针不崩溃退出码 0");
     {
         std::string out;
-        child_result r1 = run_child_capture("init_hook", 15000, out);
-        t_check("init 钩子: 致命终止", !r1.timed_out && is_abort_code(r1.code));
-        t_check("init 钩子: 触发 utf8pp 站点钩子", contains(out, "[HOOK] utf8pp::init_from_utf8"));
-        t_check("init 钩子: 诊断含 out_of_memory+站点", contains(out, "out_of_memory")
-            && contains(out, "utf8pp::init_from_utf8"));
-
-        child_result r2 = run_child_capture("reserve_hook", 15000, out);
-        t_check("reserve 钩子: 致命终止", !r2.timed_out && is_abort_code(r2.code));
-        t_check("reserve 钩子: 触发 utf8pp 站点钩子", contains(out, "[HOOK] utf8pp::grow_byte_capacity"));
-        t_check("reserve 钩子: 诊断含 out_of_memory+站点", contains(out, "out_of_memory")
-            && contains(out, "utf8pp::grow_byte_capacity"));
-
-        child_result r3 = run_child_capture("reserve_cp_hook", 15000, out);
-        t_check("reserve_cp 钩子: 致命终止", !r3.timed_out && is_abort_code(r3.code));
-        t_check("reserve_cp 钩子: 触发 utf8pp 站点钩子", contains(out, "[HOOK] utf8pp::grow_cp_capacity"));
-        t_check("reserve_cp 钩子: 诊断含 out_of_memory+站点", contains(out, "out_of_memory")
-            && contains(out, "utf8pp::grow_cp_capacity"));
+        struct hook_case { const char* mode; const char* site; bool with_hook; };
+        static const hook_case cases[] = {
+            {"init_hook", "utf8pp::init_from_utf8", true},
+            {"reserve_hook", "utf8pp::grow_byte_capacity", true},
+            {"reserve_cp_hook", "utf8pp::grow_cp_capacity", true},
+            {"init_nohook", nullptr, false},
+            {"reserve_nohook", nullptr, false},
+            {"reserve_cp_nohook", nullptr, false},
+            {"hook_unregister", nullptr, false},
+        };
+        for (const auto& c : cases)
+        {
+            child_result r = run_child_capture(c.mode, 15000, out);
+            const std::string tag = std::string(c.mode) + " 子进程安全退出码 0";
+            t_check(tag.c_str(), !r.timed_out && r.code == 0);
+            if (c.with_hook)
+            {
+                t_check("子进程钩子标记含对应 utf8pp 站点", contains(out, "[HOOK] ") && contains(out, c.site));
+            }
+            else
+            {
+                t_check("子进程无钩子模式无 [HOOK] 标记", !contains(out, "[HOOK]"));
+            }
+        }
     }
-
-    t_section(2, "无钩子: utf8pp 漏斗自身致命终止 (非池内), 诊断含站点+out_of_memory");
-    {
-        std::string out;
-        child_result r1 = run_child_capture("init_nohook", 15000, out);
-        t_check("init 无钩子: 致命终止", !r1.timed_out && is_abort_code(r1.code));
-        t_check("init 无钩子: 诊断含站点+out_of_memory", contains(out, "utf8pp::init_from_utf8")
-            && contains(out, "out_of_memory"));
-        t_check("init 无钩子: 无钩子标记", !contains(out, "[HOOK]"));
-
-        child_result r2 = run_child_capture("reserve_nohook", 15000, out);
-        t_check("reserve 无钩子: 致命终止", !r2.timed_out && is_abort_code(r2.code));
-        t_check("reserve 无钩子: 诊断含站点+out_of_memory", contains(out, "utf8pp::grow_byte_capacity")
-            && contains(out, "out_of_memory"));
-        t_check("reserve 无钩子: 无钩子标记", !contains(out, "[HOOK]"));
-
-        child_result r3 = run_child_capture("reserve_cp_nohook", 15000, out);
-        t_check("reserve_cp 无钩子: 致命终止", !r3.timed_out && is_abort_code(r3.code));
-        t_check("reserve_cp 无钩子: 诊断含站点+out_of_memory", contains(out, "utf8pp::grow_cp_capacity")
-            && contains(out, "out_of_memory"));
-        t_check("reserve_cp 无钩子: 无钩子标记", !contains(out, "[HOOK]"));
-    }
-
-    t_section(3, "注销钩子后仍致命终止, 无钩子标记");
-    {
-        std::string out;
-        child_result r = run_child_capture("hook_unregister", 15000, out);
-        t_check("注销钩子: 致命终止", !r.timed_out && is_abort_code(r.code));
-        t_check("注销钩子: 诊断含站点+out_of_memory", contains(out, "utf8pp::init_from_utf8")
-            && contains(out, "out_of_memory"));
-        t_check("注销钩子: 无钩子标记", !contains(out, "[HOOK]"));
-    }
-
-    t_section(4, "正常路径: 全部被改站点成功执行, 钩子不触发");
-    {
-        std::string out;
-        child_result r = run_child_capture("normal", 15000, out);
-        t_check("normal: 退出码 0", !r.timed_out && r.code == 0);
-        t_check("normal: 钩子绝不触发", !contains(out, "[HOOK]"));
-    }
-
-    return t_end("test_module_utf8pp_oom");
 #endif
+    return t_end("test_module_utf8pp_oom");
 }
