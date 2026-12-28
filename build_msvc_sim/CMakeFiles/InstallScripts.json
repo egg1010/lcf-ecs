@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/egg/\u684c\u9762/lcf-ecs/build_msvc_sim/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
