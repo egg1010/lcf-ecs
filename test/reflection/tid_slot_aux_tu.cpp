@@ -10,8 +10,6 @@ int earliest_ids[3] = {0, 0, 0};
 int default_ctor_ids[3] = {0, 0, 0};
 bool earliest_ran = false;
 
-#if defined(__GNUC__) || defined(__clang__)
-// MSVC 无 constructor 属性, 整段不编译以免 C4505 未引用告警
 static void record_earliest() noexcept
 {
     if (tid_slot_probe::earliest_ran) { return; }
@@ -20,7 +18,6 @@ static void record_earliest() noexcept
     tid_slot_probe::earliest_ids[1] = type_id::get_type_id<tid_slot_test_types::beta_type>();
     tid_slot_probe::earliest_ids[2] = type_id::get_type_id<tid_slot_test_types::gamma_type>();
 }
-#endif
 
 struct default_global_obj
 {
@@ -32,10 +29,16 @@ struct default_global_obj
     }
 };
 
+static default_global_obj g_default_global_obj{};
+
 #if defined(__GNUC__) || defined(__clang__)
 // init_array 高优先级 (101 < 65535), 抢在所有默认优先级全局构造函数之前执行
 __attribute__((constructor(101))) static void run_earliest_hook() noexcept { record_earliest(); }
+#elif defined(_MSC_VER)
+// MSVC 无 constructor 属性: 函数指针放入 .CRT$XCT 段, CRT 按字母序遍历 .CRT$XC* 段内指针,
+// XCT 排在用户全局构造函数所在的 XCU 之前, 同样抢在所有默认全局构造函数之前执行
+static void run_earliest_hook() noexcept { record_earliest(); }
+#pragma section(".CRT$XCT", long, read)
+__declspec(allocate(".CRT$XCT")) void (*g_run_earliest_hook)() noexcept = &run_earliest_hook;
 #endif
-
-static default_global_obj g_default_global_obj{};
 } // namespace tid_slot_probe
