@@ -10,6 +10,8 @@ int earliest_ids[3] = {0, 0, 0};
 int default_ctor_ids[3] = {0, 0, 0};
 bool earliest_ran = false;
 
+#if defined(__GNUC__) || defined(__clang__)
+// MSVC 无 constructor 属性, 整段不编译以免 C4505 未引用告警
 static void record_earliest() noexcept
 {
     if (tid_slot_probe::earliest_ran) { return; }
@@ -18,6 +20,7 @@ static void record_earliest() noexcept
     tid_slot_probe::earliest_ids[1] = type_id::get_type_id<tid_slot_test_types::beta_type>();
     tid_slot_probe::earliest_ids[2] = type_id::get_type_id<tid_slot_test_types::gamma_type>();
 }
+#endif
 
 struct default_global_obj
 {

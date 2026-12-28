@@ -3239,10 +3239,11 @@ inline constexpr ref_member_tag ref_member{};
 #define REFLECT_CALL(i, f) \
     if constexpr (std::is_reference_v<decltype(REFLECT_CAT(m, i))>) { f(ref_member, i); } \
     else { f(REFLECT_CAT(m, i), i); }
-#define REFLECT_BRANCH(i, data)     else if constexpr (N == i) {         auto& [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_CALL, f)     }
+// 各 N 分支为独立顶层 if constexpr 而非 else-if 链: MSVC 嵌套块硬上限 128 层, 链式写法在 REFLECT_MAX_FIELDS > 128 时触发 C1061
+#define REFLECT_BRANCH(i, data)     if constexpr (N == i) {         auto& [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_CALL, f)     }
 #define REFLECT_SIZE_USE(i, data) (void)REFLECT_CAT(m, i);
 #define REFLECT_SIZE_CALL(i, data) + sizeof(decltype(REFLECT_CAT(m, i)))
-#define REFLECT_SIZE_BRANCH(i, data)     else if constexpr (N == i)     {         auto [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_SIZE_USE, ~)         return 0 REFLECT_REPEAT(i, REFLECT_SIZE_CALL, ~);     }
+#define REFLECT_SIZE_BRANCH(i, data)     if constexpr (N == i)     {         auto [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_SIZE_USE, ~)         return 0 REFLECT_REPEAT(i, REFLECT_SIZE_CALL, ~);     }
 
 template<typename T>
 constexpr size_t member_size_sum() noexcept
@@ -3253,7 +3254,6 @@ constexpr size_t member_size_sum() noexcept
     else
     {
         type obj{};
-        if constexpr (N == 0) { return 0; }
         REFLECT_REPEAT1(REFLECT_MAX_FIELDS, REFLECT_SIZE_BRANCH, ~)
         return 0;
     }
@@ -3293,7 +3293,6 @@ LCF_FORCE_INLINE void for_each_member(T& obj, F&& f)
     }
     else
     {
-        if constexpr (N == 0) { return; }
         REFLECT_REPEAT1(REFLECT_MAX_FIELDS, REFLECT_BRANCH, ~)
     }
 }
