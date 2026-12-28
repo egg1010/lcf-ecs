@@ -254,10 +254,8 @@ int main(int argc, char** argv)
         t_check("ro_agg3 无裸数组", !reflect::detail::has_raw_array_member_v<ro_agg3>);
         t_check("ro_agg3 无位域", !reflect::detail::has_bitfield_v<ro_agg3>);
         t_check("ro_nested 嵌套不膨胀", !reflect::detail::has_raw_array_member_v<ro_nested>);
-        t_check("ro_arr4 检出裸数组 (探测可靠的编译器)", reflect::detail::has_raw_array_member_v<ro_arr4>
-                                                     == reflect::detail::paren_init_supported_v);
-        t_check("ro_arrmid 检出裸数组 (探测可靠的编译器)", reflect::detail::has_raw_array_member_v<ro_arrmid>
-                                                       == reflect::detail::paren_init_supported_v);
+        t_check("ro_arr4 检出裸数组", reflect::detail::has_raw_array_member_v<ro_arr4>);
+        t_check("ro_arrmid 检出裸数组", reflect::detail::has_raw_array_member_v<ro_arrmid>);
         t_check("ro_bf 检出位域", reflect::detail::has_bitfield_v<ro_bf>);
         t_check("ro_empty 不误报", !reflect::detail::has_raw_array_member_v<ro_empty>
                                    && !reflect::detail::has_bitfield_v<ro_empty>);
@@ -434,33 +432,28 @@ int main(int argc, char** argv)
         t_check("register_type_ops 返回类型可检查", ok.code() == 0);
     }
 
-    t_section(11, "圆括号计数探测: 探测可靠的编译器精确判定, 不可靠的编译器停用判定");
+    t_section(11, "子列表花括号计数: 真实成员数不随裸数组膨胀, 各编译器一致判定");
     {
-        // MSVC 的圆括号聚合初始化不接受需要用户定义转换的聚合元素 (不符合 P0960), 计数少计, 判定停用
-        constexpr bool supported = reflect::detail::paren_init_supported_v;
-        t_check("paren_count 非聚合==0", reflect::detail::paren_field_count_v<int> == 0);
-        t_check("paren_count 纯标量聚合 ro_agg3==3 (一次探测命中)", reflect::detail::paren_field_count_v<ro_agg3> == 3
-                                                                  && reflect::detail::field_count_v<ro_agg3> == 3);
-        t_check("paren_count ro_agg1==1", reflect::detail::paren_field_count_v<ro_agg1> == 1);
-        t_check("paren_count ro_empty==0", reflect::detail::paren_field_count_v<ro_empty> == 0);
-        t_check("paren_count ro_arr4==1 (花括号4/圆括号1)", reflect::detail::paren_field_count_v<ro_arr4> == 1
-                                                           && reflect::detail::field_count_v<ro_arr4> == 4);
-        t_check("paren_count ro_arrmid==1 (花括号5/圆括号1)", reflect::detail::paren_field_count_v<ro_arrmid> == 1
-                                                             && reflect::detail::field_count_v<ro_arrmid> == 5);
-        if constexpr (supported)
-        {
-            t_check("paren_count ro_nested==2 (聚合元素可转换)", reflect::detail::paren_field_count_v<ro_nested> == 2);
-            t_check("paren_count ro_arrlast==2 (末位裸数组)", reflect::detail::paren_field_count_v<ro_arrlast> == 2);
-            t_check("paren_count ro_arr_in_nested==2", reflect::detail::paren_field_count_v<ro_arr_in_nested> == 2);
-        }
-        else
-        {
-            t_check("探测不可靠: 判定停用, 不误报合法聚合", !reflect::detail::has_raw_array_member_v<ro_nested>
-                                                          && !reflect::detail::has_raw_array_member_v<ro_agg3>
-                                                          && !reflect::detail::has_raw_array_member_v<ro_derived_members_only>);
-        }
-        t_check("ro_arrlast 检出与否取决于探测可靠性", reflect::detail::has_raw_array_member_v<ro_arrlast> == supported
-                                                      && reflect::detail::field_count_v<ro_arrlast> == 4);
+        // 平铺花括号计数对裸数组成员因省略而膨胀; 子列表 {any} 元素恰好初始化一个成员, 得到真实成员数;
+        // 不依赖圆括号聚合初始化 (P0960): MSVC 的圆括号初始化不接受需用户定义转换的聚合元素, 不可用于计数
+        t_check("true_count 非聚合==0", reflect::detail::true_field_count_v<int> == 0);
+        t_check("true_count 纯标量聚合 ro_agg3==3 (一次探测命中)", reflect::detail::true_field_count_v<ro_agg3> == 3
+                                                                 && reflect::detail::field_count_v<ro_agg3> == 3);
+        t_check("true_count ro_agg1==1", reflect::detail::true_field_count_v<ro_agg1> == 1);
+        t_check("true_count ro_empty==0", reflect::detail::true_field_count_v<ro_empty> == 0);
+        t_check("true_count ro_arr4==1 (平铺4/真实1)", reflect::detail::true_field_count_v<ro_arr4> == 1
+                                                      && reflect::detail::field_count_v<ro_arr4> == 4);
+        t_check("true_count ro_arrmid==3 (平铺5/真实3)", reflect::detail::true_field_count_v<ro_arrmid> == 3
+                                                         && reflect::detail::field_count_v<ro_arrmid> == 5);
+        t_check("true_count ro_nested==2", reflect::detail::true_field_count_v<ro_nested> == 2);
+        t_check("true_count ro_arrlast==3 (末位裸数组)", reflect::detail::true_field_count_v<ro_arrlast> == 3
+                                                       && reflect::detail::field_count_v<ro_arrlast> == 4);
+        t_check("true_count ro_arr_in_nested==2", reflect::detail::true_field_count_v<ro_arr_in_nested> == 2);
+        t_check("嵌套聚合/仅基类含成员的派生聚合不误报", !reflect::detail::has_raw_array_member_v<ro_nested>
+                                                     && !reflect::detail::has_raw_array_member_v<ro_arr_in_nested>
+                                                     && !reflect::detail::has_raw_array_member_v<ro_derived_members_only>);
+        t_check("ro_arrlast 检出裸数组", reflect::detail::has_raw_array_member_v<ro_arrlast>
+                                        && reflect::detail::field_count_v<ro_arrlast> == 4);
         t_check("ro_arr_in_nested 成员聚合内裸数组不膨胀", !reflect::detail::has_raw_array_member_v<ro_arr_in_nested>
                                                           && reflect::detail::field_count_v<ro_arr_in_nested> == 2);
         ro_arr_in_nested nested_raw{};

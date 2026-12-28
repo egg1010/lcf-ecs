@@ -1,0 +1,4 @@
+/home/egg/桌面/lcf-ecs/build_msvc_sim/CMakeFiles/_CMakeLTOTest-CXX/bin/CMakeFiles/foo.dir
+/home/egg/桌面/lcf-ecs/build_msvc_sim/CMakeFiles/_CMakeLTOTest-CXX/bin/CMakeFiles/boo.dir
+/home/egg/桌面/lcf-ecs/build_msvc_sim/CMakeFiles/_CMakeLTOTest-CXX/bin/CMakeFiles/edit_cache.dir
+/home/egg/桌面/lcf-ecs/build_msvc_sim/CMakeFiles/_CMakeLTOTest-CXX/bin/CMakeFiles/rebuild_cache.dir

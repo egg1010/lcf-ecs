@@ -22,3 +22,5 @@ __pycache__
 临时/
 临时测试/
 备份/
+build_mf1024_clang/
+build_mf300_gcc/

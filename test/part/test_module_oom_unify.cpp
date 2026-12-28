@@ -170,6 +170,26 @@ void limit_process_memory(size_t bytes) noexcept
     }
 }
 
+// Job 提交上限是否真正生效: 超过上限的提交必须失败. 不生效的环境 (如 Wine 不执行 JOB_OBJECT_LIMIT_PROCESS_MEMORY)
+// 会让后续"应当失败"的大分配真正成功并吃光宿主内存, 必须跳过这些场景
+bool job_memory_limit_enforced(size_t limit_bytes) noexcept
+{
+    void* p = VirtualAlloc(nullptr, limit_bytes + (size_t{64} << 20), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (p == nullptr) return true;
+    VirtualFree(p, 0, MEM_RELEASE);
+    return false;
+}
+
+// 返回 true 表示 Job 上限未生效, 调用方应跳过场景并以退出码 0 结束
+bool skip_if_job_limit_ineffective(const std::string& name) noexcept
+{
+    if (job_memory_limit_enforced(size_t{256} << 20)) return false;
+    std::printf("JOB_LIMIT_NOT_ENFORCED:%s\n", name.c_str());
+    std::fflush(stdout);
+    memory::set_oom_hook(nullptr);
+    return true;
+}
+
 int child_main(const std::string& arg) noexcept
 {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -193,6 +213,7 @@ int child_main(const std::string& arg) noexcept
     {
         // Job 提交上限 256MB 下非致命 OOM: 分配失败应触发 out_of_memory 而不终止
         limit_process_memory(size_t{256} << 20);
+        if (skip_if_job_limit_ineffective(name)) return 0;
         std::string s(size_t{2} << 20, 'x');
         memory::layered_allocator& a = string_to_code::allocator();
         for (int i = 0; i < 100000; ++i)
@@ -211,6 +232,7 @@ int child_main(const std::string& arg) noexcept
     if (name == "bitmask")
     {
         limit_process_memory(size_t{256} << 20);
+        if (skip_if_job_limit_ineffective(name)) return 0;
         multi_block_bitmask m;
         m.set_bit(0, 0, 0);
         m.reserve_blocks(0xFFFFFFFFu);
@@ -222,6 +244,7 @@ int child_main(const std::string& arg) noexcept
     if (name == "cp_bitmap")
     {
         limit_process_memory(size_t{256} << 20);
+        if (skip_if_job_limit_ineffective(name)) return 0;
         class_pool<char> p(230u << 20);
         const bool ok = last_om_error().om.is_code(om_err_out_of_memory) && (!with_hook || g_child_oom_hits > 0);
         memory::set_oom_hook(nullptr);
@@ -407,6 +430,11 @@ void test_fatal_subprocess()
             const child_run r = spawn_child(exe, scenario, logpath);
             if (!t_check((label + " 子进程启动").c_str(), r.launched)) continue;
             t_check((label + " 非致命正常退出码 0 不超时").c_str(), r.code == 0 && !r.hung);
+            if (has(r.out, "JOB_LIMIT_NOT_ENFORCED:"))
+            {
+                std::printf("      [%s 跳过: Job 提交上限未生效 (如 Wine 环境)]\n", label.c_str());
+                continue;
+            }
             if (std::strcmp(sc_name, "recoverable") == 0)
             {
                 t_check((label + " 打印 RECOVERABLE_RETURNED:0").c_str(), has(r.out, "RECOVERABLE_RETURNED:0"));

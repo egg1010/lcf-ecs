@@ -3151,48 +3151,47 @@ inline constexpr size_t field_count_v =
         ? static_cast<size_t>(REFLECT_MAX_FIELDS + 1)
         : detect_field_count<std::remove_cv_t<T>, REFLECT_MAX_FIELDS>();
 
-template<typename T, typename Seq, typename = void>
-struct can_paren_construct : std::false_type {};
-
-template<typename T, size_t... Is>
-struct can_paren_construct<T, std::index_sequence<Is...>,
-    std::void_t<decltype(T(any_type{Is}...))>> : std::true_type {};
-
-template<typename T, size_t N>
-inline constexpr bool can_paren_construct_n_v = can_paren_construct<T, std::make_index_sequence<N>>::value;
-
-template<typename T, size_t N>
-constexpr size_t detect_paren_field_count() noexcept
-{
-    if constexpr (!std::is_aggregate_v<T>) { return 0; }
-    else if constexpr (can_paren_construct_n_v<T, N>) { return N; }
-    else if constexpr (N > 1) { return detect_paren_field_count<T, N - 1>(); }
-    else { return 0; }
-}
-
-template<typename T>
-inline constexpr size_t paren_field_count_v =
-    exceeds_field_limit_v<T>
-        ? size_t{0}
-        : detect_paren_field_count<std::remove_cv_t<T>, field_count_v<T>>();
-
-struct paren_init_probe_element { int value; };
-struct paren_init_probe { paren_init_probe_element element; double scalar; };
-
-inline constexpr bool paren_init_supported_v = can_paren_construct_n_v<paren_init_probe, 2>;
-
-template<typename T>
-inline constexpr bool has_raw_array_member_v =
-    std::is_aggregate_v<std::remove_cv_t<T>> &&
-    paren_init_supported_v &&
-    !exceeds_field_limit_v<T> &&
-    (field_count_v<T> > paren_field_count_v<T>);
-
 template<typename T>
 inline constexpr bool aggregate_has_data_base_v =
     std::is_aggregate_v<std::remove_cv_t<T>> &&
     std::is_class_v<std::remove_cv_t<T>> &&
     !std::is_standard_layout_v<std::remove_cv_t<T>>;
+
+// 子列表花括号计数: 每个元素写成 {any_type{i}} 时恰好初始化一个成员, 不发生花括号省略, 得到真实成员数;
+// 不依赖圆括号聚合初始化 (P0960), 各编译器结论一致 (MSVC 的圆括号初始化不接受需用户定义转换的聚合元素)
+template<typename T, typename Seq, typename = void>
+struct can_construct_braced_n : std::false_type {};
+
+template<typename T, size_t... Is>
+struct can_construct_braced_n<T, std::index_sequence<Is...>,
+    std::void_t<decltype(T{ {any_type{Is}}... })>> : std::true_type {};
+
+template<typename T, size_t N>
+inline constexpr bool can_construct_braced_n_v =
+    can_construct_braced_n<T, std::make_index_sequence<N>>::value;
+
+template<typename T, size_t N>
+constexpr size_t detect_braced_field_count() noexcept
+{
+    if constexpr (!std::is_aggregate_v<T>) { return 0; }
+    else if constexpr (can_construct_braced_n_v<T, N>) { return N; }
+    else if constexpr (N > 1) { return detect_braced_field_count<T, N - 1>(); }
+    else { return 0; }
+}
+
+// 真实成员数: 平铺花括号计数仅在存在裸数组成员时因省略膨胀, 子列表计数不会
+template<typename T>
+inline constexpr size_t true_field_count_v =
+    exceeds_field_limit_v<T>
+        ? size_t{0}
+        : detect_braced_field_count<std::remove_cv_t<T>, field_count_v<T>>();
+
+// 平铺花括号计数 > 真实成员数 => 存在裸数组成员, 结构化绑定会给出过多名字, 判为不支持
+template<typename T>
+inline constexpr bool has_raw_array_member_v =
+    std::is_aggregate_v<std::remove_cv_t<T>> &&
+    !exceeds_field_limit_v<T> &&
+    (field_count_v<T> > true_field_count_v<T>);
 
 
 // 非 const 引用成员候选检测: 引用成员无法由非引用类型探针 prvalue 构造初始化
@@ -3243,7 +3242,7 @@ inline constexpr ref_member_tag ref_member{};
 #define REFLECT_BRANCH(i, data)     if constexpr (N == i) {         auto& [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_CALL, f)     }
 #define REFLECT_SIZE_USE(i, data) (void)REFLECT_CAT(m, i);
 #define REFLECT_SIZE_CALL(i, data) + sizeof(decltype(REFLECT_CAT(m, i)))
-#define REFLECT_SIZE_BRANCH(i, data)     if constexpr (N == i)     {         auto [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_SIZE_USE, ~)         return 0 REFLECT_REPEAT(i, REFLECT_SIZE_CALL, ~);     }
+#define REFLECT_SIZE_BRANCH(i, data)     if constexpr (N == i)     {         const auto& [REFLECT_ENUM(i, REFLECT_VAR, ~)] = obj;         REFLECT_REPEAT(i, REFLECT_SIZE_USE, ~)         return 0 REFLECT_REPEAT(i, REFLECT_SIZE_CALL, ~);     }
 
 template<typename T>
 constexpr size_t member_size_sum() noexcept
