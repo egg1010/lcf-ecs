@@ -15,7 +15,7 @@ One object per call, describing only the most recent failure. Unified error repo
 
 - 2 bytes (`uint16_t bits_` internally), trivially copyable, no heap allocation when writing or querying.
 - The low 14 bits hold the error code (`code_mask = 0x3FFFu`), returned by `code()` (0 means success); the top 2 bits hold the level (`level_shift = 14u`), returned by `level()` as debug / info / warn / error.
-- The object stores **no text**: `text()` always returns an empty `std::string_view`. Strings live in the compile-time error catalog and in the user error-code registry; query them on demand with `om_error_name` / `om_error_desc`. This keeps copying fixed-cost and failure handling allocation-free.
+- The object stores **no text** (no text interface is provided). Strings live in the compile-time error catalog and in the user error-code registry; query them on demand with `om_error_name` / `om_error_desc`. This keeps copying fixed-cost and failure handling allocation-free.
 
 ## msg_level
 
@@ -37,14 +37,10 @@ enum class msg_level : uint8_t {
 | `is_code(c)` | Test the error code (compared under the 14-bit mask) |
 | `level()` | Failure level |
 | `write_failure(code, level, loc = ...)` | Write code and level, **keeping the first failure** (no-op if already failed); `loc` is not stored in the object |
-| `write_failure_text(code, level, loc, text)` | Compatibility overload; ignores `text` and forwards to `write_failure` |
 | `write(success, args...)` / `write(args...)` | Extracts `msg::code_tag` (`om_err_*` constants) and `msg::level_tag` tags from arguments; does nothing when `success == true` or already failed; `write(false, ...)` without a non-zero code falls back to `om_err_internal_invariant`; never stores text |
 | `check(cond, args...)` | When `cond` is false, runs `write(false, args...)` and returns false; otherwise returns true |
 | `operator+=(other)` | Merges another `operating_message` (copies it only if this object is successful and `other` failed); keeps the first failure |
-| `operator+=(std::string_view)` / `clear_message()` | No-ops (text support removed); do not clear the code |
 | `reset()` | Restores success (`bits_ = 0`) |
-| `text()` / `truncated()` / `message_size()` | Always return empty string / false / 0 |
-| `set_text_mode(m)` / `text_mode()` / `set_min_level(l)` / `get_min_level()` | No-op compatibility interfaces: `text_mode()` is always `om_text_mode::off`, `get_min_level()` is always `msg_level::debug` |
 | `operator<<(ostream, om)` | Prints `ok` on success; `code=<number> level=<0..3>` on failure. Never prints a description |
 
 > `write_failure`, `write`, and `operator+=` modify only this object — they do **not** write `last_om_error()` or invoke the global hook. Call `report_error` explicitly to report. Code 0 is reserved for success: do not pass 0 to `write_failure` (a non-zero level with code 0 would produce `code()==0` while `ok()==false`).
@@ -201,8 +197,6 @@ In `part/operating_message.hpp`, all `noexcept`:
 | `[[nodiscard]] msg::expect_fail(om, loc = ...)` | `bool` | True when `om` fails; if `om` unexpectedly succeeds, reports `om_err_internal_invariant` (`subject="expect_fail"`) and returns false |
 | `msg::debug_break()` | `void` | **Never triggers a debug trap and never terminates the process**: calls `report_error(om_err_internal_invariant, ...)` through the unified reporting hook (including user callbacks registered with `set_om_error_hook`, where a debugger breakpoint can be placed) and returns normally |
 
-Deprecated compatibility interfaces (`[[deprecated]]`, no-ops or always empty; do not use in new code): `min_level_guard`, `message_snapshot`, `snapshot_of`, `appended_since`, `om_clear_if_over`.
-
 ## Example
 
 ```cpp
@@ -248,5 +242,5 @@ void demo()
 |--------|------|
 | No concurrent writes to one object | Use a given `operating_message` instance from one thread at a time |
 | First-failure write vs reporting | `write*` / `operator+=` keep the first failure without reporting; call `report_error` to update `last_om_error` and notify the hook |
-| No text or site inside the object | Site info is kept only in `last_om_error().site` and passed to the hook during `report_error`; `text()` is always empty |
+| No text or site inside the object | Site info is kept only in `last_om_error().site` and passed to the hook during `report_error`; the object exposes no text interface |
 | Unified string lookup | Global `om_error_name` / `om_error_desc` cover general codes, all 10 reflection codes, and user codes |

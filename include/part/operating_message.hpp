@@ -28,13 +28,6 @@ enum class msg_level : uint8_t
     error = 3
 };
 
-enum class om_text_mode : uint8_t
-{
-    off       = 0,
-    plain     = 1,
-    formatted = 2
-};
-
 namespace msg
 {
     struct level_tag { msg_level lv; };
@@ -307,18 +300,7 @@ public:
         return static_cast<msg_level>(bits_ >> level_shift);
     }
 
-    // 站点信息已移出对象：排障依赖错误码名称与调用栈
-    [[nodiscard]] constexpr std::string_view text() const noexcept { return {}; }
-    [[nodiscard]] constexpr bool truncated() const noexcept { return false; }
-    [[nodiscard]] constexpr size_t message_size() const noexcept { return 0; }
-
-    constexpr void set_text_mode(om_text_mode) noexcept {}
-    [[nodiscard]] constexpr om_text_mode text_mode() const noexcept { return om_text_mode::off; }
-    constexpr void set_min_level(msg_level) noexcept {}
-    [[nodiscard]] constexpr msg_level get_min_level() const noexcept { return msg_level::debug; }
-
     void reset() noexcept { bits_ = 0u; }
-    void clear_message() noexcept {}
 
     operating_message& write_failure(uint32_t code,
                                      msg_level level,
@@ -331,14 +313,6 @@ public:
         bits_ = static_cast<uint16_t>((code & code_mask) |
                                       (static_cast<uint32_t>(level) << level_shift));
         return *this;
-    }
-
-    operating_message& write_failure_text(uint32_t code,
-                                          msg_level level,
-                                          std::source_location site,
-                                          std::string_view) noexcept
-    {
-        return write_failure(code, level, site);
     }
 
     template <typename... Args>
@@ -381,8 +355,6 @@ public:
         }
         return cond;
     }
-
-    operating_message& operator+=(std::string_view) noexcept { return *this; }
 
     operating_message& operator+=(const operating_message& other) noexcept
     {
@@ -1056,67 +1028,6 @@ namespace msg
     LCF_FORCE_INLINE void debug_break() noexcept
     {
         ::report_error(om_err_internal_invariant, om_error_site{"msg::debug_break", nullptr, 0, std::source_location::current()});
-    }
-}
-
-// 文本/级别过滤功能已移除, 以下接口为空操作, 保留仅为兼容
-struct [[deprecated("级别过滤已移除, 此接口为空操作")]] min_level_guard
-{
-    operating_message& om_;
-    msg_level old_;
-    min_level_guard(operating_message& om, msg_level lv) noexcept
-        : om_(om), old_(om.get_min_level())
-    {
-        om_.set_min_level(lv);
-    }
-    ~min_level_guard() noexcept
-    {
-        om_.set_min_level(old_);
-    }
-    min_level_guard(const min_level_guard&) = delete;
-    min_level_guard& operator=(const min_level_guard&) = delete;
-};
-
-struct [[deprecated("文本已移除, 此接口为空操作")]] message_snapshot
-{
-    size_t size_;
-    bool switch_;
-    uint32_t code_;
-};
-
-// snapshot_of 仅服务于 message_snapshot, 一并标记弃用 (避免返回弃用类型触发告警)
-// MSVC 对弃用函数定义内引用弃用类型同样告警 (C4996), 仅在两处定义内部屏蔽
-#if defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4996)
-#endif
-[[deprecated("文本已移除, 此接口为空操作")]]
-[[nodiscard]] inline message_snapshot snapshot_of(const operating_message& om) noexcept
-{
-    return message_snapshot{om.message_size(), static_cast<bool>(om), om.code()};
-}
-
-[[deprecated("文本已移除, 此接口恒返回空")]]
-[[nodiscard]] inline std::string_view appended_since(
-    const operating_message& om, const message_snapshot& snap) noexcept
-{
-    if (om.message_size() <= snap.size_)
-    {
-        return {};
-    }
-    std::string_view full = om.text();
-    return full.substr(snap.size_);
-}
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#endif
-
-[[deprecated("文本已移除, 此接口为空操作")]]
-inline void om_clear_if_over(operating_message& om, size_t threshold) noexcept
-{
-    if (om.message_size() > threshold)
-    {
-        om.clear_message();
     }
 }
 

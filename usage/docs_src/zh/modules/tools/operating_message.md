@@ -15,7 +15,7 @@ header: "part/operating_message.hpp"
 
 - 2 字节（内部 `uint16_t bits_`），可平凡复制，写入与查询路径不做堆分配。
 - 低 14 位是错误码（`code_mask = 0x3FFFu`），`code()` 返回，0 表示成功；高 2 位是级别（`level_shift = 14u`），`level()` 返回 debug / info / warn / error。
-- 对象本身不保存任何文本：`text()` 恒返回空 `std::string_view`。错误字符串集中存放在编译期错误目录和用户错误码登记表中，需要时用 `om_error_name` / `om_error_desc` 按码查出，因此对象拷贝开销固定、失败路径不分配内存。
+- 对象本身不保存任何文本（不提供文本接口）。错误字符串集中存放在编译期错误目录和用户错误码登记表中，需要时用 `om_error_name` / `om_error_desc` 按码查出，因此对象拷贝开销固定、失败路径不分配内存。
 
 ## msg_level
 
@@ -37,14 +37,10 @@ enum class msg_level : uint8_t {
 | `is_code(c)` | 判断错误码（按 14 位掩码比较） |
 | `level()` | 失败级别 |
 | `write_failure(code, level, loc = ...)` | 写入失败码与级别，**首错不覆盖**（已失败时不改动）；`loc` 参数不存入对象 |
-| `write_failure_text(code, level, loc, text)` | 兼容接口，忽略 `text`，等价于 `write_failure(code, level, loc)` |
 | `write(success, args...)` / `write(args...)` | 从实参中提取 `msg::code_tag`（`om_err_*` 常量）与 `msg::level_tag` 标签；`success == true` 或对象已失败时不写入；`write(false, ...)` 未给有效非零码时回退写 `om_err_internal_invariant`；不保存字符串文本 |
 | `check(cond, args...)` | `cond` 为 false 时执行 `write(false, args...)` 并返回 false，否则返回 true |
 | `operator+=(other)` | 合并另一个 `operating_message`，仅当自身成功且对方失败时复制对方，保留首错 |
-| `operator+=(std::string_view)` / `clear_message()` | 空操作（文本已移除），不清除错误码 |
 | `reset()` | 恢复成功状态（`bits_ = 0`） |
-| `text()` / `truncated()` / `message_size()` | 恒返回空字符串 / false / 0 |
-| `set_text_mode(m)` / `text_mode()` / `set_min_level(l)` / `get_min_level()` | 空操作兼容接口：`text_mode()` 恒为 `om_text_mode::off`，`get_min_level()` 恒为 `msg_level::debug` |
 | `operator<<(ostream, om)` | 成功输出 `ok`；失败输出 `code=<数字码> level=<0..3>`，不输出文字描述 |
 
 > `write_failure`、`write`、`operator+=` 只修改当前对象，**不会**写 `last_om_error()` 或调用全局钩子；需要上报时显式调用 `report_error`。`code` 0 保留给成功，请勿用 `write_failure` 写 0 码（写 0 码但非零级别会使 `code()==0` 而 `ok()==false`）。
@@ -202,8 +198,6 @@ struct om_error_record
 | `[[nodiscard]] msg::expect_fail(om, loc = ...)` | `bool` | `om` 已是失败态返回 true；若 `om` 意外成功，调用 `report_error(om_err_internal_invariant, {"expect_fail", nullptr, 0, loc})` 并返回 false |
 | `msg::debug_break()` | `void` | **不触发调试中断、不终止程序**：内部调用 `report_error(om_err_internal_invariant, ...)` 走统一上报钩子（含用户通过 `set_om_error_hook` 设置的回调断点）后正常返回 |
 
-已弃用接口（`[[deprecated]]`，仅兼容保留，新代码不要使用）：`min_level_guard`、`message_snapshot`、`snapshot_of`、`appended_since`、`om_clear_if_over`。它们都是空操作或恒返回空。
-
 ## 使用
 
 ```cpp
@@ -252,5 +246,5 @@ void demo()
 |--------|------|
 | 同一对象不并发写 | 单个 `operating_message` 对象只在一个线程内读写 |
 | 首错不覆盖与上报是两步 | `write*` / `operator+=` 保留首错且不上报；要触发钩子或更新 `last_om_error` 请调 `report_error` |
-| 对象内无现场与文本 | 现场信息只在 `report_error` 时写入 `last_om_error().site` 并传给钩子；`text()` 恒空 |
+| 对象内无现场与文本 | 现场信息只在 `report_error` 时写入 `last_om_error().site` 并传给钩子；对象本身不提供任何文本接口 |
 | 字符串查表无需 `reflect::` 前缀 | 全局 `om_error_name` / `om_error_desc` 已覆盖通用码、10 个反射码与用户码 |

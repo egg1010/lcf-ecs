@@ -5,12 +5,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <string_view>
 #include <utility>
 #include "operating_message.hpp"
 #include "ring_buffer.hpp"
-#include "time/timer.hpp"
 
 // === 首错工具 (仅失败路径调用) ===
 
@@ -19,21 +16,13 @@
     bool failed,
     msg_level level,
     msg::code_tag code,
-    std::source_location site,
-    std::string_view text = {}) noexcept
+    std::source_location site) noexcept
 {
     if (!failed || dst == nullptr || !static_cast<bool>(*dst))
     {
         return false;
     }
-    if (text.empty())
-    {
-        dst->write_failure(code.code, level, site);
-    }
-    else
-    {
-        dst->write_failure_text(code.code, level, site, text);
-    }
+    dst->write_failure(code.code, level, site);
     return true;
 }
 
@@ -49,54 +38,12 @@
     return false;
 }
 
-// === 作用域计时 (用户自持错误对象, 需 formatted 模式) ===
-
-// 文本功能已移除, 以下两个作用域计时器为空操作, 保留仅为兼容
-struct [[deprecated("文本已移除, 此接口为空操作")]] om_scope_timer
-{
-    operating_message& om_;
-    const char* name_;
-    timer timer_;
-
-    om_scope_timer(operating_message& om, const char* name) noexcept
-        : om_(om), name_(name), timer_() {}
-
-    ~om_scope_timer() noexcept
-    {
-        double us = timer_.elapsed_microseconds();
-        om_.write(true, msg::fmt_rt("[{}] {:.1f}us", name_, us));
-    }
-    om_scope_timer(const om_scope_timer&) = delete;
-    om_scope_timer& operator=(const om_scope_timer&) = delete;
-};
-
-struct [[deprecated("文本已移除, 此接口为空操作")]] om_scope_cycles
-{
-    operating_message& om_;
-    const char* name_;
-    timer timer_;
-
-    om_scope_cycles(operating_message& om, const char* name) noexcept
-        : om_(om), name_(name), timer_() {}
-
-    ~om_scope_cycles() noexcept
-    {
-        uint64_t cyc = timer_.elapsed_cycles();
-        om_.write(true, msg::fmt_rt("[{}] {} cycles", name_, cyc));
-    }
-    om_scope_cycles(const om_scope_cycles&) = delete;
-    om_scope_cycles& operator=(const om_scope_cycles&) = delete;
-};
-
 // === 用户自持的环形历史 ===
 
 struct om_record
 {
     msg_level level;
     uint32_t code;
-    uint16_t msg_len;
-    // 文本功能已移除, text() 恒空; 缩小缓冲避免每实例约 268KB 的无效占用
-    char msg_buf[64];
 };
 
 using om_history = ring_buffer<om_record, 1024>;
@@ -107,22 +54,13 @@ inline void om_history_push(om_history& hist, const operating_message& om,
     om_record* rec = hist.emplace_overwrite();
     rec->level = lv;
     rec->code = om.code();
-    std::string_view sv = om.text();
-    rec->msg_len = static_cast<uint16_t>(
-        sv.size() < sizeof(rec->msg_buf) ? sv.size() : sizeof(rec->msg_buf));
-    // text() 恒空时 data() 为 nullptr, memcpy(nullptr, 0) 亦是 UB, 跳过
-    if (rec->msg_len != 0)
-    {
-        std::memcpy(rec->msg_buf, sv.data(), rec->msg_len);
-    }
 }
 
 template<typename Func>
 size_t om_history_visit(const om_history& hist, Func&& handler) noexcept
 {
     return hist.visit([&](const om_record& rec) {
-        std::string_view sv(rec.msg_buf, rec.msg_len);
-        handler(rec.level, rec.code, sv);
+        handler(rec.level, rec.code);
     });
 }
 
@@ -136,8 +74,7 @@ size_t om_history_flush(om_history& hist, Func&& handler) noexcept
     {
         for (size_t i = 0; i < len; ++i)
         {
-            std::string_view sv(run[i].msg_buf, run[i].msg_len);
-            handler(run[i].level, run[i].code, sv);
+            handler(run[i].level, run[i].code);
         }
         total += hist.pop_run(len);
     }
@@ -151,7 +88,7 @@ size_t om_history_flush(om_history& hist, Func&& handler) noexcept
 
 // === 用户自持的消息记录器 ===
 
-using om_sink_fn = void (*)(msg_level, uint32_t, std::string_view);
+using om_sink_fn = void (*)(msg_level, uint32_t);
 
 class om_logger
 {
@@ -163,7 +100,7 @@ class om_logger
     {
         if (callback_)
         {
-            callback_(lv, om_.code(), om_.text());
+            callback_(lv, om_.code());
         }
         if (sink_)
         {
@@ -173,35 +110,18 @@ class om_logger
 
 public:
     om_logger(om_history* sink = nullptr, om_sink_fn cb = nullptr) noexcept
-        : sink_(sink), callback_(cb)
-    {
-        om_.set_text_mode(om_text_mode::formatted);
-    }
+        : sink_(sink), callback_(cb) {}
 
     operating_message& inner() noexcept { return om_; }
 
     template<typename... Args>
     void write(msg_level lv, bool sw, Args&&... args) noexcept
     {
-        om_.clear_message();
         om_.write(sw, msg::level_tag{lv}, std::forward<Args>(args)...);
-        publish_(lv);
-    }
-
-    // 文本功能已移除, 格式化写入为空操作, 保留仅为兼容
-    template<typename... Args>
-    [[deprecated("文本已移除, 请用 write")]]
-    void write_fmt(msg_level lv, bool sw,
-                   std::string_view fmt, Args&&... args) noexcept
-    {
-        om_.clear_message();
-        om_.write(sw, msg::level_tag{lv},
-                  msg::fmt_rt(fmt, std::forward<Args>(args)...));
         publish_(lv);
     }
 
     [[nodiscard]] operator bool() const noexcept { return static_cast<bool>(om_); }
     [[nodiscard]] uint32_t code() const noexcept { return om_.code(); }
-    [[nodiscard]] std::string_view text() const noexcept { return om_.text(); }
     [[nodiscard]] operating_message take() noexcept { return om_; }
 };

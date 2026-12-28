@@ -53,49 +53,47 @@ std::string_view zh = om_error_desc(om);        // 成功返回 "成功"，库�
 
 | 接口 | 说明 |
 |------|------|
-| `om_write_first_failure(operating_message* dst, bool failed, msg_level level, msg::code_tag code, std::source_location site, std::string_view text = {})` → `bool`（`noexcept`） | `failed == true` 且 `dst != nullptr` 且 `*dst` 当前成功时写入 `code` 与 `level` 并返回 true；否则返回 false。`text` 参数不存入对象（`text` 非空时内部也只是调 `write_failure_text`，同样只写码与级别） |
+| `om_write_first_failure(operating_message* dst, bool failed, msg_level level, msg::code_tag code, std::source_location site)` → `bool`（`noexcept`） | `failed == true` 且 `dst != nullptr` 且 `*dst` 当前成功时写入 `code` 与 `level` 并返回 true；否则返回 false |
 | `om_merge_first_failure(operating_message& dst, const operating_message& src)` → `bool`（`noexcept`） | `dst` 当前成功且 `src` 失败时把 `src` 拷贝到 `dst` 并返回 true；否则不修改 `dst` 并返回 false |
 
 ## 历史环形记录
 
 | 接口 | 说明 |
 |------|------|
-| `om_record` | 单条记录：`msg_level level` / `uint32_t code` / `uint16_t msg_len` / `char msg_buf[64]` |
+| `om_record` | 单条记录：`msg_level level` / `uint32_t code` |
 | `om_history` | `ring_buffer<om_record, 1024>`（固定容量 1024 条，写满覆盖最旧记录） |
-| `om_history_push(hist, om, lv = msg_level::info)` → `void`（`noexcept`） | 追加一条记录，`level` 字段存传入的 `lv`，`code` 存 `om.code()`；因 `text()` 恒空，`msg_len` 为 0 |
-| `om_history_visit(hist, handler)` → `size_t`（`noexcept`） | 只读遍历，依次调用 `handler(level, code, text)`（`text` 恒为空 `string_view`），返回访问条数 |
-| `om_history_flush(hist, handler)` → `size_t`（`noexcept`） | 逐段弹出并交给 `handler(level, code, text)`，返回弹出条数 |
+| `om_history_push(hist, om, lv = msg_level::info)` → `void`（`noexcept`） | 追加一条记录，`level` 字段存传入的 `lv`，`code` 存 `om.code()` |
+| `om_history_visit(hist, handler)` → `size_t`（`noexcept`） | 只读遍历，依次调用 `handler(level, code)`，返回访问条数 |
+| `om_history_flush(hist, handler)` → `size_t`（`noexcept`） | 逐段弹出并交给 `handler(level, code)`，返回弹出条数 |
 | `om_history_dropped(hist)` → `uint64_t`（`noexcept`） | 因环形覆盖而丢弃的条数 |
 
 ## 消息记录器
 
 | 接口 | 说明 |
 |------|------|
-| `om_sink_fn` | 回调类型 `void(msg_level, uint32_t, std::string_view)` |
+| `om_sink_fn` | 回调类型 `void(msg_level, uint32_t)` |
 | `om_logger(om_history* sink = nullptr, om_sink_fn cb = nullptr)` | 构造，可选绑定外部历史缓冲与回调；二者都可为空 |
-| `write(lv, sw, args...)` → `void`（`noexcept`） | 清空文本（空操作）后向内部 `operating_message` 写入 `msg::level_tag{lv}` 及 `args`（如 `om_err_*`），`sw` 为成功标志（`false` 时按标签写码，且仍遵循内部 `operating_message` 的首错不覆盖规则）；随后触发回调与历史推送，回调收到 `(lv, om_.code(), om_.text())` |
+| `write(lv, sw, args...)` → `void`（`noexcept`） | 向内部 `operating_message` 写入 `msg::level_tag{lv}` 及 `args`（如 `om_err_*`），`sw` 为成功标志（`false` 时按标签写码，且仍遵循内部 `operating_message` 的首错不覆盖规则）；随后触发回调与历史推送，回调收到 `(lv, code)` |
 | `code()` / `inner()` / `take()` | 读取当前错误码 / 访问内部 `operating_message&` / 按值取走当前 `operating_message` |
-| `text()` / `operator bool` | 恒为空字符串 / 内部消息是否成功 |
+| `operator bool` | 内部消息是否成功 |
 
-注意：`write` 不会自动 `reset()` 内部错误码（`clear_message()` 为空操作）。若同一 `om_logger` 先写失败再写成功或换码，内部错误码仍保留首错；需要清掉旧状态再写新码时，先调 `logger.inner().reset()`。
+注意：`write` 不会自动 `reset()` 内部错误码。若同一 `om_logger` 先写失败再写成功或换码，内部错误码仍保留首错；需要清掉旧状态再写新码时，先调 `logger.inner().reset()`。
 
 ```cpp
 #include "part/om_extensions.hpp"
 #include <cstdio>
 
-om_history hist;
-om_logger logger(&hist, [](msg_level, uint32_t code, std::string_view) {
-    std::printf("code=%u name=%.*s\n", code,
-                static_cast<int>(om_error_name(code).size()), om_error_name(code).data());
-});
+int main() {
+    om_history hist;
+    om_logger logger(&hist, [](msg_level, uint32_t code) {
+        std::printf("code=%u name=%.*s\n", code,
+                    static_cast<int>(om_error_name(code).size()), om_error_name(code).data());
+    });
 
-logger.write(msg_level::error, false, om_err_not_found);   // 记录一次失败
-std::printf("history=%zu\n", hist.size());                 // 1
+    logger.write(msg_level::error, false, om_err_not_found);   // 记录一次失败
+    std::printf("history=%zu\n", hist.size());                 // 1
+}
 ```
-
-## 兼容弃用接口
-
-以下接口标有 `[[deprecated]]`、只为兼容保留且内部不修改错误码（空操作），新代码不要使用：`om_scope_timer`、`om_scope_cycles`、`om_logger::write_fmt`。
 
 ## 使用限制
 

@@ -80,42 +80,35 @@ int main(int argc, char** argv)
     {
         operating_message om;
         t_check("默认成功", static_cast<bool>(om));
-        t_check("默认文本空", om.text().empty());
-        t_check("默认文本模式 off", om.text_mode() == om_text_mode::off);
 
         om.write(false, "something failed");
         t_check("write(false) 置失败", !static_cast<bool>(om));
-        t_check("off 模式不产生文本", om.text().empty());
 
         om.reset();
-        t_check("reset 恢复成功", static_cast<bool>(om) && om.text().empty());
+        t_check("reset 恢复成功", static_cast<bool>(om));
     }
 
-    t_section(3, "文本已移出对象");
+    t_section(3, "对象不保存文本");
     {
         operating_message om;
         om.write(false, "plain text");
-        t_check("文本不再内联存储", om.text().empty());
-        t_check("截断标志恒为假", !om.truncated());
-        t_check("消息长度恒为 0", om.message_size() == 0);
+        t_check("字符串实参不存入对象, 失败回退 internal_invariant", om.is_code(om_err_internal_invariant));
+        static_assert(sizeof(operating_message) == 2, "错误对象应为 2 字节");
 
         om.reset();
         om.write(msg::fmt("x={} y={}", 1, 2));
-        t_check("格式化参数不影响状态", om.text().empty());
+        t_check("格式化参数不影响状态", static_cast<bool>(om));
     }
 
     t_section(4, "写入与对象大小");
     {
         operating_message om;
         om.write("hello ", 42);
-        t_check("非标签参数被忽略", om.text().empty() && static_cast<bool>(om));
+        t_check("非标签参数被忽略", static_cast<bool>(om));
 
         std::string big(200, 'A');
         om.write(big);
-        t_check("超长文本不再截断", om.text().empty() && !om.truncated());
-
-        om.clear_message();
-        t_check("清空后状态不变", static_cast<bool>(om));
+        t_check("长字符串实参被忽略且不分配", static_cast<bool>(om));
 
         static_assert(sizeof(operating_message) == 2, "错误对象应为 2 字节");
         t_check("对象大小为 2 字节", sizeof(operating_message) == 2);
@@ -128,7 +121,6 @@ int main(int argc, char** argv)
         t_check("失败状态", !static_cast<bool>(om));
         t_check("错误码生效", om.is_code(om_err_invalid_entity));
         t_check("级别生效", om.level() == msg_level::warn);
-        t_check("off 模式失败无文本", om.text().empty());
 
         operating_message ok;
         ok.write("success");
@@ -212,10 +204,9 @@ int main(int argc, char** argv)
     t_section(7, "check 前置条件");
     {
         operating_message om;
-        om.set_text_mode(om_text_mode::plain);
         bool r1 = om.check(true, "should not appear");
         t_check("check(true) 返回真", r1);
-        t_check("check(true) 不写入", om.text().empty());
+        t_check("check(true) 不写入", static_cast<bool>(om));
 
         bool r2 = om.check(false, "condition failed");
         t_check("check(false) 返回假", !r2);
@@ -255,29 +246,34 @@ int main(int argc, char** argv)
 #endif
     }
 
-    t_section(10, "om_record 缩小与历史空文本");
+    t_section(10, "om_record 仅存级别与码, 历史记录与刷新");
     {
-        t_check("om_record 小于 268 字节", sizeof(om_record) < 268);
-        t_check("om_record 缓冲为 64", sizeof(om_record{}.msg_buf) == 64);
+        t_check("om_record 为 8 字节 (level + code)", sizeof(om_record) == 8);
 
         om_history hist;
         operating_message om;
-        om.write(false, "ignored text"); // text() 恒空
+        om.write_failure(om_err_timeout.code, msg_level::warn, msg::here());
         om_history_push(hist, om, msg_level::warn);
 
         size_t visited = 0;
-        bool empty_text = true;
-        om_history_visit(hist, [&](msg_level lv, uint32_t code, std::string_view sv) {
+        om_history_visit(hist, [&](msg_level lv, uint32_t code) {
             ++visited;
-            if (!sv.empty())
-            {
-                empty_text = false;
-            }
-            (void)lv;
-            (void)code;
+            t_check("历史记录级别与码精确", lv == msg_level::warn && code == om_err_timeout.code);
         });
         t_check("历史可访问 1 条", visited == 1);
-        t_check("历史文本恒空 (无 memcpy UB)", empty_text);
+
+        size_t flushed = 0;
+        om_history_flush(hist, [&](msg_level, uint32_t code) {
+            ++flushed;
+            t_check("刷新记录码精确", code == om_err_timeout.code);
+        });
+        t_check("刷新后历史清空", flushed == 1 && hist.size() == 0);
+
+        om_logger logger(&hist, [](msg_level lv, uint32_t code) {
+            t_check("om_logger 回调收到级别与码", lv == msg_level::error && code == om_err_not_found.code);
+        });
+        logger.write(msg_level::error, false, om_err_not_found);
+        t_check("om_logger 写入后历史 1 条且内部失败", hist.size() == 1 && !logger && logger.code() == om_err_not_found.code);
     }
 
     t_section(12, "统一错误码查询与错误上报钩子");
