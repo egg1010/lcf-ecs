@@ -36,9 +36,18 @@ static default_global_obj g_default_global_obj{};
 __attribute__((constructor(101))) static void run_earliest_hook() noexcept { record_earliest(); }
 #elif defined(_MSC_VER)
 // MSVC 无 constructor 属性: 函数指针放入 .CRT$XCT 段, CRT 按字母序遍历 .CRT$XC* 段内指针,
-// XCT 排在用户全局构造函数所在的 XCU 之前, 同样抢在所有默认全局构造函数之前执行
+// XCT 排在用户全局构造函数所在的 XCU 之前, 同样抢在所有默认全局构造函数之前执行。
+// 指针本身无代码引用, 仅靠段位置被 CRT 枚举; LTO (/GL + /LTCG) 下链接器视为未引用数据丢弃,
+// 故 extern "C" 固定符号名并用 /include 强制保留 (x86 符号名带前导下划线)
 static void run_earliest_hook() noexcept { record_earliest(); }
+extern "C" {
 #pragma section(".CRT$XCT", long, read)
 __declspec(allocate(".CRT$XCT")) void (*g_run_earliest_hook)() noexcept = &run_earliest_hook;
+#if defined(_M_IX86)
+#pragma comment(linker, "/include:_g_run_earliest_hook")
+#else
+#pragma comment(linker, "/include:g_run_earliest_hook")
+#endif
+}
 #endif
 } // namespace tid_slot_probe
